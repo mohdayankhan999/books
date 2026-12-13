@@ -1,1031 +1,532 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 20. Concurrency in Low-Level Design</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 20. Concurrency in Low-Level Design</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=422">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#why-now-make-it-thread-safe-decides-the-round-527">Why &quot;now make it thread-safe&quot; decides the round</a><a href="#the-model-threads-shared-memory-and-three-separate-guarantees-528">The model: threads, shared memory, and three separate guarantees</a><a href="#a-plain-increment-is-three-operations-529">A plain increment is three operations</a><a href="#a-race-condition-you-can-reproduce-530">A race condition you can reproduce</a><a href="#the-primitives-with-their-costs-531">The primitives, with their costs</a><a href="#condition-variables-and-the-wait-in-a-loop-rule-532">Condition variables and the wait-in-a-loop rule</a><a href="#a-read-write-lock-and-a-latch-533">A read-write lock and a latch</a><a href="#semaphore-atomics-and-thread-local-534">Semaphore, atomics and thread-local</a><a href="#executors-and-thread-pools-535">Executors and thread pools</a><a href="#deadlock-livelock-starvation-536">Deadlock, livelock, starvation</a><a href="#lock-granularity-537">Lock granularity</a><a href="#immutability-and-copy-on-write-538">Immutability and copy-on-write</a><a href="#language-reality-539">Language reality</a><a href="#e1-bounded-blocking-queue-540">E1. Bounded blocking queue</a><a href="#e2-producers-and-consumers-with-graceful-shutdown-541">E2. Producers and consumers with graceful shutdown</a><a href="#e3-a-fixed-size-thread-pool-from-scratch-542">E3. A fixed-size thread pool from scratch</a><a href="#e4-a-read-write-lock-and-writer-starvation-543">E4. A read-write lock, and writer starvation</a><a href="#e5-rate-limiter-and-lru-cache-the-locking-decision-544">E5. Rate limiter and LRU cache: the locking decision</a><a href="#e6-connection-pool-with-borrow-return-timeout-and-validation-545">E6. Connection pool with borrow, return, timeout and validation</a><a href="#e7-warm-ups-print-in-order-and-dining-philosophers-546">E7. Warm-ups: print in order, and dining philosophers</a><a href="#e8-async-versus-threads-for-the-same-problem-547">E8. Async versus threads for the same problem</a><a href="#e9-testing-concurrent-code-and-arguing-correctness-out-loud-548">E9. Testing concurrent code, and arguing correctness out loud</a></nav></details></aside><article><section id="page-422"><small>Page 422</small><p>Chapter 20. Concurrency in Low-Level Design
-Chapter 20. Concurrency in Low-Level Design
-</p><h3 id="why-now-make-it-thread-safe-decides-the-round-527">Why &quot;now make it thread-safe&quot; decides the round</h3><p>
-Most low-level design rounds follow the same arc: you produce classes, the interviewer accepts them, and then
-asks &quot;two threads call this at the same time — what happens?&quot; Candidates who have only ever written single-
-threaded code answer by sprinkling a lock on every public method, which is both slow and still wrong. The
-gap between a passing and a strong low-level design is almost entirely in this last ten minutes.
-At mid level, wrapping the mutable state in one lock and explaining why is a pass. At senior, you are expected
-to name what is shared, choose granularity with a contention argument, and know the deadlock risk you just
-created. At staff, the expected move is often to remove the shared mutable state instead of guarding it.
-</p><h3 id="the-model-threads-shared-memory-and-three-separate-guarantees-528">The model: threads, shared memory, and three separate guarantees</h3><p>
-A thread is an independently scheduled stream of execution that shares the process heap with every other
-thread. Stack variables are private; anything reachable from an object field, a module global, a class attribute
-or a closure cell is shared. The hazard is that the CPU, the compiler and the interpreter are all free to reorder
-and cache operations on that shared memory as long as a single thread cannot tell.
-Three guarantees are commonly collapsed into one word, &quot;thread-safe&quot;. They are different, and saying which
-one you need is a strong signal.
-Guaran‐
-tee
-What it means What breaks without it Typical mechanism
-Atom‐
-icity
-A compound read-modify-write happens all
-or nothing relative to other threads
-Lost updates: two increments
-produce one
-Mutex, atomic CAS, single-threaded
-ownership
-Visibility A write by thread A eventually becomes
-observable to thread B
-B spins forever on a stale
-cached flag
-volatile in Java, lock release and
-acquire, atomic in Go and C++
-Ordering Operations are not reordered across a
-boundary
-B sees the &quot;ready&quot; flag set
-before the data it guards
-Memory barriers, which locks and
-volatile writes imply
-</p><h3 id="a-plain-increment-is-three-operations-529">A plain increment is three operations</h3><p>
-import dis
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 20. Concurrency in Low-Level Design</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 20. Concurrency in Low-Level Design</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=422">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#why-now-make-it-thread-safe-decides-the-round-527">Why &quot;now make it thread-safe&quot; decides the round</a><a data-depth="1" href="#the-model-threads-shared-memory-and-three-separate-guarantees-528">The model: threads, shared memory, and three separate guarantees</a><a data-depth="2" href="#a-plain-increment-is-three-operations-529">A plain increment is three operations</a><a data-depth="1" href="#a-race-condition-you-can-reproduce-530">A race condition you can reproduce</a><a data-depth="1" href="#the-primitives-with-their-costs-531">The primitives, with their costs</a><a data-depth="2" href="#condition-variables-and-the-wait-in-a-loop-rule-532">Condition variables and the wait-in-a-loop rule</a><a data-depth="2" href="#a-read-write-lock-and-a-latch-533">A read-write lock and a latch</a><a data-depth="2" href="#semaphore-atomics-and-thread-local-534">Semaphore, atomics and thread-local</a><a data-depth="1" href="#executors-and-thread-pools-535">Executors and thread pools</a><a data-depth="1" href="#deadlock-livelock-starvation-536">Deadlock, livelock, starvation</a><a data-depth="1" href="#lock-granularity-537">Lock granularity</a><a data-depth="1" href="#immutability-and-copy-on-write-538">Immutability and copy-on-write</a><a data-depth="1" href="#language-reality-539">Language reality</a><a data-depth="1" href="#e1-bounded-blocking-queue-540">E1. Bounded blocking queue</a><a data-depth="1" href="#e2-producers-and-consumers-with-graceful-shutdown-541">E2. Producers and consumers with graceful shutdown</a><a data-depth="1" href="#e3-a-fixed-size-thread-pool-from-scratch-542">E3. A fixed-size thread pool from scratch</a><a data-depth="1" href="#e4-a-read-write-lock-and-writer-starvation-543">E4. A read-write lock, and writer starvation</a><a data-depth="1" href="#e5-rate-limiter-and-lru-cache-the-locking-decision-544">E5. Rate limiter and LRU cache: the locking decision</a><a data-depth="1" href="#e6-connection-pool-with-borrow-return-timeout-and-validation-545">E6. Connection pool with borrow, return, timeout and validation</a><a data-depth="1" href="#e7-warm-ups-print-in-order-and-dining-philosophers-546">E7. Warm-ups: print in order, and dining philosophers</a><a data-depth="1" href="#e8-async-versus-threads-for-the-same-problem-547">E8. Async versus threads for the same problem</a><a data-depth="1" href="#e9-testing-concurrent-code-and-arguing-correctness-out-loud-548">E9. Testing concurrent code, and arguing correctness out loud</a></nav></details></aside><article><section id="page-422"><small>Page 422</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>Chapter 20. Concurrency in Low-Level Design</p><h2 id="why-now-make-it-thread-safe-decides-the-round-527">Why &quot;now make it thread-safe&quot; decides the round</h2><p>Most low-level design rounds follow the same arc: you produce classes, the interviewer accepts them, and then asks &quot;two threads call this at the same time — what happens?&quot; Candidates who have only ever written single- threaded code answer by sprinkling a lock on every public method, which is both slow and still wrong. The gap between a passing and a strong low-level design is almost entirely in this last ten minutes.</p><p>At mid level, wrapping the mutable state in one lock and explaining why is a pass. At senior, you are expected to name what is shared, choose granularity with a contention argument, and know the deadlock risk you just created. At staff, the expected move is often to remove the shared mutable state instead of guarding it.</p><h2 id="the-model-threads-shared-memory-and-three-separate-guarantees-528">The model: threads, shared memory, and three separate guarantees</h2><p>A thread is an independently scheduled stream of execution that shares the process heap with every other thread. Stack variables are private; anything reachable from an object field, a module global, a class attribute or a closure cell is shared. The hazard is that the CPU, the compiler and the interpreter are all free to reorder and cache operations on that shared memory as long as a single thread cannot tell.</p><p>Three guarantees are commonly collapsed into one word, &quot;thread-safe&quot;. They are different, and saying which one you need is a strong signal.</p><p>Guaran‐ tee What it means What breaks without it Typical mechanism Atom‐ icity A compound read-modify-write happens all or nothing relative to other threads Lost updates: two increments produce one Mutex, atomic CAS, single-threaded ownership Visibility A write by thread A eventually becomes observable to thread B B spins forever on a stale cached flag volatile in Java, lock release and acquire, atomic in Go and C++ Ordering Operations are not reordered across a boundary B sees the &quot;ready&quot; flag set before the data it guards Memory barriers, which locks and volatile writes imply</p><h3 id="a-plain-increment-is-three-operations-529">A plain increment is three operations</h3><pre class="fde-code"><code>import dis
+
 class Counter:
-def __init__(self) -&gt; None:
-self.value: int = 0
-def increment(self) -&gt; None:
-self.value += 1
-dis.dis(Counter.increment)
-# LOAD_FAST self &lt;- read the object
-# LOAD_ATTR value &lt;- read the field (thread may be descheduled here)
+    def __init__(self) -&gt; None:
+        self.value: int = 0
+
+    def increment(self) -&gt; None:
+        self.value += 1
+
+dis.dis(Counter.increment)</code></pre><p># LOAD_FAST self &lt;- read the object</p><pre class="fde-code"><code># LOAD_ATTR value &lt;- read the field (thread may be descheduled here)
 # LOAD_CONST 1
 # BINARY_OP += &lt;- compute
-# STORE_ATTR value &lt;- write the field (or here)
-422</p></section><section id="page-423"><small>Page 423</small><p>Chapter 20. Concurrency in Low-Level Design
-Two threads can both execute LOAD_ATTR value and read 41, both compute 42, and both store 42. One incre‐
-ment is lost. This is not a Python quirk: count++ in Java and C compiles to a load, an add and a store as well.
-Integers being immutable does not help; the field is mutable.
-</p><h3 id="a-race-condition-you-can-reproduce-530">A race condition you can reproduce</h3><p>
-The window above is narrow, so make it explicit. This program loses updates on every run.
-import sys
-import threading
-sys.setswitchinterval(1e-6) # force frequent preemption so the race is reliable
-class UnsafeCounter:
-def __init__(self) -&gt; None:
-self.value: int = 0
-def increment(self) -&gt; None:
-current = self.value # read
-self.value = current + 1 # write, using a value that may now be stale
+# STORE_ATTR value &lt;- write the field (or here)</code></pre><p>422</p></section><section id="page-423"><small>Page 423</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>Two threads can both execute LOAD_ATTR value and read 41, both compute 42, and both store 42. One incre‐ ment is lost. This is not a Python quirk: count++ in Java and C compiles to a load, an add and a store as well. Integers being immutable does not help; the field is mutable.</p><h2 id="a-race-condition-you-can-reproduce-530">A race condition you can reproduce</h2><p>The window above is narrow, so make it explicit. This program loses updates on every run.</p><pre class="fde-code"><code>import sys
+import threading</code></pre><p>sys.setswitchinterval(1e-6) # force frequent preemption so the race is reliable</p><pre class="fde-code"><code>class UnsafeCounter:
+    def __init__(self) -&gt; None:
+        self.value: int = 0
+
+    def increment(self) -&gt; None:
+        current = self.value # read
+        self.value = current + 1 # write, using a value that may now be stale
+
 def hammer(counter: UnsafeCounter, times: int) -&gt; None:
-for
-_
-in range(times):
-counter.increment()
+    for
+        _
+          in range(times):
+        counter.increment()
+
 def run(counter: UnsafeCounter, threads: int = 8, times: int = 50_000) -&gt; int:
-workers = [threading.Thread(target=hammer, args=(counter, times)) for
-_
-for w in workers:
-w.start()
-for w in workers:
-w.join()
-return counter.value
-in range(threads)]
-print(run(UnsafeCounter()), &quot;expected&quot;, 8 * 50_000) # e.g. 137412 expected 400000
-The fix is to make the read and the write one indivisible step:
-class SafeCounter:
-def __init__(self) -&gt; None:
-self._lock= threading.Lock()
-self._value: int = 0
-def increment(self) -&gt; None:
-with self._lock: self._value += 1
-@property
-def value(self) -&gt; int:
-with self._lock: return self._value
-# ~50 ns uncontended, microseconds when contended
-# needed for visibility, not just atomicity
-Note the read is locked too. A lock-free read of a long in Java can observe a torn value, and in any language it
-can observe a stale one. The cost of the locked read is that readers now serialise with each other, which is
-exactly the problem a read-write lock or an immutable snapshot solves.
-Red flag. Candidate makes the writer thread-safe and leaves the getter unlocked, then says &quot;reads are safe
-because they are a single operation&quot;. Single operation is not the same as visible or untorn.
-423</p></section><section id="page-424"><small>Page 424</small><p>Chapter 20. Concurrency in Low-Level Design
-</p><h3 id="the-primitives-with-their-costs-531">The primitives, with their costs</h3><p>
-Primitive Use when Cost you accept
-Mutex One writer at a time over a small critical section Serialises everything, including readers
-Reentrant lock A guarded method calls another guarded method
-on the same object
-Hides accidental recursion and lock-held-too-long
-bugs; slightly slower
-Read-write lock Reads outnumber writes by roughly 10x or more
-and the critical section is long
-Two to three times the uncontended cost of a mutex,
-plus reader or writer starvation
-Condition variable A thread must wait for a state change, not just for
-exclusive access
-Easy to get wrong: lost wakeups, missing
-notify_all
-Semaphore Cap concurrency on a scarce resource such as
-connections or outbound calls
-No fairness by default; a leaked permit is a
-permanent capacity loss
-Event and latch One-shot broadcast, or wait for N tasks to finish One-shot only; an event cannot be un-set safely
-without a race
-Barrier Phased computation where all workers must
-finish phase k before k plus 1
-One slow or dead worker stalls everyone; a timeout
-breaks the barrier for all
-Atomic compare-
-and-swap
-Single-word state such as a counter or a state
-machine flag
-Retry loops burn CPU under contention; only covers
-one word
-Thread-local Per-request or per-thread context with no sharing
-at all
-Leaks across pooled threads if never cleared;
-invisible to asyncio
-</p><h3 id="condition-variables-and-the-wait-in-a-loop-rule-532">Condition variables and the wait-in-a-loop rule</h3><p>
-The canonical low-level design question is a bounded blocking queue. It is also where the most common
-concurrency bug appears.
-import threading
+    workers = [threading.Thread(target=hammer, args=(counter, times)) for
+                                                                          _
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    return counter.value
+                                                                            in range(threads)]
+
+print(run(UnsafeCounter()), &quot;expected&quot;, 8 * 50_000) # e.g. 137412 expected 400000</code></pre><p>The fix is to make the read and the write one indivisible step:</p><pre class="fde-code"><code>class SafeCounter:
+    def __init__(self) -&gt; None:
+        self._lock= threading.Lock()
+        self._value: int = 0
+
+    def increment(self) -&gt; None:</code></pre><p>with self._lock: self._value += 1</p><pre class="fde-code"><code>    @property
+    def value(self) -&gt; int:</code></pre><p>with self._lock: return self._value</p><pre class="fde-code"><code>                                  # ~50 ns uncontended, microseconds when contended
+
+                                  # needed for visibility, not just atomicity</code></pre><p>Note the read is locked too. A lock-free read of a long in Java can observe a torn value, and in any language it can observe a stale one. The cost of the locked read is that readers now serialise with each other, which is exactly the problem a read-write lock or an immutable snapshot solves.</p><p>Red flag. Candidate makes the writer thread-safe and leaves the getter unlocked, then says &quot;reads are safe because they are a single operation&quot;. Single operation is not the same as visible or untorn.</p><p>423</p></section><section id="page-424"><small>Page 424</small><p>Chapter 20. Concurrency in Low-Level Design</p><h2 id="the-primitives-with-their-costs-531">The primitives, with their costs</h2><p>Primitive Use when Cost you accept Mutex One writer at a time over a small critical section Serialises everything, including readers Reentrant lock A guarded method calls another guarded method on the same object Hides accidental recursion and lock-held-too-long bugs; slightly slower Read-write lock Reads outnumber writes by roughly 10x or more and the critical section is long Two to three times the uncontended cost of a mutex, plus reader or writer starvation Condition variable A thread must wait for a state change, not just for exclusive access Easy to get wrong: lost wakeups, missing notify_all Semaphore Cap concurrency on a scarce resource such as connections or outbound calls No fairness by default; a leaked permit is a permanent capacity loss Event and latch One-shot broadcast, or wait for N tasks to finish One-shot only; an event cannot be un-set safely without a race Barrier Phased computation where all workers must finish phase k before k plus 1 One slow or dead worker stalls everyone; a timeout breaks the barrier for all</p><p>Atomic compare- and-swap Single-word state such as a counter or a state machine flag Retry loops burn CPU under contention; only covers one word Thread-local Per-request or per-thread context with no sharing at all Leaks across pooled threads if never cleared; invisible to asyncio</p><h3 id="condition-variables-and-the-wait-in-a-loop-rule-532">Condition variables and the wait-in-a-loop rule</h3><p>The canonical low-level design question is a bounded blocking queue. It is also where the most common concurrency bug appears.</p><pre class="fde-code"><code>import threading
 from collections import deque
+
 class BoundedBuffer[T]:
-def __init__(self, capacity: int) -&gt; None:
-self._capacity= capacity
-self._items: deque[T] = deque()
-self._cv = threading.Condition()
-def put(self, item: T) -&gt; None:
-with self._cv:
-while len(self._items) == self._capacity: # while, never if
-self._cv.wait()
-self._items.append(item)
-self._cv.notify_all()
-def take(self) -&gt; T:
-with self._cv:
-while not self._items: self._cv.wait()
-item = self._items.popleft()
-self._cv.notify_all()
-return item
-# while, never if
-Using if instead of while is a real bug for three independent reasons. Spurious wakeups are permitted by
-POSIX and by the JVM. notify_all wakes every waiter, but only one can win. And most importantly, these
-are Mesa-semantics monitors: the woken thread reacquires the lock later than the notifier released it, so a
-424</p></section><section id="page-425"><small>Page 425</small><p>Chapter 20. Concurrency in Low-Level Design
-third thread can consume the slot in between. An if proceeds on a condition that was true once and is now
-false, and pops from an empty deque.
-The cost of notify_all over notify is a thundering herd: with 200 waiting consumers and one item, 200
-threads wake, 199 re-check and sleep. Use notify only when all waiters are interchangeable and waiting on
-the same predicate; if producers and consumers share one condition variable, notify can wake the wrong
-kind of thread and hang the system.
-</p><h3 id="a-read-write-lock-and-a-latch-533">A read-write lock and a latch</h3><p>
-Python&#x27;s standard library has no read-write lock, so implementing one is a fair interview ask.
-import threading
+    def __init__(self, capacity: int) -&gt; None:
+        self._capacity= capacity
+        self._items: deque[T] = deque()
+        self._cv = threading.Condition()
+
+    def put(self, item: T) -&gt; None:
+        with self._cv:
+            while len(self._items) == self._capacity: # while, never if
+                self._cv.wait()
+            self._items.append(item)
+            self._cv.notify_all()
+
+    def take(self) -&gt; T:
+        with self._cv:</code></pre><p>while not self._items: self._cv.wait()</p><pre class="fde-code"><code>            item = self._items.popleft()
+            self._cv.notify_all()
+            return item
+                                                      # while, never if</code></pre><p>Using if instead of while is a real bug for three independent reasons. Spurious wakeups are permitted by POSIX and by the JVM. notify_all wakes every waiter, but only one can win. And most importantly, these are Mesa-semantics monitors: the woken thread reacquires the lock later than the notifier released it, so a</p><p>424</p></section><section id="page-425"><small>Page 425</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>third thread can consume the slot in between. An if proceeds on a condition that was true once and is now false, and pops from an empty deque.</p><p>The cost of notify_all over notify is a thundering herd: with 200 waiting consumers and one item, 200 threads wake, 199 re-check and sleep. Use notify only when all waiters are interchangeable and waiting on the same predicate; if producers and consumers share one condition variable, notify can wake the wrong kind of thread and hang the system.</p><h3 id="a-read-write-lock-and-a-latch-533">A read-write lock and a latch</h3><p>Python&#x27;s standard library has no read-write lock, so implementing one is a fair interview ask.</p><pre class="fde-code"><code>import threading
 from contextlib import contextmanager
 from collections.abc import Iterator
+
 class ReadWriteLock:
-&quot;&quot;&quot;Writer-preferring: new readers wait if a writer is queued.&quot;&quot;&quot;
-def __init__(self) -&gt; None:
-self._cv = threading.Condition()
-self._readers: int = 0
-self._writer: bool = False
-self._waiting_writers: int = 0
-@contextmanager
-def read(self) -&gt; Iterator[None]:
-with self._cv:
-self._cv.wait_for(lambda: not self._writer and self._waiting_writers== 0)
-self._readers += 1
-try:
-yield
-finally:
-with self._cv:
-self._readers-= 1
-if self._readers== 0:
-self._cv.notify_all()
-@contextmanager
-def write(self) -&gt; Iterator[None]:
-with self._cv:
-self._waiting_writers += 1
-try:
-self._cv.wait_for(lambda: not self._writer and self._readers== 0)
-finally:
-self._waiting_writers-= 1
-self._writer= True
-try:
-yield
-finally:
-with self._cv:
-self._writer= False
-self._cv.notify_all()
+    &quot;&quot;&quot;Writer-preferring: new readers wait if a writer is queued.&quot;&quot;&quot;
+
+    def __init__(self) -&gt; None:
+        self._cv = threading.Condition()
+        self._readers: int = 0
+        self._writer: bool = False
+        self._waiting_writers: int = 0
+
+    @contextmanager
+    def read(self) -&gt; Iterator[None]:
+        with self._cv:
+            self._cv.wait_for(lambda: not self._writer and self._waiting_writers== 0)
+            self._readers += 1
+        try:
+            yield
+        finally:
+            with self._cv:
+                self._readers-= 1
+                if self._readers== 0:
+                    self._cv.notify_all()
+
+    @contextmanager
+    def write(self) -&gt; Iterator[None]:
+        with self._cv:
+            self._waiting_writers += 1
+            try:
+                self._cv.wait_for(lambda: not self._writer and self._readers== 0)
+            finally:
+                self._waiting_writers-= 1
+            self._writer= True
+        try:
+            yield
+        finally:
+            with self._cv:
+                self._writer= False
+                self._cv.notify_all()
+
 class CountDownLatch:
-def __init__(self, count: int) -&gt; None:
-self._count= count
-self._cv = threading.Condition()
-def count_down(self) -&gt; None:
-with self._cv:
-if self._count &gt; 0:
-self._count-= 1
-if self._count== 0:
-425</p></section><section id="page-426"><small>Page 426</small><p>Chapter 20. Concurrency in Low-Level Design
-self._cv.notify_all()
-def wait(self, timeout: float | None = None) -&gt; bool:
-with self._cv:
-return self._cv.wait_for(lambda: self._count== 0, timeout)
-wait_for is the loop rule packaged; prefer it. Writer preference trades reader throughput for bounded writer
-latency — say which side you chose and why. Note the write-lock acquisition ends without holding _cv, which
-is safe only because _writer is True before release; that ordering is the whole correctness argument, and
-being able to state it is the point of the exercise.
-</p><h3 id="semaphore-atomics-and-thread-local-534">Semaphore, atomics and thread-local</h3><p>
-import threading
+    def __init__(self, count: int) -&gt; None:
+        self._count= count
+        self._cv = threading.Condition()
+
+    def count_down(self) -&gt; None:
+        with self._cv:
+            if self._count &gt; 0:
+                self._count-= 1
+                if self._count== 0:</code></pre><p>425</p></section><section id="page-426"><small>Page 426</small><p>Chapter 20. Concurrency in Low-Level Design</p><pre class="fde-code"><code>                    self._cv.notify_all()
+
+    def wait(self, timeout: float | None = None) -&gt; bool:
+        with self._cv:
+            return self._cv.wait_for(lambda: self._count== 0, timeout)</code></pre><p>wait_for is the loop rule packaged; prefer it. Writer preference trades reader throughput for bounded writer latency — say which side you chose and why. Note the write-lock acquisition ends without holding _cv, which is safe only because _writer is True before release; that ordering is the whole correctness argument, and being able to state it is the point of the exercise.</p><h3 id="semaphore-atomics-and-thread-local-534">Semaphore, atomics and thread-local</h3><pre class="fde-code"><code>import threading
 from itertools import count
+
 DB_PERMITS= threading.BoundedSemaphore(20) # never exceed the 20-connection pool
-def query(sql: str) -&gt; list[tuple[object, ...]]:
-with DB_PERMITS: # blocks the caller: backpressure, not a bigger pool
-return execute(sql)
+
+def query(sql: str) -&gt; list[tuple[object, ...]]:</code></pre><p>with DB_PERMITS: # blocks the caller: backpressure, not a bigger pool</p><pre class="fde-code"><code>        return execute(sql)
+
 _ids= count(1)
-def next_id() -&gt; int:
-return next(_ids) # one C-level call, atomic without a lock
-_ctx= threading.local()
+def next_id() -&gt; int:</code></pre><p>return next(_ids) # one C-level call, atomic without a lock</p><pre class="fde-code"><code>_ctx= threading.local()
 def set_request_id(value: str) -&gt; None:
-_ctx.request_id= value
+    _ctx.request_id= value
 def request_id() -&gt; str:
-return getattr(_ctx, &quot;request_id&quot;, &quot;unknown&quot;)
-BoundedSemaphore raises on an extra release, which turns a permit-accounting bug into an exception instead
-of silent overcommit. Python exposes no general compare-and-swap; the equivalent elsewhere is a retry loop:
-// Java: lock-free, but the loop re-runs on every collision
-AtomicLong hits = new AtomicLong();
-long updated= hits.updateAndGet(v -&gt; v + 1); // CAS retry loop inside
-Thread-locals are the safest concurrency tool in the box because nothing is shared, but on a pooled thread the
-value outlives the request. Always clear in a finally. Under asyncio use contextvars, since thousands of
-tasks share one thread.
-</p><h3 id="executors-and-thread-pools-535">Executors and thread pools</h3><p>
-Never create a thread per request in an interview answer; create a pool and size it out loud.
-For CPU-bound work, threads equal to cores, sometimes cores plus one to cover page faults. Going from 8
-threads to 80 on 8 cores adds no throughput and costs a context switch of roughly 1 to 5 microseconds each
-plus cache pollution, which shows up as p99 latency, not as mean.
-For IO-bound work, use the utilisation formula with cores, target utilisation , wait time and service time
-:
-426</p></section><section id="page-427"><small>Page 427</small><p>Chapter 20. Concurrency in Low-Level Design
-Worked: 8 cores, , a downstream call that waits 90 ms and burns 10 ms of CPU.
-threads. Ceiling throughput is requests per second. Two costs follow. At a
-Java default of 512 KB to 1 MB of stack, 76 threads is 40 to 76 MB of committed stack. And if the downstream
-can only absorb 200 QPS, those 76 threads are a queue with a thread-shaped price tag — cap at the
-downstream limit instead.
-Queue choice Behaviour When to pick it Cost
-Direct handoff,
-zero capacity
-submit blocks unless
-a worker is free
-Latency-critical work where
-queueing is worse than rejecting
-Rejects under any burst
-Bounded, e.g.
-1000 slots
-Absorbs bursts, then
-rejects
-Almost always the right default You must choose a rejection policy
-Unbounded submit never blocks
-or fails
-Never in a serving path Latency grows without bound and the pro‐
-cess eventually dies of memory exhaustion
-The unbounded-queue trap has a second edge in Java: ThreadPoolExecutor only grows past the core pool
-size when the queue is full, so an unbounded queue means maximumPoolSize is dead configuration. Rejection
-policies map directly onto load shedding: abort (throw and let the caller return 503), caller-runs (the
-submitting thread executes the task, which throttles the producer), discard oldest (shed the stalest work,
-correct for metrics, wrong for payments).
-Python&#x27;s ThreadPoolExecutor uses an unbounded internal queue and submit never blocks. Bound it expli‐
-citly:
-import threading
+    return getattr(_ctx, &quot;request_id&quot;, &quot;unknown&quot;)</code></pre><p>BoundedSemaphore raises on an extra release, which turns a permit-accounting bug into an exception instead of silent overcommit. Python exposes no general compare-and-swap; the equivalent elsewhere is a retry loop:</p><pre class="fde-code"><code>// Java: lock-free, but the loop re-runs on every collision
+AtomicLong hits = new AtomicLong();</code></pre><p>long updated= hits.updateAndGet(v -&gt; v + 1); // CAS retry loop inside Thread-locals are the safest concurrency tool in the box because nothing is shared, but on a pooled thread the value outlives the request. Always clear in a finally. Under asyncio use contextvars, since thousands of tasks share one thread.</p><h2 id="executors-and-thread-pools-535">Executors and thread pools</h2><p>Never create a thread per request in an interview answer; create a pool and size it out loud.</p><p>For CPU-bound work, threads equal to cores, sometimes cores plus one to cover page faults. Going from 8 threads to 80 on 8 cores adds no throughput and costs a context switch of roughly 1 to 5 microseconds each plus cache pollution, which shows up as p99 latency, not as mean. For IO-bound work, use the utilisation formula with cores, target utilisation , wait time and service time :</p><p>426</p></section><section id="page-427"><small>Page 427</small><p>Chapter 20. Concurrency in Low-Level Design Worked: 8 cores, , a downstream call that waits 90 ms and burns 10 ms of CPU. threads. Ceiling throughput is requests per second. Two costs follow. At a Java default of 512 KB to 1 MB of stack, 76 threads is 40 to 76 MB of committed stack. And if the downstream can only absorb 200 QPS, those 76 threads are a queue with a thread-shaped price tag — cap at the downstream limit instead. Queue choice Behaviour When to pick it Cost Direct handoff, zero capacity submit blocks unless a worker is free Latency-critical work where queueing is worse than rejecting Rejects under any burst</p><p>Bounded, e.g. 1000 slots Absorbs bursts, then rejects Almost always the right default You must choose a rejection policy Unbounded submit never blocks or fails Never in a serving path Latency grows without bound and the pro‐ cess eventually dies of memory exhaustion</p><p>The unbounded-queue trap has a second edge in Java: ThreadPoolExecutor only grows past the core pool size when the queue is full, so an unbounded queue means maximumPoolSize is dead configuration. Rejection policies map directly onto load shedding: abort (throw and let the caller return 503), caller-runs (the submitting thread executes the task, which throttles the producer), discard oldest (shed the stalest work, correct for metrics, wrong for payments).</p><p>Python&#x27;s ThreadPoolExecutor uses an unbounded internal queue and submit never blocks. Bound it expli‐ citly:</p><pre class="fde-code"><code>import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+
 class BoundedExecutor:
-def __init__(self, max_workers: int, queue_depth: int) -&gt; None:
-self._pool= ThreadPoolExecutor(max_workers=max_workers)
-self._slots= threading.BoundedSemaphore(max_workers + queue_depth)
-def submit[T](self, fn: Callable[[], T]) -&gt; Future[T]:
-self._slots.acquire() # caller blocks: backpressure
-try:
-future = self._pool.submit(fn)
-except BaseException:
-self._slots.release()
-raise
-future.add_done_callback(lambda _f: self._slots.release())
-return future
-Interview probe. Your pool has 76 threads and a bounded queue of 1000. The downstream service slows from
-100 ms to 2 s. What does your service do? Strong answer. Throughput falls to 38 QPS, the queue fills in about 26
-seconds at 76 QPS of arrivals, and then rejections start. Before that, every queued request is already past its
-client deadline, so I add a deadline check at dequeue time and drop expired work, plus a circuit breaker so I fail
-fast instead of holding 76 threads hostage. Load shedding at the edge beats a bigger pool.
-</p><h3 id="deadlock-livelock-starvation-536">Deadlock, livelock, starvation</h3><p>
-Deadlock requires all four of these simultaneously: mutual exclusion, hold and wait, no preemption, and
-circular wait. Break any one and deadlock is impossible.
-427</p></section><section id="page-428"><small>Page 428</small><p>Chapter 20. Concurrency in Low-Level Design
-The worked case is a two-account transfer:
-def transfer(src: Account, dst: Account, amount: int) -&gt; None:
-with src.lock:
-with dst.lock: # thread 1 holds A wants B; thread 2 holds B wants A
-src.balance -= amount
-dst.balance += amount
-Thread 1 transfer A to B
-Holds lock on A
-Wants lock on B Thread 2 transfer B to A
-Holds lock on B
-Wants lock on A
-Figure 20.1 — Deadlock, livelock, starvation
-Four prevention strategies, each with a real cost:
-•
-•
-•
-•
-Global lock ordering. Acquire in a total order, breaking circular wait. first, second = sorted((src,
-dst), key=lambda a: a.id). Costs nothing at runtime; costs discipline, and fails the moment one code
-path forgets. It also needs a stable tiebreak, and id() in Python is not stable across objects&#x27; lifetimes — use
-the business key.
-Lock timeout with backoff. if not lock.acquire(timeout=0.05) then release everything held, sleep a
-randomised 1 to 10 ms, retry. Breaks no-preemption. Costs a retry loop, a caller who must tolerate failure,
-and livelock risk if the backoff is not jittered.
-One coarse lock. Lock the whole Bank, not the accounts. Breaks hold-and-wait, is trivially correct, and
-caps you at one transfer at a time — fine at 100 transfers per second, useless at 10,000.
-No locks. Route all mutations for an account through a single-threaded owner, such as a partitioned
-worker consuming from a queue keyed by account id. Removes the four conditions entirely; costs
-asynchrony and ordering complexity in the API.
-Livelock is threads making progress-free state changes forever — two retry loops that always collide, or two
-backoff loops synchronised to the same interval. Jitter fixes most of it. Starvation is a thread that never gets
-the lock: reader-preferring read-write locks starve writers, and unfair locks under sustained contention can
-428</p></section><section id="page-429"><small>Page 429</small><p>Chapter 20. Concurrency in Low-Level Design
-starve a barging thread indefinitely. Fair locks fix it at the cost of roughly an order of magnitude in
-uncontended throughput, which is why ReentrantLock defaults to unfair.
-Rule of thumb. If you must hold two locks, you need a written acquisition order. If you cannot write it down in one
-sentence, use one coarse lock instead.
-</p><h3 id="lock-granularity-537">Lock granularity</h3><p>
-Approach Concurrency Complexity and cost
-One coarse lock One writer for the
-whole structure
-Simplest, always correct, becomes the bottleneck; contention grows with
-threads squared in the naive model
-Striped locks, e.g. 16
-to 64 stripes
-Roughly stripe-count
-writers
-Must hash the key to a stripe consistently; whole-structure operations such
-as size or resize need all stripes, in order
-Per-entity lock One writer per entity Best concurrency; memory per entity, and multi-entity operations
-reintroduce deadlock risk
-Striping example: self._locks = [threading.Lock() for _ in range(64)] and lock =
-self._locks[hash(key) % 64]. With 64 stripes and uniform keys, expected collisions with 8 threads are low;
-with a hot key, striping buys nothing because every request lands on the same stripe. That is the honest
-limitation to volunteer.
-Rule of thumb. Start with one coarse lock, state the number at which it breaks — &quot;one lock and a 5 microsecond
-critical section caps me near 200,000 operations per second, which is fine here&quot; — and offer striping as the next
-step. Opening with 64 stripes on a structure that sees 10 QPS reads as pattern-matching, not engineering.
-</p><h3 id="immutability-and-copy-on-write-538">Immutability and copy-on-write</h3><p>
-The strongest answers often delete the lock rather than add one. If shared state is never mutated, atomicity,
-visibility and ordering hazards all vanish for that state.
-from dataclasses import dataclass, replace
+    def __init__(self, max_workers: int, queue_depth: int) -&gt; None:
+        self._pool= ThreadPoolExecutor(max_workers=max_workers)
+        self._slots= threading.BoundedSemaphore(max_workers + queue_depth)
+
+    def submit[T](self, fn: Callable[[], T]) -&gt; Future[T]:
+        self._slots.acquire() # caller blocks: backpressure
+        try:
+            future = self._pool.submit(fn)
+        except BaseException:
+            self._slots.release()
+            raise
+        future.add_done_callback(lambda _f: self._slots.release())
+        return future</code></pre><p>Interview probe. Your pool has 76 threads and a bounded queue of 1000. The downstream service slows from 100 ms to 2 s. What does your service do? Strong answer. Throughput falls to 38 QPS, the queue fills in about 26 seconds at 76 QPS of arrivals, and then rejections start. Before that, every queued request is already past its client deadline, so I add a deadline check at dequeue time and drop expired work, plus a circuit breaker so I fail fast instead of holding 76 threads hostage. Load shedding at the edge beats a bigger pool.</p><h2 id="deadlock-livelock-starvation-536">Deadlock, livelock, starvation</h2><p>Deadlock requires all four of these simultaneously: mutual exclusion, hold and wait, no preemption, and circular wait. Break any one and deadlock is impossible.</p><p>427</p></section><section id="page-428"><small>Page 428</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>The worked case is a two-account transfer:</p><pre class="fde-code"><code>def transfer(src: Account, dst: Account, amount: int) -&gt; None:
+    with src.lock:</code></pre><p>with dst.lock: # thread 1 holds A wants B; thread 2 holds B wants A</p><pre class="fde-code"><code>            src.balance -= amount
+            dst.balance += amount</code></pre><p>Thread 1 transfer A to B</p><p>Holds lock on A Wants lock on B Thread 2 transfer B to A Holds lock on B</p><p>Wants lock on A</p><p>Figure 20.1 — Deadlock, livelock, starvation</p><p>Four prevention strategies, each with a real cost:</p><p>•</p><p>•</p><p>•</p><p>• Global lock ordering. Acquire in a total order, breaking circular wait. first, second = sorted((src, dst), key=lambda a: a.id). Costs nothing at runtime; costs discipline, and fails the moment one code path forgets. It also needs a stable tiebreak, and id() in Python is not stable across objects&#x27; lifetimes — use the business key. Lock timeout with backoff. if not lock.acquire(timeout=0.05) then release everything held, sleep a randomised 1 to 10 ms, retry. Breaks no-preemption. Costs a retry loop, a caller who must tolerate failure, and livelock risk if the backoff is not jittered. One coarse lock. Lock the whole Bank, not the accounts. Breaks hold-and-wait, is trivially correct, and caps you at one transfer at a time — fine at 100 transfers per second, useless at 10,000. No locks. Route all mutations for an account through a single-threaded owner, such as a partitioned worker consuming from a queue keyed by account id. Removes the four conditions entirely; costs asynchrony and ordering complexity in the API.</p><p>Livelock is threads making progress-free state changes forever — two retry loops that always collide, or two backoff loops synchronised to the same interval. Jitter fixes most of it. Starvation is a thread that never gets the lock: reader-preferring read-write locks starve writers, and unfair locks under sustained contention can</p><p>428</p></section><section id="page-429"><small>Page 429</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>starve a barging thread indefinitely. Fair locks fix it at the cost of roughly an order of magnitude in uncontended throughput, which is why ReentrantLock defaults to unfair.</p><p>Rule of thumb. If you must hold two locks, you need a written acquisition order. If you cannot write it down in one sentence, use one coarse lock instead.</p><h2 id="lock-granularity-537">Lock granularity</h2><p>Approach Concurrency Complexity and cost One coarse lock One writer for the whole structure Simplest, always correct, becomes the bottleneck; contention grows with threads squared in the naive model</p><p>Striped locks, e.g. 16 to 64 stripes Roughly stripe-count writers Must hash the key to a stripe consistently; whole-structure operations such as size or resize need all stripes, in order Per-entity lock One writer per entity Best concurrency; memory per entity, and multi-entity operations reintroduce deadlock risk</p><p>Striping example: self._locks = [threading.Lock() for _ in range(64)] and lock = self._locks[hash(key) % 64]. With 64 stripes and uniform keys, expected collisions with 8 threads are low; with a hot key, striping buys nothing because every request lands on the same stripe. That is the honest limitation to volunteer.</p><p>Rule of thumb. Start with one coarse lock, state the number at which it breaks — &quot;one lock and a 5 microsecond critical section caps me near 200,000 operations per second, which is fine here&quot; — and offer striping as the next step. Opening with 64 stripes on a structure that sees 10 QPS reads as pattern-matching, not engineering.</p><h2 id="immutability-and-copy-on-write-538">Immutability and copy-on-write</h2><p>The strongest answers often delete the lock rather than add one. If shared state is never mutated, atomicity, visibility and ordering hazards all vanish for that state.</p><pre class="fde-code"><code>from dataclasses import dataclass, replace
+
 @dataclass(frozen=True, slots=True)
 class RouteTable:
-routes: tuple[tuple[str, str], ...]
+    routes: tuple[tuple[str, str], ...]
+
 class Router:
-def __init__(self) -&gt; None:
-self._table= RouteTable(routes=())
-self._write_lock= threading.Lock()
-def lookup(self, path: str) -&gt; str | None:
-table = self._table # one attribute read, no lock
-return next((t for p, t in table.routes if p == path), None)
-def add(self, path: str, target: str) -&gt; None:
-with self._write_lock: # writers serialise with writers only
-self._table= replace(self._table, routes=self._table.routes + ((path, target),))
-Readers take no lock and see either the old table or the new one, never a half-built one, because the
-publication is a single reference assignment. The cost is real: every write copies, so an -entry structure costs
-429</p></section><section id="page-430"><small>Page 430</small><p>Chapter 20. Concurrency in Low-Level Design
-per write. Copying a 10,000-entry container costs on the order of 100 microseconds — irrelevant at 10
-writes per second, fatal at 10,000. Copy-on-write is for read-heavy, rarely-written state: route tables, feature
-flags, configuration, subscriber lists. Java&#x27;s CopyOnWriteArrayList exists for exactly this and is a good name
-to drop.
-</p><h3 id="language-reality-539">Language reality</h3><p>
-Language What it gives you What it does not
-CPython with
-the GIL
-One thread executes bytecode at a time; interpreter internals such as
-reference counts and dict structure stay intact
-Atomicity of your compound oper‐
-ations; no CPU parallelism for
-pure-Python work
-Free-threaded
-Python 3.13 plus
-True parallel threads with the GIL disabled Any of your existing races stay
-races, and now they actually fire
-Java synchronized and locks give atomicity plus happens-before; volatile
-gives visibility and ordering; final fields are safely published;
-java.util.concurrent for the rest
-volatile gives no atomicity, so
-volatile int i; i++ is still a
-lost-update bug
-Go Goroutines at roughly 2 KB of initial stack, channels for handoff,
-sync.Mutex when shared state is genuinely simpler, -race detector in
-CI
-Memory safety of concurrent map
-writes, which panic by design
-The GIL is the most misunderstood item here. It protects the interpreter, not your invariants:
-self.value += 1 still loses updates, and if key not in d: d[key] = [] still races. What it does make ef‐
-fectively atomic is a single C-level operation on a builtin — list.append, dict.setdefault, deque.popleft,
-next on an itertools.count. Free-threaded builds keep those specific guarantees via per-object locking, but
-stop being a safety net for anything larger. For CPU-bound work on a GIL build, use multiprocessing or Pro‐
-cessPoolExecutor and pay serialisation plus a copy across the boundary; for 10,000 concurrent socket waits,
-use asyncio and pay a fully non-blocking library requirement, since one blocking call stalls the whole event
-loop.
-Interview probe. Your interviewer works in Java and you have written Python. Strong answer. Say the mapping
-out loud once and keep going: &quot;this threading.Lock is your ReentrantLock, this frozen dataclass is a final im‐
-mutable value, and I would reach for ConcurrentHashMap where I am striping locks here. Python&#x27;s GIL means my
-increment still needs the lock for atomicity, same as yours.&quot; Naming the equivalent primitive is what is being
-scored, not the syntax. Red flag. Candidate says &quot;Python is thread-safe because of the GIL&quot;, or asks to switch
-languages rather than translating the concepts.
-</p><h3 id="e1-bounded-blocking-queue-540">E1. Bounded blocking queue</h3><p>
-Asked at. Big tech, payments, infrastructure teams · Very common. It is the single most-asked concurrency
-exercise, because everything else in this section is built on top of it.
-Requirement. put blocks while the queue is full, get blocks while it is empty, both take an optional timeout,
-capacity is fixed at construction, and no item is ever lost or delivered twice under any number of producers
-and consumers.
-Design decision. One mutex plus two condition variables sharing that mutex — not_full for producers,
-not_empty for consumers. The alternative, one condition variable for both roles, works only if you use noti‐
-fy_all, because a notify can wake a producer when you needed a consumer. Two condvars cost you eight
-430</p></section><section id="page-431"><small>Page 431</small><p>Chapter 20. Concurrency in Low-Level Design
-wakeups instead of a thundering herd of every
-extra lines and buy you targeted notify, which means blocked thread on every operation.
-from __future__ import annotations
+    def __init__(self) -&gt; None:
+        self._table= RouteTable(routes=())
+        self._write_lock= threading.Lock()
+
+    def lookup(self, path: str) -&gt; str | None:</code></pre><p>table = self._table # one attribute read, no lock</p><pre class="fde-code"><code>        return next((t for p, t in table.routes if p == path), None)
+
+    def add(self, path: str, target: str) -&gt; None:</code></pre><p>with self._write_lock: # writers serialise with writers only</p><pre class="fde-code"><code>            self._table= replace(self._table, routes=self._table.routes + ((path, target),))</code></pre><p>Readers take no lock and see either the old table or the new one, never a half-built one, because the publication is a single reference assignment. The cost is real: every write copies, so an -entry structure costs 429</p></section><section id="page-430"><small>Page 430</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>per write. Copying a 10,000-entry container costs on the order of 100 microseconds — irrelevant at 10 writes per second, fatal at 10,000. Copy-on-write is for read-heavy, rarely-written state: route tables, feature flags, configuration, subscriber lists. Java&#x27;s CopyOnWriteArrayList exists for exactly this and is a good name to drop.</p><h2 id="language-reality-539">Language reality</h2><p>Language What it gives you What it does not CPython with the GIL One thread executes bytecode at a time; interpreter internals such as reference counts and dict structure stay intact Atomicity of your compound oper‐ ations; no CPU parallelism for pure-Python work</p><p>Free-threaded Python 3.13 plus True parallel threads with the GIL disabled Any of your existing races stay races, and now they actually fire Java synchronized and locks give atomicity plus happens-before; volatile gives visibility and ordering; final fields are safely published; java.util.concurrent for the rest volatile gives no atomicity, so volatile int i; i++ is still a lost-update bug Go Goroutines at roughly 2 KB of initial stack, channels for handoff, sync.Mutex when shared state is genuinely simpler, -race detector in CI Memory safety of concurrent map writes, which panic by design</p><p>The GIL is the most misunderstood item here. It protects the interpreter, not your invariants: self.value += 1 still loses updates, and if key not in d: d[key] = [] still races. What it does make ef‐ fectively atomic is a single C-level operation on a builtin — list.append, dict.setdefault, deque.popleft, next on an itertools.count. Free-threaded builds keep those specific guarantees via per-object locking, but stop being a safety net for anything larger. For CPU-bound work on a GIL build, use multiprocessing or Pro‐ cessPoolExecutor and pay serialisation plus a copy across the boundary; for 10,000 concurrent socket waits, use asyncio and pay a fully non-blocking library requirement, since one blocking call stalls the whole event loop.</p><p>Interview probe. Your interviewer works in Java and you have written Python. Strong answer. Say the mapping out loud once and keep going: &quot;this threading.Lock is your ReentrantLock, this frozen dataclass is a final im‐ mutable value, and I would reach for ConcurrentHashMap where I am striping locks here. Python&#x27;s GIL means my increment still needs the lock for atomicity, same as yours.&quot; Naming the equivalent primitive is what is being scored, not the syntax. Red flag. Candidate says &quot;Python is thread-safe because of the GIL&quot;, or asks to switch languages rather than translating the concepts.</p><h2 id="e1-bounded-blocking-queue-540">E1. Bounded blocking queue</h2><p>Asked at. Big tech, payments, infrastructure teams · Very common. It is the single most-asked concurrency exercise, because everything else in this section is built on top of it.</p><p>Requirement. put blocks while the queue is full, get blocks while it is empty, both take an optional timeout, capacity is fixed at construction, and no item is ever lost or delivered twice under any number of producers and consumers.</p><p>Design decision. One mutex plus two condition variables sharing that mutex — not_full for producers, not_empty for consumers. The alternative, one condition variable for both roles, works only if you use noti‐ fy_all, because a notify can wake a producer when you needed a consumer. Two condvars cost you eight</p><p>430</p></section><section id="page-431"><small>Page 431</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>wakeups instead of a thundering herd of every extra lines and buy you targeted notify, which means blocked thread on every operation.</p><pre class="fde-code"><code>from __future__ import annotations
 import threading
 from collections import deque
+
 class BoundedBlockingQueue[T]:
-def __init__(self, capacity: int) -&gt; None:
-if capacity &lt;= 0:
-raise ValueError(&quot;capacity must be positive&quot;)
-self._capacity= capacity
-self._items: deque[T] = deque()
-self._lock= threading.Lock()
-self._not_full= threading.Condition(self._lock)
-self._not_empty= threading.Condition(self._lock)
-def put(self, item: T, timeout: float | None = None) -&gt; None:
-with self._not_full:
-if not self._not_full.wait_for(
-lambda: len(self._items) &lt; self._capacity, timeout
-):
-raise TimeoutError(&quot;queue full&quot;)
-self._items.append(item)
-self._not_empty.notify()
-def get(self, timeout: float | None = None) -&gt; T:
-with self._not_empty:
-if not self._not_empty.wait_for(lambda: len(self._items) &gt; 0, timeout):
-raise TimeoutError(&quot;queue empty&quot;)
-item = self._items.popleft()
-self._not_full.notify()
-return item
-def __len__(self) -&gt; int:
-with self._lock:
-return len(self._items)
-The invariant. 0 &lt;= len(self._items) &lt;= self._capacity, and it holds at every point where the lock is not
-held. Both condvars are constructed over the same _lock, so a producer and a consumer can never both be
-inside the critical section — deque mutation is never concurrent.
-Spurious wakeups and lost notifies. Two failure modes, and interviewers ask about both.
-•
-•
-A spurious wakeup is a thread returning from wait() with the predicate still false, either because the OS
-woke it for its own reasons or because another thread won the lock first and re-consumed the slot. The fix
-is to re-check the predicate in a loop, never in an if. Condition.wait_for is exactly that loop, which is
-why the code above never writes while by hand. Say this out loud; candidates who write if not full:
-wait() get marked down.
-A lost notify is signalling before the waiter has registered. This is impossible here because notify is called
-while holding the lock the waiter must reacquire, so the notify cannot slip between the predicate check and
-the wait. If you signal outside the lock — a semaphore-style release() with no mutex around the state
-change — you must ensure the state change itself is atomic and visible, or a waiter sleeps forever with
-work available.
-431</p></section><section id="page-432"><small>Page 432</small><p>Chapter 20. Concurrency in Low-Level Design
-Interview probe. Your get calls self._not_full.notify(). Why not notify_all? Strong answer. One dequeue
-frees exactly one slot, so waking one producer is sufficient and correct; waking all of them means threads
-reacquire the lock, re-evaluate the predicate, and go back to sleep, which is context switches per operation.
-notify_all becomes necessary the moment the predicate is not one-to-one with the state change — for
-example a put_batch that frees several slots, or a shutdown flag that must release every waiter. Red flag. Can‐
-didate uses one condition variable for both roles and notify. That deadlocks under load, and it usually passes a
-two-thread test, which is worse.
-The same thing with a semaphore pair.
-class SemaphoreQueue[T]:
-def __init__(self, capacity: int) -&gt; None:
-self._items: deque[T] = deque()
-self._mutex= threading.Lock()
-self._empty= threading.Semaphore(capacity) # free slots
-self._filled= threading.Semaphore(0) # available items
-def put(self, item: T) -&gt; None:
-self._empty.acquire()
-with self._mutex:
-self._items.append(item)
-self._filled.release()
-def get(self) -&gt; T:
-self._filled.acquire()
-with self._mutex:
-item = self._items.popleft()
-self._empty.release()
-return item
-Two counting semaphores plus a plain mutex. _empty and _filled always sum to the capacity plus the num‐
-ber of in-flight operations, which is the invariant. It is shorter and slightly faster because there is no predicate
-evaluation. What it costs: you cannot wait on a compound condition ( not empty or shutting down needs a
-condvar), a peek or size-based policy has nowhere to live, and the acquire order is load-bearing — take the
-semaphore then the mutex. Reverse it and a full queue deadlocks, because the producer holds _mutex while
-blocked on _empty and no consumer can drain.
-Primitive Best when Costs
-Lock plus two cond‐
-vars
-Compound predicates, shutdown flags, timeouts, size
-queries
-More code, predicate re-evaluation on
-every wake
-Semaphore pair plus
-mutex
-Pure counting handoff, fixed capacity No compound waits, deadlocks if acquired
-in the wrong order
-queue.Queue from
-stdlib
-Production code, and the answer when the interviewer
-says &quot;just use the library&quot;
-Hides the mechanism the interview is test‐
-ing
-Follow-up they ask. &quot;Add a drain that returns everything currently queued.&quot; Acquire the lock once, swap
-self._items for a fresh deque, notify_all on _not_full because you freed many slots at once, return the
-old deque. Do not loop get() — that releases the lock between items and interleaves with producers.
-</p><h3 id="e2-producers-and-consumers-with-graceful-shutdown-541">E2. Producers and consumers with graceful shutdown</h3><p>
-Requirement. producers, consumers, one bounded queue. On stop, every item already produced must be
-processed — draining, not dropping — and every thread must exit without a join that hangs.
-432</p></section><section id="page-433"><small>Page 433</small><p>Chapter 20. Concurrency in Low-Level Design
-Design decision. A sentinel object, one per consumer, pushed after every producer has been joined. A shared
-boolean flag is the tempting alternative and it is wrong: a consumer blocked in get() never sees a flag, so you
-need a timeout loop, which either burns wakeups or delays shutdown by the timeout. The sentinel travels
-through the same queue as the data, so ordering is free: a consumer cannot see the sentinel before the items
-queued ahead of it.
-_STOP= object()
+    def __init__(self, capacity: int) -&gt; None:
+        if capacity &lt;= 0:
+            raise ValueError(&quot;capacity must be positive&quot;)
+        self._capacity= capacity
+        self._items: deque[T] = deque()
+        self._lock= threading.Lock()
+        self._not_full= threading.Condition(self._lock)
+        self._not_empty= threading.Condition(self._lock)
+
+    def put(self, item: T, timeout: float | None = None) -&gt; None:
+        with self._not_full:
+            if not self._not_full.wait_for(
+                lambda: len(self._items) &lt; self._capacity, timeout
+            ):
+                raise TimeoutError(&quot;queue full&quot;)
+            self._items.append(item)
+            self._not_empty.notify()
+
+    def get(self, timeout: float | None = None) -&gt; T:
+        with self._not_empty:
+            if not self._not_empty.wait_for(lambda: len(self._items) &gt; 0, timeout):
+                raise TimeoutError(&quot;queue empty&quot;)
+            item = self._items.popleft()
+            self._not_full.notify()
+            return item
+
+    def __len__(self) -&gt; int:
+        with self._lock:
+            return len(self._items)</code></pre><p>The invariant. 0 &lt;= len(self._items) &lt;= self._capacity, and it holds at every point where the lock is not held. Both condvars are constructed over the same _lock, so a producer and a consumer can never both be inside the critical section — deque mutation is never concurrent.</p><p>Spurious wakeups and lost notifies. Two failure modes, and interviewers ask about both.</p><p>•</p><p>• A spurious wakeup is a thread returning from wait() with the predicate still false, either because the OS woke it for its own reasons or because another thread won the lock first and re-consumed the slot. The fix is to re-check the predicate in a loop, never in an if. Condition.wait_for is exactly that loop, which is why the code above never writes while by hand. Say this out loud; candidates who write if not full: wait() get marked down. A lost notify is signalling before the waiter has registered. This is impossible here because notify is called while holding the lock the waiter must reacquire, so the notify cannot slip between the predicate check and the wait. If you signal outside the lock — a semaphore-style release() with no mutex around the state change — you must ensure the state change itself is atomic and visible, or a waiter sleeps forever with work available.</p><p>431</p></section><section id="page-432"><small>Page 432</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>Interview probe. Your get calls self._not_full.notify(). Why not notify_all? Strong answer. One dequeue frees exactly one slot, so waking one producer is sufficient and correct; waking all of them means threads reacquire the lock, re-evaluate the predicate, and go back to sleep, which is context switches per operation. notify_all becomes necessary the moment the predicate is not one-to-one with the state change — for example a put_batch that frees several slots, or a shutdown flag that must release every waiter. Red flag. Can‐ didate uses one condition variable for both roles and notify. That deadlocks under load, and it usually passes a two-thread test, which is worse.</p><p>The same thing with a semaphore pair.</p><pre class="fde-code"><code>class SemaphoreQueue[T]:
+    def __init__(self, capacity: int) -&gt; None:
+        self._items: deque[T] = deque()
+        self._mutex= threading.Lock()
+        self._empty= threading.Semaphore(capacity) # free slots
+        self._filled= threading.Semaphore(0) # available items
+
+    def put(self, item: T) -&gt; None:
+        self._empty.acquire()
+        with self._mutex:
+            self._items.append(item)
+        self._filled.release()
+
+    def get(self) -&gt; T:
+        self._filled.acquire()
+        with self._mutex:
+            item = self._items.popleft()
+        self._empty.release()
+        return item</code></pre><p>Two counting semaphores plus a plain mutex. _empty and _filled always sum to the capacity plus the num‐ ber of in-flight operations, which is the invariant. It is shorter and slightly faster because there is no predicate evaluation. What it costs: you cannot wait on a compound condition ( not empty or shutting down needs a condvar), a peek or size-based policy has nowhere to live, and the acquire order is load-bearing — take the semaphore then the mutex. Reverse it and a full queue deadlocks, because the producer holds _mutex while blocked on _empty and no consumer can drain. Primitive Best when Costs Lock plus two cond‐ vars Compound predicates, shutdown flags, timeouts, size queries More code, predicate re-evaluation on every wake</p><p>Semaphore pair plus mutex Pure counting handoff, fixed capacity No compound waits, deadlocks if acquired in the wrong order</p><p>queue.Queue from stdlib Production code, and the answer when the interviewer says &quot;just use the library&quot; Hides the mechanism the interview is test‐ ing</p><p>Follow-up they ask. &quot;Add a drain that returns everything currently queued.&quot; Acquire the lock once, swap self._items for a fresh deque, notify_all on _not_full because you freed many slots at once, return the old deque. Do not loop get() — that releases the lock between items and interleaves with producers.</p><h2 id="e2-producers-and-consumers-with-graceful-shutdown-541">E2. Producers and consumers with graceful shutdown</h2><p>Requirement. producers, consumers, one bounded queue. On stop, every item already produced must be processed — draining, not dropping — and every thread must exit without a join that hangs.</p><p>432</p></section><section id="page-433"><small>Page 433</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>Design decision. A sentinel object, one per consumer, pushed after every producer has been joined. A shared boolean flag is the tempting alternative and it is wrong: a consumer blocked in get() never sees a flag, so you need a timeout loop, which either burns wakeups or delays shutdown by the timeout. The sentinel travels through the same queue as the data, so ordering is free: a consumer cannot see the sentinel before the items queued ahead of it.</p><pre class="fde-code"><code>_STOP= object()
+
 def producer(q: BoundedBlockingQueue[object], pid: int, per: int) -&gt; None:
-for i in range(per):
-q.put(f&quot;p{pid}-{i}&quot;)
+    for i in range(per):
+        q.put(f&quot;p{pid}-{i}&quot;)
+
 def consumer(q: BoundedBlockingQueue[object], sink: list[str],
-sink_lock: threading.Lock) -&gt; None:
-local: list[str] = []
-while True:
-item = q.get()
-if item is _STOP:
-with sink_lock:
-sink.extend(local)
-return
-local.append(str(item))
+             sink_lock: threading.Lock) -&gt; None:
+    local: list[str] = []
+    while True:
+        item = q.get()
+        if item is _STOP:
+            with sink_lock:
+                sink.extend(local)
+            return
+        local.append(str(item))
+
 def run(n_prod: int = 3, n_cons: int = 4, per: int = 500) -&gt; int:
-q: BoundedBlockingQueue[object] = BoundedBlockingQueue(8)
-sink: list[str] = []
-sink_lock= threading.Lock()
-prods= [threading.Thread(target=producer, args=(q, p, per)) for p in range(n_prod)]
-cons = [threading.Thread(target=consumer, args=(q, sink, sink_lock)) for
-_
-in range(n_cons)]
-for t in prods + cons:
-t.start()
-for t in prods:
-t.join() # all data is now in the queue
-for
-in cons:
-_
-q.put(_STOP) # exactly one poison pill per consumer
-for t in cons:
-t.join()
-assert len(sink) == n_prod * per == len(set(sink))
-assert len(q) == 0
-return len(sink)
-The invariant. Items produced equals items consumed, and each exactly once. Note the batching trick: each
-consumer accumulates into thread-local state and takes sink_lock once at exit, so the shared list is contended
-times rather than times. That is a real optimisation to mention, and its cost is that results are not
-visible until the consumer finishes.
-Follow-up they ask. &quot;Now shut down without draining — abandon the backlog.&quot; Then you do need a flag,
-checked by consumers, plus notify_all to release everyone blocked in wait_for; add or self._closed to
-both predicates and raise a QueueClosed error. Two shutdown semantics, two mechanisms; say which one you
-built.
-</p><h3 id="e3-a-fixed-size-thread-pool-from-scratch-542">E3. A fixed-size thread pool from scratch</h3><p>
-Requirement. worker threads, a bounded task queue, submit that applies backpressure when the queue is
-full, a task that raises must not kill its worker, and shutdown that stops accepting work and joins cleanly.
-433</p></section><section id="page-434"><small>Page 434</small><p>Chapter 20. Concurrency in Low-Level Design
-Design decision. Reuse E1 verbatim and use one poison pill per worker. Workers are identical and stateless, so
-there is no per-worker queue and no work stealing — that is the correct scope for a 40-minute exercise, and
-the honest cost is that one slow task blocks everything behind it in a single shared queue.
-shutdown sets accepting
-false
-caller calls submit
-put one poison pill per
-worker
-bounded task queue
-worker 1 worker 2 worker 3
-run task and swallow
-exceptions
-Figure 20.2 — E3. A fixed-size thread pool from scratch
-from collections.abc import Callable
+    q: BoundedBlockingQueue[object] = BoundedBlockingQueue(8)
+    sink: list[str] = []
+    sink_lock= threading.Lock()
+    prods= [threading.Thread(target=producer, args=(q, p, per)) for p in range(n_prod)]
+    cons = [threading.Thread(target=consumer, args=(q, sink, sink_lock)) for
+                                                                             _
+                                                                               in range(n_cons)]
+    for t in prods + cons:
+        t.start()
+    for t in prods:</code></pre><p>t.join() # all data is now in the queue</p><pre class="fde-code"><code>    for
+          in cons:
+        _</code></pre><p>q.put(_STOP) # exactly one poison pill per consumer</p><pre class="fde-code"><code>    for t in cons:
+        t.join()
+
+    assert len(sink) == n_prod * per == len(set(sink))
+    assert len(q) == 0
+    return len(sink)</code></pre><p>The invariant. Items produced equals items consumed, and each exactly once. Note the batching trick: each consumer accumulates into thread-local state and takes sink_lock once at exit, so the shared list is contended times rather than times. That is a real optimisation to mention, and its cost is that results are not visible until the consumer finishes.</p><p>Follow-up they ask. &quot;Now shut down without draining — abandon the backlog.&quot; Then you do need a flag, checked by consumers, plus notify_all to release everyone blocked in wait_for; add or self._closed to both predicates and raise a QueueClosed error. Two shutdown semantics, two mechanisms; say which one you built.</p><h2 id="e3-a-fixed-size-thread-pool-from-scratch-542">E3. A fixed-size thread pool from scratch</h2><p>Requirement. worker threads, a bounded task queue, submit that applies backpressure when the queue is full, a task that raises must not kill its worker, and shutdown that stops accepting work and joins cleanly.</p><p>433</p></section><section id="page-434"><small>Page 434</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>Design decision. Reuse E1 verbatim and use one poison pill per worker. Workers are identical and stateless, so there is no per-worker queue and no work stealing — that is the correct scope for a 40-minute exercise, and the honest cost is that one slow task blocks everything behind it in a single shared queue.</p><p>shutdown sets accepting false</p><p>caller calls submit put one poison pill per worker</p><p>bounded task queue worker 1 worker 2 worker 3 run task and swallow exceptions</p><p>Figure 20.2 — E3. A fixed-size thread pool from scratch</p><pre class="fde-code"><code>from collections.abc import Callable
 from typing import Any
+
 class ThreadPool:
-def __init__(self, workers: int, queue_capacity: int = 128) -&gt; None:
-self._queue: BoundedBlockingQueue[Any] = BoundedBlockingQueue(queue_capacity)
-self._state= threading.Lock()
-self._accepting= True
-self._threads= [
-threading.Thread(target=self._worker, name=f&quot;pool-{i}&quot;)
-for i in range(workers)
-]
-for t in self._threads:
-t.start()
-def submit(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -&gt; None:
-with self._state:
-if not self._accepting:
-raise RuntimeError(&quot;pool is shut down&quot;)
-self._queue.put((fn, args, kwargs)) # blocks when full: backpressure
-def _worker(self) -&gt; None:
-while True:
-task = self._queue.get()
-if task is _STOP:
-return
-fn, args, kwargs= task
-try:
-434</p></section><section id="page-435"><small>Page 435</small><p>Chapter 20. Concurrency in Low-Level Design
-fn(*args, **kwargs)
-except Exception as exc:
-print(f&quot;task failed: {exc!r}&quot;)
-def shutdown(self, wait: bool = True) -&gt; None:
-with self._state:
-if not self._accepting:
-return # idempotent
-self._accepting= False
-for
-_
-in self._threads:
-self._queue.put(_STOP)
-if wait:
-for t in self._threads:
-t.join()
-Worker lifecycle. Start on construction, loop forever on get, exit on the sentinel. Nothing else terminates a
-worker: an unhandled exception is caught inside the loop, so the pool cannot silently shrink to zero workers —
-the classic bug in hand-rolled pools.
-The invariant. Exactly one worker runs any given task, _accepting only ever transitions true to false, and the
-number of pills equals the number of workers so every worker exits and join returns. submit checks _ac‐
-cepting under _state and then releases it before put, so a full queue cannot block shutdown.
-Follow-up they ask. &quot;Make submit return a result.&quot; Add a five-line future: an Event, a value and an error
-slot; the worker sets one and calls event.set(); result(timeout) calls event.wait(timeout) and re-raises
-the stored exception. The invariant is that the event is set exactly once, in a finally, or a caller waits forever
-on a task that raised.
-</p><h3 id="e4-a-read-write-lock-and-writer-starvation-543">E4. A read-write lock, and writer starvation</h3><p>
-Requirement. Many concurrent readers, one exclusive writer, no reader inside a write.
-Design decision. One condvar with three counters. The naive predicate not writer is reader-preferring: with
-a steady stream of readers the reader count never hits zero and the writer waits forever. The fix is to count
-waiting writers and make new readers yield to them.
-from contextlib import contextmanager
+    def __init__(self, workers: int, queue_capacity: int = 128) -&gt; None:
+        self._queue: BoundedBlockingQueue[Any] = BoundedBlockingQueue(queue_capacity)
+        self._state= threading.Lock()
+        self._accepting= True
+        self._threads= [
+            threading.Thread(target=self._worker, name=f&quot;pool-{i}&quot;)
+            for i in range(workers)
+        ]
+        for t in self._threads:
+            t.start()
+
+    def submit(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -&gt; None:
+        with self._state:
+            if not self._accepting:
+                raise RuntimeError(&quot;pool is shut down&quot;)</code></pre><p>self._queue.put((fn, args, kwargs)) # blocks when full: backpressure</p><pre class="fde-code"><code>    def _worker(self) -&gt; None:
+        while True:
+            task = self._queue.get()
+            if task is _STOP:
+                return
+            fn, args, kwargs= task
+            try:</code></pre><p>434</p></section><section id="page-435"><small>Page 435</small><p>Chapter 20. Concurrency in Low-Level Design</p><pre class="fde-code"><code>                fn(*args, **kwargs)
+            except Exception as exc:
+                print(f&quot;task failed: {exc!r}&quot;)
+
+    def shutdown(self, wait: bool = True) -&gt; None:
+        with self._state:
+            if not self._accepting:
+                return # idempotent
+            self._accepting= False
+        for
+            _
+              in self._threads:
+            self._queue.put(_STOP)
+        if wait:
+            for t in self._threads:
+                t.join()</code></pre><p>Worker lifecycle. Start on construction, loop forever on get, exit on the sentinel. Nothing else terminates a worker: an unhandled exception is caught inside the loop, so the pool cannot silently shrink to zero workers — the classic bug in hand-rolled pools.</p><p>The invariant. Exactly one worker runs any given task, _accepting only ever transitions true to false, and the number of pills equals the number of workers so every worker exits and join returns. submit checks _ac‐ cepting under _state and then releases it before put, so a full queue cannot block shutdown.</p><p>Follow-up they ask. &quot;Make submit return a result.&quot; Add a five-line future: an Event, a value and an error slot; the worker sets one and calls event.set(); result(timeout) calls event.wait(timeout) and re-raises the stored exception. The invariant is that the event is set exactly once, in a finally, or a caller waits forever on a task that raised.</p><h2 id="e4-a-read-write-lock-and-writer-starvation-543">E4. A read-write lock, and writer starvation</h2><p>Requirement. Many concurrent readers, one exclusive writer, no reader inside a write.</p><p>Design decision. One condvar with three counters. The naive predicate not writer is reader-preferring: with a steady stream of readers the reader count never hits zero and the writer waits forever. The fix is to count waiting writers and make new readers yield to them.</p><pre class="fde-code"><code>from contextlib import contextmanager
 from collections.abc import Iterator
+
 class ReadWriteLock:
-&quot;&quot;&quot;Writer-preferring: a waiting writer blocks newly arriving readers.&quot;&quot;&quot;
-def __init__(self) -&gt; None:
-self._cond= threading.Condition(threading.Lock())
-self._readers= 0
-self._writer= False
-self._waiting_writers= 0
-def acquire_read(self) -&gt; None:
-with self._cond:
-self._cond.wait_for(
-lambda: not self._writer and self._waiting_writers== 0
-)
-self._readers += 1
-def release_read(self) -&gt; None:
-with self._cond:
-self._readers-= 1
-if self._readers== 0:
-self._cond.notify_all()
-435</p></section><section id="page-436"><small>Page 436</small><p>Chapter 20. Concurrency in Low-Level Design
-def acquire_write(self) -&gt; None:
-with self._cond:
-self._waiting_writers += 1
-try:
-self._cond.wait_for(lambda: not self._writer and self._readers== 0)
-finally:
-self._waiting_writers-= 1
-self._writer= True
-def release_write(self) -&gt; None:
-with self._cond:
-self._writer= False
-self._cond.notify_all()
-@contextmanager
-def read(self) -&gt; Iterator[None]:
-self.acquire_read()
-try:
-yield
-finally:
-self.release_read()
-@contextmanager
-def write(self) -&gt; Iterator[None]:
-self.acquire_write()
-try:
-yield
-finally:
-self.release_write()
-The invariant. _writer implies _readers == 0, and _readers &gt; 0 implies not _writer. notify_all is re‐
-quired in both releases: releasing a write may admit an unbounded set of readers, and the last reader leaving
-may admit a writer.
-Policy Predicate for a reader Starves Use when
-Reader-prefer‐
-ring
-not writer Writers, under sustained read
-load
-Reads dominate and writes are rare and
-non-urgent
-Writer-prefer‐
-ring
-not writer and wait‐
-ing_writers == 0
-Readers, if writes arrive back
-to back
-Freshness matters; the default answer to
-give
-Fair, FIFO tick‐
-et
-ticket order Neither Both sides are heavy; costs a queue and
-more wakeups
-Writer preference costs read throughput — a single queued writer parks every arriving reader — and it makes
-the lock non-reentrant in a nastier way: a thread holding a read lock that tries to acquire it again while a
-writer waits deadlocks against itself. Say that out loud. If reentrancy is needed, track owning thread identities.
-Interview probe. When is a read-write lock actually slower than a plain mutex? Strong answer. When the critical
-section is short. The lock body here is three integer updates plus condvar bookkeeping, maybe 100 ns, so if the
-read itself is a dict lookup you have added more overhead than you removed and you have kept all the cache-line
-contention on the shared counters. A read-write lock pays off when reads hold the lock for microseconds or more
-— parsing, I/O, a large scan — and the read-to-write ratio is above roughly 10 to 1. Below that, threading.Lock
-wins on both latency and code size.
-436</p></section><section id="page-437"><small>Page 437</small><p>Chapter 20. Concurrency in Low-Level Design
-</p><h3 id="e5-rate-limiter-and-lru-cache-the-locking-decision-544">E5. Rate limiter and LRU cache: the locking decision</h3><p>
-Chapter 22 designs both of these properly, including distributed rate limiting and cache eviction policies. Here
-the question is only where the lock goes.
-Token bucket. All state is three floats, and the update is read-modify-write on all of them, so one lock around
-the whole allow is correct and takes well under a microsecond. Refill lazily from a monotonic clock — never
-time.time(), which can jump backwards under NTP and hand out free tokens.
-import time
+    &quot;&quot;&quot;Writer-preferring: a waiting writer blocks newly arriving readers.&quot;&quot;&quot;
+
+    def __init__(self) -&gt; None:
+        self._cond= threading.Condition(threading.Lock())
+        self._readers= 0
+        self._writer= False
+        self._waiting_writers= 0
+
+    def acquire_read(self) -&gt; None:
+        with self._cond:
+            self._cond.wait_for(
+                lambda: not self._writer and self._waiting_writers== 0
+            )
+            self._readers += 1
+
+    def release_read(self) -&gt; None:
+        with self._cond:
+            self._readers-= 1
+            if self._readers== 0:
+                self._cond.notify_all()</code></pre><p>435</p></section><section id="page-436"><small>Page 436</small><p>Chapter 20. Concurrency in Low-Level Design</p><pre class="fde-code"><code>    def acquire_write(self) -&gt; None:
+        with self._cond:
+            self._waiting_writers += 1
+            try:
+                self._cond.wait_for(lambda: not self._writer and self._readers== 0)
+            finally:
+                self._waiting_writers-= 1
+            self._writer= True
+
+    def release_write(self) -&gt; None:
+        with self._cond:
+            self._writer= False
+            self._cond.notify_all()
+
+    @contextmanager
+    def read(self) -&gt; Iterator[None]:
+        self.acquire_read()
+        try:
+            yield
+        finally:
+            self.release_read()
+
+    @contextmanager
+    def write(self) -&gt; Iterator[None]:
+        self.acquire_write()
+        try:
+            yield
+        finally:
+            self.release_write()</code></pre><p>The invariant. _writer implies _readers == 0, and _readers &gt; 0 implies not _writer. notify_all is re‐ quired in both releases: releasing a write may admit an unbounded set of readers, and the last reader leaving may admit a writer. Policy Predicate for a reader Starves Use when Reader-prefer‐ ring not writer Writers, under sustained read load Reads dominate and writes are rare and non-urgent</p><p>Writer-prefer‐ ring not writer and wait‐ ing_writers == 0 Readers, if writes arrive back to back Freshness matters; the default answer to give</p><p>Fair, FIFO tick‐ et ticket order Neither Both sides are heavy; costs a queue and more wakeups</p><p>Writer preference costs read throughput — a single queued writer parks every arriving reader — and it makes the lock non-reentrant in a nastier way: a thread holding a read lock that tries to acquire it again while a writer waits deadlocks against itself. Say that out loud. If reentrancy is needed, track owning thread identities.</p><p>Interview probe. When is a read-write lock actually slower than a plain mutex? Strong answer. When the critical section is short. The lock body here is three integer updates plus condvar bookkeeping, maybe 100 ns, so if the read itself is a dict lookup you have added more overhead than you removed and you have kept all the cache-line contention on the shared counters. A read-write lock pays off when reads hold the lock for microseconds or more — parsing, I/O, a large scan — and the read-to-write ratio is above roughly 10 to 1. Below that, threading.Lock wins on both latency and code size.</p><p>436</p></section><section id="page-437"><small>Page 437</small><p>Chapter 20. Concurrency in Low-Level Design</p><h2 id="e5-rate-limiter-and-lru-cache-the-locking-decision-544">E5. Rate limiter and LRU cache: the locking decision</h2><p>Chapter 22 designs both of these properly, including distributed rate limiting and cache eviction policies. Here the question is only where the lock goes.</p><p>Token bucket. All state is three floats, and the update is read-modify-write on all of them, so one lock around the whole allow is correct and takes well under a microsecond. Refill lazily from a monotonic clock — never time.time(), which can jump backwards under NTP and hand out free tokens.</p><pre class="fde-code"><code>import time
+
 class TokenBucket:
-def __init__(self, rate_per_sec: float, burst: int) -&gt; None:
-self._rate, self._burst= rate_per_sec, float(burst)
-self._tokens= float(burst)
-self._last= time.monotonic()
-self._lock= threading.Lock()
-def allow(self, cost: float = 1.0) -&gt; bool:
-with self._lock:
-now = time.monotonic()
-self._tokens= min(self._burst, self._tokens + (now- self._last) * self._rate)
-self._last= now
-if self._tokens &gt;= cost:
-self._tokens-= cost
-return True
-return False
-The invariant. 0 &lt;= _tokens &lt;= _burst, and total grants over any window never exceed .
-Per-key limiting is a dict[str, TokenBucket]: take a registry lock only to create a missing bucket, then
-release it and take the bucket&#x27;s own lock. One global lock across all keys turns the limiter into a serialisation
-point at high QPS; the cost of per-key locks is memory plus a reaper for idle keys.
-LRU cache. The trap: get mutates recency order, so it is a writer. Wrapping it in a read-write lock is wrong.
-One mutex around an OrderedDict is the right answer, and when that lock becomes the bottleneck you shard
-by hash(key).
-from collections import OrderedDict
+    def __init__(self, rate_per_sec: float, burst: int) -&gt; None:
+        self._rate, self._burst= rate_per_sec, float(burst)
+        self._tokens= float(burst)
+        self._last= time.monotonic()
+        self._lock= threading.Lock()
+
+    def allow(self, cost: float = 1.0) -&gt; bool:
+        with self._lock:
+            now = time.monotonic()
+            self._tokens= min(self._burst, self._tokens + (now- self._last) * self._rate)
+            self._last= now
+            if self._tokens &gt;= cost:
+                self._tokens-= cost
+                return True
+            return False</code></pre><p>The invariant. 0 &lt;= _tokens &lt;= _burst, and total grants over any window never exceed . Per-key limiting is a dict[str, TokenBucket]: take a registry lock only to create a missing bucket, then release it and take the bucket&#x27;s own lock. One global lock across all keys turns the limiter into a serialisation point at high QPS; the cost of per-key locks is memory plus a reaper for idle keys.</p><p>LRU cache. The trap: get mutates recency order, so it is a writer. Wrapping it in a read-write lock is wrong. One mutex around an OrderedDict is the right answer, and when that lock becomes the bottleneck you shard by hash(key).</p><pre class="fde-code"><code>from collections import OrderedDict
+
 class LRUCache[K, V]:
-def __init__(self, capacity: int) -&gt; None:
-self._cap = capacity
-self._data: OrderedDict[K, V] = OrderedDict()
-self._lock= threading.Lock()
-def get(self, key: K) -&gt; V | None:
-with self._lock: if key not in self._data:
-return None
-self._data.move_to_end(key)
-return self._data[key]
-def put(self, key: K, value: V) -&gt; None:
-with self._lock:
-if key in self._data:
-self._data.move_to_end(key)
-self._data[key] = value
-if len(self._data) &gt; self._cap:
-self._data.popitem(last=False)
+    def __init__(self, capacity: int) -&gt; None:
+        self._cap = capacity
+        self._data: OrderedDict[K, V] = OrderedDict()
+        self._lock= threading.Lock()
+
+    def get(self, key: K) -&gt; V | None:</code></pre><p>with self._lock: if key not in self._data:</p><pre class="fde-code"><code>                return None
+            self._data.move_to_end(key)
+            return self._data[key]
+
+    def put(self, key: K, value: V) -&gt; None:
+        with self._lock:
+
+            if key in self._data:
+                self._data.move_to_end(key)
+            self._data[key] = value
+            if len(self._data) &gt; self._cap:
+                self._data.popitem(last=False)
+
 class ShardedLRU[K, V]:
-# get is a write: it reorders
-437</p></section><section id="page-438"><small>Page 438</small><p>Chapter 20. Concurrency in Low-Level Design
-def __init__(self, capacity: int, shards: int = 8) -&gt; None:
-self._shards= [LRUCache[K, V](max(1, capacity // shards)) for
-def _pick(self, key: K) -&gt; LRUCache[K, V]:
-return self._shards[hash(key) % len(self._shards)]
-def get(self, key: K) -&gt; V | None:
-return self._pick(key).get(key)
-def put(self, key: K, value: V) -&gt; None:
-self._pick(key).put(key, value)
-_
-in range(shards)]
-Sharding costs you exact LRU semantics — eviction is per shard, so a globally warm key can be evicted from a
-cold shard — and a hot key still serialises on one shard&#x27;s lock. The alternative that keeps exact global order, a
-lock-free CLOCK or second-chance approximation, is what production caches actually do; say that and move
-on.
-</p><h3 id="e6-connection-pool-with-borrow-return-timeout-and-validation-545">E6. Connection pool with borrow, return, timeout and validation</h3><p>
-Requirement. At most max_size live connections, borrow blocks with a deadline and raises on exhaustion,
-connections are validated on checkout, a broken connection is discarded rather than handed out, and a leak-
-proof context manager.
-Design decision. Lazy creation plus test-on-borrow. The factory and the validator run outside the lock — they
-do network I/O, and holding a mutex across I/O turns the pool into a single-threaded queue. The cost is that
-the counter must be reserved before releasing the lock and rolled back if creation fails, which is where hand-
-rolled pools leak capacity.
-class PoolExhausted(TimeoutError): pass
+                                             # get is a write: it reorders</code></pre><p>437</p></section><section id="page-438"><small>Page 438</small><p>Chapter 20. Concurrency in Low-Level Design</p><pre class="fde-code"><code>    def __init__(self, capacity: int, shards: int = 8) -&gt; None:
+        self._shards= [LRUCache[K, V](max(1, capacity // shards)) for
+
+    def _pick(self, key: K) -&gt; LRUCache[K, V]:
+        return self._shards[hash(key) % len(self._shards)]
+
+    def get(self, key: K) -&gt; V | None:
+        return self._pick(key).get(key)
+
+    def put(self, key: K, value: V) -&gt; None:
+        self._pick(key).put(key, value)
+                                                                       _
+                                                                         in range(shards)]</code></pre><p>Sharding costs you exact LRU semantics — eviction is per shard, so a globally warm key can be evicted from a cold shard — and a hot key still serialises on one shard&#x27;s lock. The alternative that keeps exact global order, a lock-free CLOCK or second-chance approximation, is what production caches actually do; say that and move on.</p><h2 id="e6-connection-pool-with-borrow-return-timeout-and-validation-545">E6. Connection pool with borrow, return, timeout and validation</h2><p>Requirement. At most max_size live connections, borrow blocks with a deadline and raises on exhaustion, connections are validated on checkout, a broken connection is discarded rather than handed out, and a leak- proof context manager.</p><p>Design decision. Lazy creation plus test-on-borrow. The factory and the validator run outside the lock — they do network I/O, and holding a mutex across I/O turns the pool into a single-threaded queue. The cost is that the counter must be reserved before releasing the lock and rolled back if creation fails, which is where hand- rolled pools leak capacity.</p><pre class="fde-code"><code>class PoolExhausted(TimeoutError): pass
+
 class ObjectPool[T]:
-def __init__(self, factory: Callable[[], T], validate: Callable[[T], bool],
-close: Callable[[T], None], max_size: int) -&gt; None:
-self._factory, self._validate, self._close= factory, validate, close
-self._max = max_size
-self._idle: deque[T] = deque()
-self._live= 0 # idle plus checked out
-self._cond= threading.Condition(threading.Lock())
-def borrow(self, timeout: float = 5.0) -&gt; T:
-deadline = time.monotonic() + timeout
-while True:
-with self._cond:
-ok = self._cond.wait_for(
-lambda: bool(self._idle) or self._live &lt; self._max,
-max(deadline- time.monotonic(), 0.0),
-)
-if not ok:
-if self._idle:
-raise PoolExhausted(&quot;no connection available&quot;)
-obj: T | None = self._idle.pop()
-else:
-self._live += 1 obj= None
-if obj is None:
-try:
-# reserve the slot, build outside the lock
-return self._factory()
-except BaseException:
-self._forget()
-raise
-438</p></section><section id="page-439"><small>Page 439</small><p>Chapter 20. Concurrency in Low-Level Design
-if self._validate(obj):
-return obj
-self._close(obj)
-self._forget() # stale connection: loop and retry
-def release(self, obj: T, *, broken: bool = False) -&gt; None:
-with self._cond:
-if broken:
-self._live-= 1
-else:
-self._idle.append(obj)
-self._cond.notify()
-if broken:
-self._close(obj)
-def _forget(self) -&gt; None:
-with self._cond:
-self._live-= 1
-self._cond.notify()
-@contextmanager
-def lease(self, timeout: float = 5.0) -&gt; Iterator[T]:
-obj= self.borrow(timeout)
-broken = False
-try:
-yield obj
-except Exception:
-broken = True
-raise
-finally:
-self.release(obj, broken=broken)
-The invariant. _live == len(_idle) + checked_out, and _live &lt;= _max, at every point the lock is free.
-Every path that increments _live has a matching decrement, including the exception path. Note the deadline
-is absolute, recomputed on each loop iteration, so a stale connection discovered at 4.9 s does not grant a fresh
-5 s wait — the common bug when the timeout is passed as a duration.
-In practice. Test-on-borrow adds one round trip, roughly 0.5 to 1 ms on a LAN, to every checkout. At 5,000
-checkouts per second that is 5 seconds of latency per second spread across the pool. Real pools therefore
-validate only when a connection has been idle longer than some threshold, or run a background reaper, and
-accept that the first query after a network blip fails and must be retried.
-Follow-up they ask. &quot;A caller never returns a connection.&quot; Nothing in the pool detects that. Add a lease
-timestamp per checked-out object and a reaper that logs, or forcibly reclaims, connections held beyond a limit
-— and say that the real fix is making lease the only public API so the return is structural.
-</p><h3 id="e7-warm-ups-print-in-order-and-dining-philosophers-546">E7. Warm-ups: print in order, and dining philosophers</h3><p>
-These are ten-minute openers. Get them right fast and spend your words elsewhere.
-Print foobar times, alternating between two threads: a semaphore pair, one starting at 1, each side
-releasing the other. Print in order from three threads is the same shape with two events.
-class FooBar:
-def __init__(self, n: int) -&gt; None:
-self._n = n
-self._foo= threading.Semaphore(1)
-self._bar= threading.Semaphore(0)
-439</p></section><section id="page-440"><small>Page 440</small><p>Chapter 20. Concurrency in Low-Level Design
-def foo(self, out: list[str]) -&gt; None:
-for
-_
-in range(self._n):
-self._foo.acquire(); out.append(&quot;foo&quot;); self._bar.release()
-def bar(self, out: list[str]) -&gt; None:
-for
-_
-in range(self._n):
-self._bar.acquire(); out.append(&quot;bar&quot;); self._foo.release()
-The invariant is that _foo plus _bar equals 1 at rest, so exactly one thread is runnable. Busy-waiting on a
-shared integer also &quot;works&quot; and is the red flag: it burns a core and relies on the GIL for visibility.
-Dining philosophers. Five philosophers, five forks, each needs the two adjacent ones. Take the lower-
-numbered fork first.
-def philosopher(i: int, forks: list[threading.Lock], bites: int) -&gt; None:
-first, second = sorted((i, (i + 1) % len(forks)))
-for
-_
-in range(bites):
-with forks[first], forks[second]:
-pass # eat
-The value here is the deadlock reasoning, not the puzzle. Deadlock needs four conditions to hold together:
-mutual exclusion, hold-and-wait, no preemption, circular wait. Global resource ordering removes circular wait
-— with a total order on locks, some thread always holds the globally highest lock it needs and can therefore
-proceed. The alternatives: a waiter semaphore admitting at most four diners removes hold-and-wait but adds a
-central bottleneck; acquire(timeout=...) with release and backoff removes no-preemption but can livelock
-under contention and needs jitter. Resource ordering costs nothing at runtime and is the technique that
-transfers — it is the same reason you always lock account IDs in ascending order in a money-transfer question.
-</p><h3 id="e8-async-versus-threads-for-the-same-problem-547">E8. Async versus threads for the same problem</h3><p>
-The same producer and consumer in asyncio, with cooperative shutdown by cancellation:
-import asyncio
+    def __init__(self, factory: Callable[[], T], validate: Callable[[T], bool],
+                 close: Callable[[T], None], max_size: int) -&gt; None:
+        self._factory, self._validate, self._close= factory, validate, close
+        self._max = max_size
+        self._idle: deque[T] = deque()</code></pre><p>self._live= 0 # idle plus checked out</p><pre class="fde-code"><code>        self._cond= threading.Condition(threading.Lock())
+
+    def borrow(self, timeout: float = 5.0) -&gt; T:
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._cond:
+                ok = self._cond.wait_for(
+                    lambda: bool(self._idle) or self._live &lt; self._max,
+                    max(deadline- time.monotonic(), 0.0),
+                )
+                if not ok:
+
+                if self._idle:
+                    raise PoolExhausted(&quot;no connection available&quot;)
+
+                    obj: T | None = self._idle.pop()
+                else:</code></pre><p>self._live += 1 obj= None</p><pre class="fde-code"><code>            if obj is None:
+                try:
+                                             # reserve the slot, build outside the lock
+
+                    return self._factory()
+                except BaseException:
+                    self._forget()
+                    raise</code></pre><p>438</p></section><section id="page-439"><small>Page 439</small><p>Chapter 20. Concurrency in Low-Level Design</p><pre class="fde-code"><code>            if self._validate(obj):
+                return obj
+            self._close(obj)</code></pre><p>self._forget() # stale connection: loop and retry</p><pre class="fde-code"><code>    def release(self, obj: T, *, broken: bool = False) -&gt; None:
+        with self._cond:
+            if broken:
+                self._live-= 1
+            else:
+                self._idle.append(obj)
+            self._cond.notify()
+        if broken:
+            self._close(obj)
+
+    def _forget(self) -&gt; None:
+        with self._cond:
+            self._live-= 1
+            self._cond.notify()
+
+    @contextmanager
+    def lease(self, timeout: float = 5.0) -&gt; Iterator[T]:
+        obj= self.borrow(timeout)
+        broken = False
+        try:
+            yield obj
+        except Exception:
+            broken = True
+            raise
+        finally:
+            self.release(obj, broken=broken)</code></pre><p>The invariant. _live == len(_idle) + checked_out, and _live &lt;= _max, at every point the lock is free. Every path that increments _live has a matching decrement, including the exception path. Note the deadline is absolute, recomputed on each loop iteration, so a stale connection discovered at 4.9 s does not grant a fresh 5 s wait — the common bug when the timeout is passed as a duration.</p><p>In practice. Test-on-borrow adds one round trip, roughly 0.5 to 1 ms on a LAN, to every checkout. At 5,000 checkouts per second that is 5 seconds of latency per second spread across the pool. Real pools therefore validate only when a connection has been idle longer than some threshold, or run a background reaper, and accept that the first query after a network blip fails and must be retried.</p><p>Follow-up they ask. &quot;A caller never returns a connection.&quot; Nothing in the pool detects that. Add a lease timestamp per checked-out object and a reaper that logs, or forcibly reclaims, connections held beyond a limit — and say that the real fix is making lease the only public API so the return is structural.</p><h2 id="e7-warm-ups-print-in-order-and-dining-philosophers-546">E7. Warm-ups: print in order, and dining philosophers</h2><p>These are ten-minute openers. Get them right fast and spend your words elsewhere. Print foobar times, alternating between two threads: a semaphore pair, one starting at 1, each side releasing the other. Print in order from three threads is the same shape with two events.</p><pre class="fde-code"><code>class FooBar:
+    def __init__(self, n: int) -&gt; None:
+        self._n = n
+        self._foo= threading.Semaphore(1)
+        self._bar= threading.Semaphore(0)</code></pre><p>439</p></section><section id="page-440"><small>Page 440</small><p>Chapter 20. Concurrency in Low-Level Design</p><pre class="fde-code"><code>    def foo(self, out: list[str]) -&gt; None:
+        for
+            _
+              in range(self._n):
+            self._foo.acquire(); out.append(&quot;foo&quot;); self._bar.release()
+
+    def bar(self, out: list[str]) -&gt; None:
+        for
+            _
+              in range(self._n):
+            self._bar.acquire(); out.append(&quot;bar&quot;); self._foo.release()</code></pre><p>The invariant is that _foo plus _bar equals 1 at rest, so exactly one thread is runnable. Busy-waiting on a shared integer also &quot;works&quot; and is the red flag: it burns a core and relies on the GIL for visibility.</p><p>Dining philosophers. Five philosophers, five forks, each needs the two adjacent ones. Take the lower- numbered fork first.</p><pre class="fde-code"><code>def philosopher(i: int, forks: list[threading.Lock], bites: int) -&gt; None:
+    first, second = sorted((i, (i + 1) % len(forks)))
+    for
+        _
+          in range(bites):
+        with forks[first], forks[second]:
+            pass # eat</code></pre><p>The value here is the deadlock reasoning, not the puzzle. Deadlock needs four conditions to hold together: mutual exclusion, hold-and-wait, no preemption, circular wait. Global resource ordering removes circular wait — with a total order on locks, some thread always holds the globally highest lock it needs and can therefore proceed. The alternatives: a waiter semaphore admitting at most four diners removes hold-and-wait but adds a central bottleneck; acquire(timeout=...) with release and backoff removes no-preemption but can livelock under contention and needs jitter. Resource ordering costs nothing at runtime and is the technique that transfers — it is the same reason you always lock account IDs in ascending order in a money-transfer question.</p><h2 id="e8-async-versus-threads-for-the-same-problem-547">E8. Async versus threads for the same problem</h2><p>The same producer and consumer in asyncio, with cooperative shutdown by cancellation:</p><pre class="fde-code"><code>import asyncio
+
 async def main() -&gt; int:
-q: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
-seen: list[str] = []
-async def producer(pid: int) -&gt; None:
-for i in range(20):
-await q.put(f&quot;p{pid}-{i}&quot;)
-async def consumer() -&gt; None:
-while True:
-item = await q.get()
-try:
-finally:
-seen.append(item)
-q.task_done()
-workers = [asyncio.create_task(consumer()) for
-_
-in range(3)]
-await asyncio.gather(*(producer(p) for p in range(2)))
-await q.join() # drain: every item task_done
-for w in workers:
-w.cancel()
-await asyncio.gather(*workers, return_exceptions=True)
-return len(seen)
-440</p></section><section id="page-441"><small>Page 441</small><p>Chapter 20. Concurrency in Low-Level Design
-What changed: seen.append needs no lock, because one event loop thread means no preemption between
-await points. Shutdown is cancellation rather than sentinels, and draining is q.join() paired with
-task_done. What did not change: races still exist across await boundaries — a check-then-act split by an
-await is exactly as broken as it is with threads, and asyncio.Lock exists for that reason. What it costs: one
-blocking call, a requests.get or a CPU-heavy loop, stalls every task on the loop, so you need run_in_execut‐
-or; every library in the path must be async; and tracebacks and debugging get harder.
-Dimension Threads Asyncio
-Concurrency limit Thousands, 8 MB stack reservation each Hundreds of thousands of tasks
-Where preemption happens Anywhere, between bytecodes Only at await
-Mutual exclusion Needed for any multi-step update Needed only across await
-Blocking I/O in a callee Costs one thread Stalls the whole loop
-CPU-bound work Limited by the GIL until free-threaded builds Useless; use processes
-In an interview, ask which model they want. If they say &quot;your choice&quot;, pick threads for a pool or a lock exercise
-and asyncio for a high-fan-out I/O problem, and state the reason in one sentence.
-</p><h3 id="e9-testing-concurrent-code-and-arguing-correctness-out-loud-548">E9. Testing concurrent code, and arguing correctness out loud</h3><p>
-Assert an invariant, not an output. Outputs are non-deterministic; conservation, bounds and mutual exclusion
-are not.
-import sys
-def stress_queue_conserves(n_prod: int = 4, n_cons: int = 4, per: int = 300) -&gt; None:
-sys.setswitchinterval(1e-6) # widen the interleaving window
-q: BoundedBlockingQueue[object] = BoundedBlockingQueue(2) # tiny: force blocking
-start = threading.Barrier(n_prod + n_cons)
-total, lock = 0, threading.Lock()
-def prod() -&gt; None:
-start.wait() for
-_
-in range(per):
-q.put(1)
-# release all threads at once
-def cons() -&gt; None:
-nonlocal total
-start.wait()
-while True:
-v = q.get()
-if v is _STOP:
-return
-with lock:
-total += 1
-prods= [threading.Thread(target=prod) for
-cons_t= [threading.Thread(target=cons) for
-for t in prods + cons_t:
-t.start()
-for t in prods:
-t.join()
-for
-_
-in cons_t:
-q.put(_STOP)
-for t in cons_t:
-_
-_
-in range(n_prod)]
-in range(n_cons)]
-441</p></section><section id="page-442"><small>Page 442</small><p>Chapter 20. Concurrency in Low-Level Design
-t.join()
-assert total == n_prod * per, f&quot;lost or duplicated items: {total}&quot;
-Four techniques worth naming: a Barrier so threads start simultaneously instead of staggered; a deliberately
-tiny capacity so the blocking paths are actually exercised; sys.setswitchinterval(1e-6) or an injected
-time.sleep(0) inside the critical section to widen the race window; and join(timeout=...) plus an
-is_alive() assertion so a deadlock fails the test instead of hanging CI.
-Rule of thumb. A passing stress test does not prove thread safety. It shows that this build, on this machine, at
-this scheduling granularity, did not hit the bug. Flakiness at one run in 10,000 is a real bug at 10,000 QPS.
-Correctness comes from the argument; the test only catches the cases where the argument was wrong.
-Then argue it out loud, in four sentences, in this order.
-1.
-2.
-3.
-4.
-Shared state. &quot;The mutable shared state is _items, _readers and _live. Everything else is thread-local
-or immutable.&quot;
-The invariant. &quot; 0 &lt;= len(_items) &lt;= capacity, and items produced equals items consumed exactly
-once.&quot;
-The lock that protects it. &quot; _lock guards all three fields; both condvars are built on it, so no two
-mutations overlap.&quot;
-The wait predicate and the lock order. &quot;Waiters use wait_for, so a spurious wakeup re-checks. Only one
-lock is ever held, so there is no deadlock; if I added a second, I would acquire them in a fixed global order.&quot;
-Red flag. Candidate says &quot;I made it thread-safe&quot; and points at the with self._lock lines without naming what
-the lock protects or what the invariant is. Interviewers score the sentence &quot;this lock protects this invariant on this
-state&quot;, not the presence of a lock.
-442</p></section><footer><a href="../chapter-19-design-patterns-that-come-up/">← Previous chapter</a><a href="../chapter-21-low-level-design-classic-simulations/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    q: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
+    seen: list[str] = []
+
+    async def producer(pid: int) -&gt; None:
+        for i in range(20):
+            await q.put(f&quot;p{pid}-{i}&quot;)
+
+    async def consumer() -&gt; None:
+        while True:
+            item = await q.get()
+            try:
+
+            finally:
+                seen.append(item)
+
+                q.task_done()
+
+    workers = [asyncio.create_task(consumer()) for
+                                                   _
+                                                     in range(3)]
+    await asyncio.gather(*(producer(p) for p in range(2)))</code></pre><p>await q.join() # drain: every item task_done</p><pre class="fde-code"><code>    for w in workers:
+        w.cancel()
+    await asyncio.gather(*workers, return_exceptions=True)
+    return len(seen)</code></pre><p>440</p></section><section id="page-441"><small>Page 441</small><p>Chapter 20. Concurrency in Low-Level Design</p><p>What changed: seen.append needs no lock, because one event loop thread means no preemption between await points. Shutdown is cancellation rather than sentinels, and draining is q.join() paired with task_done. What did not change: races still exist across await boundaries — a check-then-act split by an await is exactly as broken as it is with threads, and asyncio.Lock exists for that reason. What it costs: one blocking call, a requests.get or a CPU-heavy loop, stalls every task on the loop, so you need run_in_execut‐ or; every library in the path must be async; and tracebacks and debugging get harder. Dimension Threads Asyncio Concurrency limit Thousands, 8 MB stack reservation each Hundreds of thousands of tasks Where preemption happens Anywhere, between bytecodes Only at await Mutual exclusion Needed for any multi-step update Needed only across await Blocking I/O in a callee Costs one thread Stalls the whole loop CPU-bound work Limited by the GIL until free-threaded builds Useless; use processes In an interview, ask which model they want. If they say &quot;your choice&quot;, pick threads for a pool or a lock exercise and asyncio for a high-fan-out I/O problem, and state the reason in one sentence.</p><h2 id="e9-testing-concurrent-code-and-arguing-correctness-out-loud-548">E9. Testing concurrent code, and arguing correctness out loud</h2><p>Assert an invariant, not an output. Outputs are non-deterministic; conservation, bounds and mutual exclusion are not.</p><pre class="fde-code"><code>import sys
+
+def stress_queue_conserves(n_prod: int = 4, n_cons: int = 4, per: int = 300) -&gt; None:</code></pre><p>sys.setswitchinterval(1e-6) # widen the interleaving window q: BoundedBlockingQueue[object] = BoundedBlockingQueue(2) # tiny: force blocking</p><pre class="fde-code"><code>    start = threading.Barrier(n_prod + n_cons)
+    total, lock = 0, threading.Lock()
+
+    def prod() -&gt; None:</code></pre><p>start.wait() for</p><pre class="fde-code"><code>            _
+              in range(per):
+            q.put(1)
+                                         # release all threads at once
+
+    def cons() -&gt; None:
+        nonlocal total
+        start.wait()
+
+        while True:
+            v = q.get()
+            if v is _STOP:
+                return
+            with lock:
+                total += 1
+
+    prods= [threading.Thread(target=prod) for
+    cons_t= [threading.Thread(target=cons) for
+    for t in prods + cons_t:
+        t.start()
+    for t in prods:
+        t.join()
+        for
+
+        _
+          in cons_t:
+        q.put(_STOP)
+    for t in cons_t:
+                                               _
+                                                _
+                                                 in range(n_prod)]
+                                                  in range(n_cons)]</code></pre><p>441</p></section><section id="page-442"><small>Page 442</small><p>Chapter 20. Concurrency in Low-Level Design</p><pre class="fde-code"><code>        t.join()
+    assert total == n_prod * per, f&quot;lost or duplicated items: {total}&quot;</code></pre><p>Four techniques worth naming: a Barrier so threads start simultaneously instead of staggered; a deliberately tiny capacity so the blocking paths are actually exercised; sys.setswitchinterval(1e-6) or an injected time.sleep(0) inside the critical section to widen the race window; and join(timeout=...) plus an is_alive() assertion so a deadlock fails the test instead of hanging CI.</p><p>Rule of thumb. A passing stress test does not prove thread safety. It shows that this build, on this machine, at this scheduling granularity, did not hit the bug. Flakiness at one run in 10,000 is a real bug at 10,000 QPS. Correctness comes from the argument; the test only catches the cases where the argument was wrong.</p><p>Then argue it out loud, in four sentences, in this order.</p><p>1.</p><p>2.</p><p>3.</p><p>4. Shared state. &quot;The mutable shared state is _items, _readers and _live. Everything else is thread-local or immutable.&quot; The invariant. &quot; 0 &lt;= len(_items) &lt;= capacity, and items produced equals items consumed exactly once.&quot; The lock that protects it. &quot; _lock guards all three fields; both condvars are built on it, so no two mutations overlap.&quot; The wait predicate and the lock order. &quot;Waiters use wait_for, so a spurious wakeup re-checks. Only one lock is ever held, so there is no deadlock; if I added a second, I would acquire them in a fixed global order.&quot;</p><p>Red flag. Candidate says &quot;I made it thread-safe&quot; and points at the with self._lock lines without naming what the lock protects or what the invariant is. Interviewers score the sentence &quot;this lock protects this invariant on this state&quot;, not the presence of a lock.</p><p>442</p></section><footer><a href="../chapter-19-design-patterns-that-come-up/">← Previous chapter</a><a href="../chapter-21-low-level-design-classic-simulations/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

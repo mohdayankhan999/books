@@ -1,1146 +1,159 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 21. Deployment, Monitoring and the Model Lifecycle</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 21. Deployment, Monitoring and the Model Lifecycle</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=512">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#what-separates-a-trained-model-from-a-deployed-one-630">What separates a trained model from a deployed one</a><a href="#the-model-registry-as-the-integration-point-631">The model registry as the integration point</a><a href="#packaging-artefact-exchange-format-container-pins-632">Packaging: artefact, exchange format, container, pins</a><a href="#deployment-strategies-and-the-risk-each-controls-633">Deployment strategies and the risk each controls</a><a href="#the-rollback-plan-defined-before-the-deployment-634">The rollback plan, defined before the deployment</a><a href="#serving-path-correctness-and-the-shadow-comparison-report-635">Serving-path correctness and the shadow comparison report</a><a href="#warmup-health-checks-and-cold-start-636">Warmup, health checks and cold start</a><a href="#batch-scoring-as-a-deployment-mode-637">Batch scoring as a deployment mode</a><a href="#multi-model-deployments-638">Multi-model deployments</a><a href="#the-monitoring-stack-in-four-layers-639">The monitoring stack in four layers</a><a href="#monitoring-when-labels-have-not-arrived-yet-640">Monitoring when labels have not arrived yet</a><a href="#drift-decomposed-641">Drift, decomposed</a><a href="#detecting-drift-642">Detecting drift</a><a href="#the-three-practical-problems-643">The three practical problems</a><a href="#thresholds-people-will-not-mute-644">Thresholds people will not mute</a><a href="#performance-monitoring-once-labels-arrive-645">Performance monitoring once labels arrive</a><a href="#a-diagnostic-protocol-for-the-model-got-worse-646">A diagnostic protocol for &quot;the model got worse&quot;</a><a href="#three-degradation-walkthroughs-647">Three degradation walkthroughs</a><a href="#retraining-as-a-decision-not-a-cron-job-648">Retraining as a decision, not a cron job</a><a href="#choosing-the-training-window-649">Choosing the training window</a><a href="#the-retraining-pipeline-and-its-gates-650">The retraining pipeline and its gates</a><a href="#online-and-incremental-learning-651">Online and incremental learning</a><a href="#ci-cd-for-machine-learning-652">CI/CD for machine learning</a><a href="#testing-machine-learning-code-653">Testing machine learning code</a><a href="#governance-inventory-and-deprecation-654">Governance, inventory and deprecation</a><a href="#incident-response-for-ml-655">Incident response for ML</a><a href="#twelve-lifecycle-interview-questions-656">Twelve lifecycle interview questions</a><a href="#chapter-21-checklist-657">Chapter 21 checklist</a></nav></details></aside><article><section id="page-512"><small>Page 512</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Chapter 21. Deployment, Monitoring and the
-Model Lifecycle
-This chapter covers the part of the job that begins after the offline metric looks good: turning a trained artefact
-into a serving system that a team can operate, observe and reverse. This first part is about getting a model into
-production safely — the readiness checklist, the registry, packaging, the rollout ladder from shadow to canary
-to full traffic, the rollback plan, serving-path correctness and the batch and multi-model deployment modes.
-Interviewers grade this heavily because it separates candidates who have trained models from candidates who
-have owned them: the failure modes here are mundane, expensive and almost entirely preventable by process.
-Every claim below should be something you can defend with a mechanism, not a slogan.
-</p><h3 id="what-separates-a-trained-model-from-a-deployed-one-630">What separates a trained model from a deployed one</h3><p>
-A trained model is a set of weights and a notebook that produced them. A deployed model is an operable
-system. The gap is a concrete checklist, and in a design interview you should be able to recite it and say who
-owns each line.
-•
-•
-•
-•
-•
-•
-•
-A reproducible artefact. Re-running the training job from the recorded code commit, data snapshot and
-configuration produces a model whose evaluation metrics land inside a stated tolerance. Bit-identical is a
-nice-to-have and often impossible with non-deterministic GPU kernels; metric-identical within noise is the
-real requirement.
-A versioned registry entry. The artefact has an identifier that appears in serving logs, dashboards and
-incident reports, so a prediction can be attributed to a specific model.
-A serving path that applies the same preprocessing as training. Not &quot;equivalent&quot; code — the same code
-path or the same declarative feature definition, verified by comparison rather than by inspection.
-Latency and cost inside budget at the tail. The budget is stated at p99, under peak concurrency, with the
-real feature-fetch path attached.
-Monitoring with a named owner and a pager. A dashboard nobody is paged on is documentation, not
-monitoring.
-A rollback path that has been executed at least once, in staging if not in production, with a measured
-time-to-effect.
-A documented failure behaviour. What the caller receives when the model server times out, when a fea‐
-ture is missing, when the score is NaN. &quot;It five-hundreds&quot; is a decision, but it must be a chosen one.
-The latency line deserves the arithmetic. End-to-end serving latency decomposes as
-where is network and queueing, the online feature fetch, preprocessing, the forward pass
-and postprocessing and business rules. Offline benchmarking measures only, which is routinely the
-smallest term. If the model takes 4 ms and a feature store round trip takes 12 ms at p50 and 60 ms at p99,
-your p99 is dominated by a component you never profiled. Tail terms also do not add the way means do: the
-p99 of a sum is not the sum of the p99s, but if the stages are roughly independent the sum of the p99s is a
-usable upper bound, and if one stage dominates the tail it is a tight one.
-512</p></section><section id="page-513"><small>Page 513</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Interview probe. Your model hits 5 ms p99 in a local benchmark but the service misses a 50 ms p99 budget in
-staging. Where do you look first? Strong answer. Decompose the request. Instrument each stage separately, then
-compare per-stage p99 under production-like concurrency, not single-threaded. The usual culprits are the online
-feature fetch, per-request Python preprocessing that was vectorised offline, thread-pool contention between the
-web server and the inference runtime, and cold caches on freshly started replicas. Only after the decomposition
-does model optimisation become the right lever. Red flag. Candidate immediately proposes quantisation or a
-smaller model without measuring which stage owns the tail.
-</p><h3 id="the-model-registry-as-the-integration-point-631">The model registry as the integration point</h3><p>
-The registry is where training hands off to serving. Its job is to make one identifier sufficient to answer every
-question an on-call engineer will ask at 3 a.m. A registry entry that stores only the weights file is not a registry,
-it is a bucket.
-Stored with the entry Why an operator needs it
-Artefact and serialisation format Determines which runtime can load it
-Training data version or snapshot id Lets you reproduce and lets you scope a data-quality incident
-Code commit and container image digest Reproduces the training run and the serving environment
-Full configuration and hyperparameters Distinguishes near-identical candidates
-Evaluation report with slice metrics Supports the &quot;was this expected?&quot; question during an incident
-Feature list with definition versions Detects when an upstream feature change invalidates the model
-Approver and approval timestamp Governance, and a person to ask
-Stage and stage-transition history Tells you what was live when
-Stages are typically None → Staging → Production → Archived, with transitions as recorded, permissioned
-events rather than file copies. Two properties make the registry useful rather than decorative. First, the
-serving system resolves models by stage, not by path: a deployment is a stage transition plus a rollout, and
-a rollback is the reverse transition, which is why the registry is the natural place to enforce approval. Second,
-promotion is append-only and auditable: you can reconstruct which artefact served a request at a given
-timestamp, which you will need the first time a downstream team asks why a decision was made.
-</p><h3 id="packaging-artefact-exchange-format-container-pins-632">Packaging: artefact, exchange format, container, pins</h3><p>
-Four layers, each solving a different portability problem.
-Serialisation. Python pickle, including torch.save of a whole module, serialises a reference to your class
-definitions. Load it in an environment where the class moved and it fails; load it where the class changed and
-it silently constructs something else. Prefer a state_dict plus explicit architecture code, or a framework-
-native format that stores the graph. For tree ensembles, use the library&#x27;s own text or binary booster format
-rather than pickling the wrapper.
-Exchange formats and compilers. ONNX, TorchScript and torch.export-style graph capture decouple the
-artefact from the training framework and enable runtimes such as ONNX Runtime or TensorRT. The gain is
-latency and language portability; the cost is that conversion is a semantic step. Custom control flow, dynamic
-shapes and unusual ops either fail to convert or convert to something subtly different. Numerical differences
-513</p></section><section id="page-514"><small>Page 514</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-from fused kernels or different accumulation order are normal and small; you must decide a tolerance and test
-against it rather than expecting exact equality.
-The container. Pin the base image by digest, not by tag. python:3.11-slim is a moving target; the same
-Dockerfile built two months apart gives you different transitive libraries.
-Dependency pinning. This is the layer engineers skip and then debug for a week. A minor version bump in a
-preprocessing library can change a default — the handling of unknown categories in an encoder, the imputa‐
-tion strategy, the tokeniser&#x27;s treatment of whitespace — and your predictions shift with no code change and no
-alert. Pin the full transitive closure with a lock file, and make the training image and the serving image share
-the same lock.
-# deploy/model_manifest.yaml — everything needed to reconstruct the deployment
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 21. Deployment, Monitoring and the Model Lifecycle</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 21. Deployment, Monitoring and the Model Lifecycle</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=512">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#what-separates-a-trained-model-from-a-deployed-one-630">What separates a trained model from a deployed one</a><a data-depth="1" href="#the-model-registry-as-the-integration-point-631">The model registry as the integration point</a><a data-depth="1" href="#packaging-artefact-exchange-format-container-pins-632">Packaging: artefact, exchange format, container, pins</a><a data-depth="1" href="#deployment-strategies-and-the-risk-each-controls-633">Deployment strategies and the risk each controls</a><a data-depth="1" href="#the-rollback-plan-defined-before-the-deployment-634">The rollback plan, defined before the deployment</a><a data-depth="1" href="#serving-path-correctness-and-the-shadow-comparison-report-635">Serving-path correctness and the shadow comparison report</a><a data-depth="1" href="#warmup-health-checks-and-cold-start-636">Warmup, health checks and cold start</a><a data-depth="1" href="#batch-scoring-as-a-deployment-mode-637">Batch scoring as a deployment mode</a><a data-depth="1" href="#multi-model-deployments-638">Multi-model deployments</a><a data-depth="1" href="#the-monitoring-stack-in-four-layers-639">The monitoring stack in four layers</a><a data-depth="1" href="#monitoring-when-labels-have-not-arrived-yet-640">Monitoring when labels have not arrived yet</a><a data-depth="1" href="#drift-decomposed-641">Drift, decomposed</a><a data-depth="1" href="#detecting-drift-642">Detecting drift</a><a data-depth="2" href="#the-three-practical-problems-643">The three practical problems</a><a data-depth="1" href="#thresholds-people-will-not-mute-644">Thresholds people will not mute</a><a data-depth="1" href="#performance-monitoring-once-labels-arrive-645">Performance monitoring once labels arrive</a><a data-depth="1" href="#a-diagnostic-protocol-for-the-model-got-worse-646">A diagnostic protocol for &quot;the model got worse&quot;</a><a data-depth="1" href="#three-degradation-walkthroughs-647">Three degradation walkthroughs</a><a data-depth="1" href="#retraining-as-a-decision-not-a-cron-job-648">Retraining as a decision, not a cron job</a><a data-depth="1" href="#choosing-the-training-window-649">Choosing the training window</a><a data-depth="1" href="#the-retraining-pipeline-and-its-gates-650">The retraining pipeline and its gates</a><a data-depth="1" href="#online-and-incremental-learning-651">Online and incremental learning</a><a data-depth="1" href="#ci-cd-for-machine-learning-652">CI/CD for machine learning</a><a data-depth="1" href="#testing-machine-learning-code-653">Testing machine learning code</a><a data-depth="1" href="#governance-inventory-and-deprecation-654">Governance, inventory and deprecation</a><a data-depth="1" href="#incident-response-for-ml-655">Incident response for ML</a><a data-depth="1" href="#twelve-lifecycle-interview-questions-656">Twelve lifecycle interview questions</a><a data-depth="1" href="#chapter-21-checklist-657">Chapter 21 checklist</a></nav></details></aside><article><section id="page-512"><small>Page 512</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Chapter 21. Deployment, Monitoring and the</p><p>Model Lifecycle</p><p>This chapter covers the part of the job that begins after the offline metric looks good: turning a trained artefact into a serving system that a team can operate, observe and reverse. This first part is about getting a model into production safely — the readiness checklist, the registry, packaging, the rollout ladder from shadow to canary to full traffic, the rollback plan, serving-path correctness and the batch and multi-model deployment modes. Interviewers grade this heavily because it separates candidates who have trained models from candidates who have owned them: the failure modes here are mundane, expensive and almost entirely preventable by process. Every claim below should be something you can defend with a mechanism, not a slogan.</p><h2 id="what-separates-a-trained-model-from-a-deployed-one-630">What separates a trained model from a deployed one</h2><p>A trained model is a set of weights and a notebook that produced them. A deployed model is an operable system. The gap is a concrete checklist, and in a design interview you should be able to recite it and say who owns each line.</p><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>• A reproducible artefact. Re-running the training job from the recorded code commit, data snapshot and configuration produces a model whose evaluation metrics land inside a stated tolerance. Bit-identical is a nice-to-have and often impossible with non-deterministic GPU kernels; metric-identical within noise is the real requirement. A versioned registry entry. The artefact has an identifier that appears in serving logs, dashboards and incident reports, so a prediction can be attributed to a specific model. A serving path that applies the same preprocessing as training. Not &quot;equivalent&quot; code — the same code path or the same declarative feature definition, verified by comparison rather than by inspection. Latency and cost inside budget at the tail. The budget is stated at p99, under peak concurrency, with the real feature-fetch path attached. Monitoring with a named owner and a pager. A dashboard nobody is paged on is documentation, not monitoring. A rollback path that has been executed at least once, in staging if not in production, with a measured time-to-effect. A documented failure behaviour. What the caller receives when the model server times out, when a fea‐ ture is missing, when the score is NaN. &quot;It five-hundreds&quot; is a decision, but it must be a chosen one.</p><p>The latency line deserves the arithmetic. End-to-end serving latency decomposes as</p><p>where is network and queueing, the online feature fetch, preprocessing, the forward pass and postprocessing and business rules. Offline benchmarking measures only, which is routinely the smallest term. If the model takes 4 ms and a feature store round trip takes 12 ms at p50 and 60 ms at p99, your p99 is dominated by a component you never profiled. Tail terms also do not add the way means do: the p99 of a sum is not the sum of the p99s, but if the stages are roughly independent the sum of the p99s is a usable upper bound, and if one stage dominates the tail it is a tight one.</p><p>512</p></section><section id="page-513"><small>Page 513</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Interview probe. Your model hits 5 ms p99 in a local benchmark but the service misses a 50 ms p99 budget in staging. Where do you look first? Strong answer. Decompose the request. Instrument each stage separately, then compare per-stage p99 under production-like concurrency, not single-threaded. The usual culprits are the online feature fetch, per-request Python preprocessing that was vectorised offline, thread-pool contention between the web server and the inference runtime, and cold caches on freshly started replicas. Only after the decomposition does model optimisation become the right lever. Red flag. Candidate immediately proposes quantisation or a smaller model without measuring which stage owns the tail.</p><h2 id="the-model-registry-as-the-integration-point-631">The model registry as the integration point</h2><p>The registry is where training hands off to serving. Its job is to make one identifier sufficient to answer every question an on-call engineer will ask at 3 a.m. A registry entry that stores only the weights file is not a registry, it is a bucket. Stored with the entry Why an operator needs it Artefact and serialisation format Determines which runtime can load it Training data version or snapshot id Lets you reproduce and lets you scope a data-quality incident Code commit and container image digest Reproduces the training run and the serving environment Full configuration and hyperparameters Distinguishes near-identical candidates Evaluation report with slice metrics Supports the &quot;was this expected?&quot; question during an incident Feature list with definition versions Detects when an upstream feature change invalidates the model Approver and approval timestamp Governance, and a person to ask Stage and stage-transition history Tells you what was live when Stages are typically None → Staging → Production → Archived, with transitions as recorded, permissioned events rather than file copies. Two properties make the registry useful rather than decorative. First, the serving system resolves models by stage, not by path: a deployment is a stage transition plus a rollout, and a rollback is the reverse transition, which is why the registry is the natural place to enforce approval. Second, promotion is append-only and auditable: you can reconstruct which artefact served a request at a given timestamp, which you will need the first time a downstream team asks why a decision was made.</p><h2 id="packaging-artefact-exchange-format-container-pins-632">Packaging: artefact, exchange format, container, pins</h2><p>Four layers, each solving a different portability problem.</p><p>Serialisation. Python pickle, including torch.save of a whole module, serialises a reference to your class definitions. Load it in an environment where the class moved and it fails; load it where the class changed and it silently constructs something else. Prefer a state_dict plus explicit architecture code, or a framework- native format that stores the graph. For tree ensembles, use the library&#x27;s own text or binary booster format rather than pickling the wrapper.</p><p>Exchange formats and compilers. ONNX, TorchScript and torch.export-style graph capture decouple the artefact from the training framework and enable runtimes such as ONNX Runtime or TensorRT. The gain is latency and language portability; the cost is that conversion is a semantic step. Custom control flow, dynamic shapes and unusual ops either fail to convert or convert to something subtly different. Numerical differences</p><p>513</p></section><section id="page-514"><small>Page 514</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>from fused kernels or different accumulation order are normal and small; you must decide a tolerance and test against it rather than expecting exact equality.</p><p>The container. Pin the base image by digest, not by tag. python:3.11-slim is a moving target; the same Dockerfile built two months apart gives you different transitive libraries.</p><p>Dependency pinning. This is the layer engineers skip and then debug for a week. A minor version bump in a preprocessing library can change a default — the handling of unknown categories in an encoder, the imputa‐ tion strategy, the tokeniser&#x27;s treatment of whitespace — and your predictions shift with no code change and no alert. Pin the full transitive closure with a lock file, and make the training image and the serving image share the same lock.</p><pre class="fde-code"><code># deploy/model_manifest.yaml — everything needed to reconstruct the deployment
 model:
-name: checkout_fraud
-version: 47
-artifact_uri: s3://models/checkout_fraud/47/model.onnx
-artifact_sha256: 9c1f2a... # verified at load time, not just at push
-runtime:
-image: registry.internal/serving/onnxruntime@sha256:4b8d...
-lockfile_sha256: 71ae0c... # same lock as the training image
-provenance:
-training_commit: 3f9ad21
-training_data_snapshot: 2026-08-24T00:00:00Z
-feature_definitions_version: 12 # shared definitions, see Chapter 20
-contract:
-input_schema_version: 3
-timeout_ms: 40
-on_failure: fallback_score # documented failure behaviour
-fallback_score: 0.0
-Interview probe. A model&#x27;s offline AUC is unchanged but its online score distribution shifted the day after a
-routine dependency upgrade. What happened and how do you prevent a repeat? Strong answer. A prepro‐
-cessing library default changed, so the serving path now transforms inputs differently from the training path, while
-offline evaluation still runs the old transform. Detect it by scoring a fixed golden input set through the built serving
-image and comparing to stored reference outputs as a release gate. Prevent it by pinning the transitive closure
-and sharing one lock file between training and serving images. Red flag. Candidate blames drift and proposes re‐
-training, which would bake the new bug into the labels.
-</p><h3 id="deployment-strategies-and-the-risk-each-controls-633">Deployment strategies and the risk each controls</h3><p>
-Each strategy controls a different risk. Choosing the wrong one means paying deployment cost without buying
-the safety you needed.
-514</p></section><section id="page-515"><small>Page 515</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Strategy Risk it controls User exposure Signal it gives Typical dur‐
-ation
-Shadow Serving-path bugs, skew, latency,
-capacity
-None Prediction agreement, tail
-latency, error rate
-Hours to
-days
-Canary with auto-
-rollback
-Operational regressions under real
-serving
-Small slice System health, coarse busi‐
-ness guardrails
-Minutes to
-hours
-Blue-green Slow or failed rollback All at once after
-switch
-Little; it is a switch mechanism Instant
-switch
-Progressive ramp Capacity and gradual quality regres‐
-sions
-Increasing slices Guardrails at each step Hours to
-days
-A/B test Not knowing the causal effect on the
-business metric
-Two balanced
-arms
-Measured lift with confidence
-interval
-Days to
-weeks
-Shadow deployment is the most under-used technique here. The new model receives a copy of live traffic,
-runs the full production serving path, and its outputs are logged and discarded. Because nothing is returned to
-users, the user-facing risk is zero, yet it exercises exactly what unit tests cannot: real feature values with real
-nulls, real request shapes, real concurrency, real cold starts. Nearly every training-serving skew bug and every
-capacity surprise is catchable in shadow. Its blind spot is equally clear: it cannot measure user response,
-because no user sees the output, and it cannot catch feedback loops.
-Canary answers a different question: does the model behave when it is actually in the decision path? Its power
-is the automated rollback criterion. Sizing it is arithmetic, not intuition. For a binary guardrail with baseline
-rate and a minimum detectable absolute change , the per-arm sample size at significance and power
-is
-with and for the usual 5 percent and 80 percent choices, so . Take a
-downstream error rate of and a detectable change of , a 20 percent relative move. Then
-requests per arm. At 2,000 requests per second with a 5 percent
-canary, the canary arm receives 100 requests per second, so it needs roughly 192 seconds — about three
-minutes — for that sensitivity. That is the useful conclusion: a canary detects gross regressions in minutes and
-is hopeless for small business effects, which is why it is a safety check and an A/B test is a measurement.
-Blue-green keeps two full environments and flips a router. It buys instant rollback, which matters when your
-deployment mechanism is slow, at the cost of running double capacity during the switch. A/B testing is the
-only member of the list that gives you a causal estimate of business impact with an interval.
-The sequence a careful team actually uses, for a model in the decision path of something that matters:
-515</p></section><section id="page-516"><small>Page 516</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Registry stage Staging
-Shadow on live traffic
-Skew and latency
-gates pass
-yes
-Canary five percent
-no
-Guardrails hold
-no
-yes
-Automatic rollback
-Ramp to fifty percent
-Fix and rebuild
-Full traffic and stage
-Production
-Figure 21.1 — Deployment strategies and the risk each controls
-Shadow first because it costs nothing in user risk and removes the largest class of bugs. Canary second because
-it is fast and automatable. The A/B test, when needed, runs at the ramp stage as a balanced split rather than
-as a one-sided canary, since a 5 percent slice is a poor experiment design.
-</p><h3 id="the-rollback-plan-defined-before-the-deployment-634">The rollback plan, defined before the deployment</h3><p>
-Write these four things down before traffic moves, because during an incident nobody derives them calmly.
-•
-Trigger conditions, split into automatic and human. Automatic triggers must be computable from serving
-telemetry within the canary window: error rate above a threshold for two consecutive one-minute win‐
-dows, p99 latency above budget, prediction rate outside a stated envelope, guardrail metric regression
-beyond the detectable effect you sized for. Human triggers cover everything a metric cannot express.
-516</p></section><section id="page-517"><small>Page 517</small><p>•
-Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Who can pull it. On-call, unilaterally, without approval. A rollback that requires a meeting is not a roll‐
-•
-•
-back.
-How fast it takes effect, measured end to end including cache and config propagation. &quot;Config flip in 30
-seconds plus 60 seconds of in-flight request drain&quot; is an answer. &quot;Redeploy the previous version&quot; is a 20-
-minute answer disguised as a fast one.
-What the rollback does not undo. This is the point candidates miss. Reverting the model stops new bad
-predictions; it does not reverse the loans declined, the accounts suspended, the emails sent, the items
-shipped or the labels that those decisions have now written into your training data. The rollback plan
-therefore needs a second half: identify affected decisions by model version and timestamp, and specify the
-remediation — reprocess, notify, refund, or quarantine the poisoned label window so the next retraining
-does not learn from it.
-Interview probe. Your fraud model was rolled back after ninety minutes at 100 percent traffic. What work remains
-after the rollback? Strong answer. Enumerate the decisions made in that window using the logged model version,
-then split by reversibility. Wrongly blocked transactions get retried or contacted; wrongly approved ones go to
-manual review. The labels generated in that window are contaminated by the bad policy, so they get flagged and
-either excluded from the next training set or reweighted. Finally, an audit trail of which decisions were affected,
-because compliance will ask. Red flag. Candidate treats &quot;traffic is back on the old model&quot; as the end of the incid‐
-ent.
-</p><h3 id="serving-path-correctness-and-the-shadow-comparison-report-635">Serving-path correctness and the shadow comparison report</h3><p>
-Training-serving skew is the dominant cause of &quot;the model was great offline and mediocre online&quot;. The
-structural fix is a shared feature definition — one declaration of each transformation, materialised for training
-and evaluated for serving, as Chapter 20 develops. The verification is a shadow-mode comparison: for the
-same input, score offline through the training pipeline and online through the serving path, and compare.
-import numpy as np
-def skew_report(
-offline: np.ndarray, online: np.ndarray, threshold: float = 0.5, tol: float = 1e-5, # scores from the training-time pipeline
-# scores logged by the shadow server
-# production decision threshold
-# per-prediction tolerance
+  name: checkout_fraud
+  version: 47
+  artifact_uri: s3://models/checkout_fraud/47/model.onnx</code></pre><p>artifact_sha256: 9c1f2a... # verified at load time, not just at push</p><pre class="fde-code"><code>runtime:
+  image: registry.internal/serving/onnxruntime@sha256:4b8d...</code></pre><p>lockfile_sha256: 71ae0c... # same lock as the training image</p><pre class="fde-code"><code>provenance:
+  training_commit: 3f9ad21
+  training_data_snapshot: 2026-08-24T00:00:00Z</code></pre><p>feature_definitions_version: 12 # shared definitions, see Chapter 20</p><pre class="fde-code"><code>contract:
+  input_schema_version: 3
+  timeout_ms: 40</code></pre><p>on_failure: fallback_score # documented failure behaviour</p><pre class="fde-code"><code>  fallback_score: 0.0</code></pre><p>Interview probe. A model&#x27;s offline AUC is unchanged but its online score distribution shifted the day after a routine dependency upgrade. What happened and how do you prevent a repeat? Strong answer. A prepro‐ cessing library default changed, so the serving path now transforms inputs differently from the training path, while offline evaluation still runs the old transform. Detect it by scoring a fixed golden input set through the built serving image and comparing to stored reference outputs as a release gate. Prevent it by pinning the transitive closure and sharing one lock file between training and serving images. Red flag. Candidate blames drift and proposes re‐ training, which would bake the new bug into the labels.</p><h2 id="deployment-strategies-and-the-risk-each-controls-633">Deployment strategies and the risk each controls</h2><p>Each strategy controls a different risk. Choosing the wrong one means paying deployment cost without buying the safety you needed.</p><p>514</p></section><section id="page-515"><small>Page 515</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle Strategy Risk it controls User exposure Signal it gives Typical dur‐ ation Shadow Serving-path bugs, skew, latency, capacity None Prediction agreement, tail latency, error rate Hours to days</p><p>Canary with auto- rollback Operational regressions under real serving Small slice System health, coarse busi‐ ness guardrails Minutes to hours Blue-green Slow or failed rollback All at once after switch Little; it is a switch mechanism Instant switch Progressive ramp Capacity and gradual quality regres‐ sions Increasing slices Guardrails at each step Hours to days A/B test Not knowing the causal effect on the business metric Two balanced arms Measured lift with confidence interval Days to weeks</p><p>Shadow deployment is the most under-used technique here. The new model receives a copy of live traffic, runs the full production serving path, and its outputs are logged and discarded. Because nothing is returned to users, the user-facing risk is zero, yet it exercises exactly what unit tests cannot: real feature values with real nulls, real request shapes, real concurrency, real cold starts. Nearly every training-serving skew bug and every capacity surprise is catchable in shadow. Its blind spot is equally clear: it cannot measure user response, because no user sees the output, and it cannot catch feedback loops.</p><p>Canary answers a different question: does the model behave when it is actually in the decision path? Its power is the automated rollback criterion. Sizing it is arithmetic, not intuition. For a binary guardrail with baseline rate and a minimum detectable absolute change , the per-arm sample size at significance and power is with and for the usual 5 percent and 80 percent choices, so . Take a downstream error rate of and a detectable change of , a 20 percent relative move. Then requests per arm. At 2,000 requests per second with a 5 percent canary, the canary arm receives 100 requests per second, so it needs roughly 192 seconds — about three minutes — for that sensitivity. That is the useful conclusion: a canary detects gross regressions in minutes and is hopeless for small business effects, which is why it is a safety check and an A/B test is a measurement.</p><p>Blue-green keeps two full environments and flips a router. It buys instant rollback, which matters when your deployment mechanism is slow, at the cost of running double capacity during the switch. A/B testing is the only member of the list that gives you a causal estimate of business impact with an interval.</p><p>The sequence a careful team actually uses, for a model in the decision path of something that matters:</p><p>515</p></section><section id="page-516"><small>Page 516</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Registry stage Staging</p><p>Shadow on live traffic</p><p>Skew and latency gates pass</p><p>yes</p><p>Canary five percent</p><p>no Guardrails hold</p><p>no yes</p><p>Automatic rollback Ramp to fifty percent</p><p>Fix and rebuild Full traffic and stage Production</p><p>Figure 21.1 — Deployment strategies and the risk each controls</p><p>Shadow first because it costs nothing in user risk and removes the largest class of bugs. Canary second because it is fast and automatable. The A/B test, when needed, runs at the ramp stage as a balanced split rather than as a one-sided canary, since a 5 percent slice is a poor experiment design.</p><h2 id="the-rollback-plan-defined-before-the-deployment-634">The rollback plan, defined before the deployment</h2><p>Write these four things down before traffic moves, because during an incident nobody derives them calmly.</p><p>• Trigger conditions, split into automatic and human. Automatic triggers must be computable from serving telemetry within the canary window: error rate above a threshold for two consecutive one-minute win‐ dows, p99 latency above budget, prediction rate outside a stated envelope, guardrail metric regression beyond the detectable effect you sized for. Human triggers cover everything a metric cannot express.</p><p>516</p></section><section id="page-517"><small>Page 517</small><p>• Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Who can pull it. On-call, unilaterally, without approval. A rollback that requires a meeting is not a roll‐</p><p>•</p><p>• back. How fast it takes effect, measured end to end including cache and config propagation. &quot;Config flip in 30 seconds plus 60 seconds of in-flight request drain&quot; is an answer. &quot;Redeploy the previous version&quot; is a 20- minute answer disguised as a fast one. What the rollback does not undo. This is the point candidates miss. Reverting the model stops new bad predictions; it does not reverse the loans declined, the accounts suspended, the emails sent, the items shipped or the labels that those decisions have now written into your training data. The rollback plan therefore needs a second half: identify affected decisions by model version and timestamp, and specify the remediation — reprocess, notify, refund, or quarantine the poisoned label window so the next retraining does not learn from it.</p><p>Interview probe. Your fraud model was rolled back after ninety minutes at 100 percent traffic. What work remains after the rollback? Strong answer. Enumerate the decisions made in that window using the logged model version, then split by reversibility. Wrongly blocked transactions get retried or contacted; wrongly approved ones go to manual review. The labels generated in that window are contaminated by the bad policy, so they get flagged and either excluded from the next training set or reweighted. Finally, an audit trail of which decisions were affected, because compliance will ask. Red flag. Candidate treats &quot;traffic is back on the old model&quot; as the end of the incid‐ ent.</p><h2 id="serving-path-correctness-and-the-shadow-comparison-report-635">Serving-path correctness and the shadow comparison report</h2><p>Training-serving skew is the dominant cause of &quot;the model was great offline and mediocre online&quot;. The structural fix is a shared feature definition — one declaration of each transformation, materialised for training and evaluated for serving, as Chapter 20 develops. The verification is a shadow-mode comparison: for the same input, score offline through the training pipeline and online through the serving path, and compare.</p><pre class="fde-code"><code>import numpy as np
+
+def skew_report(</code></pre><p>offline: np.ndarray, online: np.ndarray, threshold: float = 0.5, tol: float = 1e-5, # scores from the training-time pipeline</p><pre class="fde-code"><code>                                  # scores logged by the shadow server
+                                  # production decision threshold
+                                  # per-prediction tolerance
 ) -&gt; dict:
-&quot;&quot;&quot;Compare offline and online scores on identical inputs.&quot;&quot;&quot;
-assert offline.shape== online.shape
-diff = np.abs(offline- online)
-flips= (offline &gt;= threshold) != (online &gt;= threshold)
-finite = np.isfinite(online)
-return {
-&quot;n&quot;: int(offline.size),
-&quot;exact_match_rate&quot;: float(np.mean(diff == 0.0)),
-&quot;within_tol_rate&quot;: float(np.mean(diff &lt;= tol)),
-&quot;max_abs_diff&quot;: float(diff.max()),
-&quot;p999_abs_diff&quot;: float(np.quantile(diff, 0.999)),
-&quot;decision_flip_rate&quot;: float(np.mean(flips)),
-&quot;nan_or_inf_online&quot;: int((~finite).sum()),
-&quot;mean_shift&quot;: float(np.mean(online- offline)),
-}
+    &quot;&quot;&quot;Compare offline and online scores on identical inputs.&quot;&quot;&quot;
+    assert offline.shape== online.shape
+    diff = np.abs(offline- online)
+    flips= (offline &gt;= threshold) != (online &gt;= threshold)
+    finite = np.isfinite(online)
+    return {
+        &quot;n&quot;: int(offline.size),
+        &quot;exact_match_rate&quot;: float(np.mean(diff == 0.0)),
+        &quot;within_tol_rate&quot;: float(np.mean(diff &lt;= tol)),
+        &quot;max_abs_diff&quot;: float(diff.max()),
+        &quot;p999_abs_diff&quot;: float(np.quantile(diff, 0.999)),
+        &quot;decision_flip_rate&quot;: float(np.mean(flips)),
+        &quot;nan_or_inf_online&quot;: int((~finite).sum()),
+        &quot;mean_shift&quot;: float(np.mean(online- offline)),
+    }
+
 rng = np.random.default_rng(0)
-off = rng.beta(2.0, 5.0, size=200_000)
-on = off + rng.normal(0.0, 2e-7, size=off.size) # float32 rounding only
-517</p></section><section id="page-518"><small>Page 518</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-# 40 missing-feature rows
-on[rng.choice(off.size, 40, replace=False)] = 0.0 print(skew_report(off, on))
-Read the report as a gate, not a curiosity. A healthy result: within_tol_rate above 0.999, max_abs_diff at
-the level of float32 rounding, decision_flip_rate near zero and no non-finite values. The failure signatures
-are diagnostic. A small mean shift across nearly all rows means a transformation constant differs — a stale
-normalisation statistic or a different imputation value. A bimodal difference, exact for most rows and large for
-a few percent, means a categorical encoder is mapping unseen values differently, or a feature is null online
-and imputed offline. Non-finite outputs mean an unhandled division or a missing feature reaching the model
-raw. A decision_flip_rate of 0.3 percent sounds tiny; at 2,000 requests per second it is six wrong decisions
-per second, so gate on flips and not only on mean error.
-</p><h3 id="warmup-health-checks-and-cold-start-636">Warmup, health checks and cold start</h3><p>
-A freshly started replica is slow for reasons that stack: lazy weight loading and page faults from mapped files,
-JIT or graph compilation on first call, CUDA context creation and kernel autotuning, allocator growth, and
-empty caches downstream. First-request latency an order of magnitude above steady state is ordinary, and a
-replica that joins the load balancer in that state will blow your tail latency during every scale-out.
-The fix is to separate two probes. Liveness asks whether the process should be killed. Readiness asks whether
-it should receive traffic — and readiness must return false until warmup finishes.
-import torch, torch.nn as nn
+off = rng.beta(2.0, 5.0, size=200_000)</code></pre><p>on = off + rng.normal(0.0, 2e-7, size=off.size) # float32 rounding only 517</p></section><section id="page-518"><small>Page 518</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><pre class="fde-code"><code>                                                      # 40 missing-feature rows</code></pre><p>on[rng.choice(off.size, 40, replace=False)] = 0.0 print(skew_report(off, on)) Read the report as a gate, not a curiosity. A healthy result: within_tol_rate above 0.999, max_abs_diff at the level of float32 rounding, decision_flip_rate near zero and no non-finite values. The failure signatures are diagnostic. A small mean shift across nearly all rows means a transformation constant differs — a stale normalisation statistic or a different imputation value. A bimodal difference, exact for most rows and large for a few percent, means a categorical encoder is mapping unseen values differently, or a feature is null online and imputed offline. Non-finite outputs mean an unhandled division or a missing feature reaching the model raw. A decision_flip_rate of 0.3 percent sounds tiny; at 2,000 requests per second it is six wrong decisions per second, so gate on flips and not only on mean error.</p><h2 id="warmup-health-checks-and-cold-start-636">Warmup, health checks and cold start</h2><p>A freshly started replica is slow for reasons that stack: lazy weight loading and page faults from mapped files, JIT or graph compilation on first call, CUDA context creation and kernel autotuning, allocator growth, and empty caches downstream. First-request latency an order of magnitude above steady state is ordinary, and a replica that joins the load balancer in that state will blow your tail latency during every scale-out.</p><p>The fix is to separate two probes. Liveness asks whether the process should be killed. Readiness asks whether it should receive traffic — and readiness must return false until warmup finishes.</p><pre class="fde-code"><code>import torch, torch.nn as nn
+
 class ModelServer:
-def __init__(self, model: nn.Module, input_shape: tuple[int, ...]) -&gt; None:
-self.model = model.eval()
-self.input_shape= input_shape
-self.ready= False
-@torch.inference_mode()
-def warmup(self, batch_sizes: tuple[int, ...] = (1, 8, 32), iters: int = 20) -&gt; None:
-for bs in batch_sizes: # one pass per served shape
-x = torch.zeros((bs, *self.input_shape))
-for
-_
-in range(iters):
-self.model(x)
-if torch.cuda.is_available():
-torch.cuda.synchronize()
-self.ready= True # readiness flips only here
-Warm every batch shape you will actually serve; a graph compiled for batch size 1 recompiles at batch size 32.
-Budget the warmup into your autoscaling: if warmup takes 25 seconds and a scale-out event takes 40 seconds
-to schedule a pod, your effective response to a traffic spike is over a minute, so the scaling trigger must lead
-demand by that much.
-</p><h3 id="batch-scoring-as-a-deployment-mode-637">Batch scoring as a deployment mode</h3><p>
-Not every model serves requests. Batch scoring — write scores for a population to a table on a schedule — is a
-deployment with its own correctness requirements.
-•
-Scheduling and dependencies. The job triggers on upstream data availability, not on wall-clock optimism.
-A job that starts at 02:00 regardless of whether the source partition landed will happily score stale inputs.
-518</p></section><section id="page-519"><small>Page 519</small><p>•
-•
-•
-Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Idempotency. Re-running the same job for the same date and model version must produce the same table
-state. Achieve it with a deterministic output partition keyed on the scoring date and model version, and
-write-then-swap: write to a temporary location, validate, atomically publish. At-least-once execution plus
-an idempotent write equals effectively-once results.
-Partial failure. Shard the population and checkpoint per shard, so a retry re-scores only failed shards. A
-half-written score table is worse than none, because consumers cannot tell.
-Freshness. Publish the scoring timestamp as a column and as a metric, and have consumers assert on it.
-The characteristic batch incident is not a crash but silence: the job stopped three days ago and downstream
-systems kept reading a stale table.
-</p><h3 id="multi-model-deployments-638">Multi-model deployments</h3><p>
-Pattern What it buys Operational cost
-Champion-chal‐
-lenger
-Continuous safe comparison of a
-live alternative
-Double inference cost, two artefacts to keep compatible
-Ensemble in pro‐
-duction
-Accuracy and variance reduction Latency is the slowest member, failure of any member degrades
-output, N times the deployment surface
-Per-segment
-models
-Fits heterogeneous populations Routing logic becomes a dependency, thin segments retrain on little
-data, monitoring multiplies
-Champion-challenger is shadow made permanent: the champion serves, the challenger scores the same traffic
-in the background, and promotion happens when the challenger wins on logged comparison plus a canary.
-Ensembles need an explicit degradation policy — if member two times out, do you drop it and renormalise the
-weights, or fail the request? Decide it before it happens. Per-segment models are the most seductive and the
-most expensive: k models means k retraining pipelines, k monitoring configurations and k rollback decisions,
-and the routing key itself becomes a feature that can drift. Prefer a single model with the segment as a feature
-until you can show, on held-out data, that the per-segment split beats it by enough to pay for k times the oper‐
-ations.
-Interview probe. When would you deploy an ensemble of three models rather than the single best one? Strong
-answer. When the accuracy gain is worth a tail latency equal to the slowest member, and when you have a
-defined behaviour for partial member failure. In a batch setting the case is much stronger, because latency is not
-user-visible and a retry is cheap. In a low-latency online path I would first try distilling the ensemble into one
-model, which keeps most of the gain at one model&#x27;s operational cost. Red flag. Candidate cites the accuracy im‐
-provement without mentioning that ensemble latency is a maximum over members and that the deployment
-surface triples.
-</p><h3 id="the-monitoring-stack-in-four-layers-639">The monitoring stack in four layers</h3><p>
-A deployed model fails in four qualitatively different ways, and teams miss problems mostly because they
-instrument one layer and assume it covers the others. Separate them explicitly.
-System health is the layer your SRE already owns: request rate, p50/p95/p99 latency, error rate by status
-code, timeout rate, CPU and GPU utilisation, memory headroom, queue depth, cache hit rate. It catches
-outages and capacity problems. It is completely blind to a model that returns 200 OK with garbage.
-Data health is the layer over the model&#x27;s inputs at inference time: per-feature distributions, null and default-
-substitution rates, cardinality of categoricals, schema and dtype, value-range violations, and freshness (the age
-519</p></section><section id="page-520"><small>Page 520</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-of the newest row backing each feature). It catches the single most common cause of production degradation,
-which is not drift at all but a broken upstream job. A feature that used to be computed hourly and is now
-eighteen hours stale looks perfectly valid to a schema check and destroys a model that keys on recency.
-Model health is the layer over the model&#x27;s outputs: the distribution of scores, mean and quantiles of predicted
-probability, calibration, entropy or confidence, abstention rate, and — once labels arrive — actual accuracy,
-AUC, MAE, whatever the offline evaluation used. Output distribution is available immediately; performance is
-not.
-Business health is the outcome the model exists to move: click-through rate, conversion, fraud loss in
-currency, cost per resolved ticket, session length. This is the only layer that tells you whether any of it matters.
-It is also the noisiest and the slowest, and it moves for a hundred reasons that have nothing to do with the
-model.
-Layer Example signals Catches what the others miss Latency to sig‐
-nal
-System p99 latency, 5xx rate, GPU memory Outages, capacity, deploy regressions Seconds
-Data Null rate, PSI per feature, freshness lag Broken pipelines, schema change, upstream
-Minutes to hours
-drift
-Model Score distribution, calibration, AUC on matured
-labels
-Silent quality loss with healthy inputs Hours to weeks
-Busi‐
-ness
-Conversion, fraud loss, revenue per session Whether the model still earns its keep Days
-The layering matters directionally. A system alert with clean data and model layers is an infrastructure
-problem, not yours. A business drop with all three upper layers green is almost always a product or market
-change, not the model. A data alert with no business movement is a real bug you have time to fix properly. The
-interesting quadrant — model and business degraded, system and data green — is genuine model decay, and
-it is rarer than engineers expect.
-Interview probe. Your dashboards are all green and the product manager says the model is broken. Where do
-you look? Strong answer. Green dashboards usually mean the monitoring is aggregate and the failure is a slice.
-Re-cut every layer by the dimensions where the model is heterogeneous — platform, locale, tenant, new-versus-
-returning user, request source — and look for a slice with degraded data or model health that is too small to move
-the global mean. Then check that the metric the PM is quoting is the same metric I am plotting, and that its
-definition, its sampling and its attribution window have not changed. Red flag. Candidate immediately proposes
-retraining, or claims &quot;green dashboards means the model is fine&quot; without asking how the dashboards aggregate.
-</p><h3 id="monitoring-when-labels-have-not-arrived-yet-640">Monitoring when labels have not arrived yet</h3><p>
-Most production models cannot be scored in real time. A fraud model&#x27;s ground truth is a chargeback that lands
-weeks later. A churn model&#x27;s label matures after the renewal window. A recommender has fast implicit labels
-but slow ones for the outcome you actually care about. So the honest statement is: accuracy is a lagging in‐
-dicator, and you must run on proxies until it lands.
-Three proxies carry most of the load.
-Prediction distribution shift. The score distribution is available at inference time with no label at all, and it
-aggregates every input feature through the exact function the model computes. If any input matters and it
-moved, the score distribution usually moves. Track mean score, deciles, and the fraction above the decision
-520</p></section><section id="page-521"><small>Page 521</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-threshold, on a fixed cadence, against a fixed reference. It is the single highest-value proxy per unit of
-engineering effort.
-Feature drift. More granular and more diagnostic: it tells you which input moved, which is what you need to
-fix anything. But it is noisier and produces far more alerts.
-Downstream action rates. The rate at which the system acts on the prediction — approval rate, block rate,
-auto-resolve rate, fraction of impressions that came from the model&#x27;s top slot. These sit between model output
-and business outcome and move within minutes. A block rate that doubles is a real incident even before you
-know whether the blocks were correct.
-A useful discipline: for every model, write down which quantity you will page on before labels exist. If the
-answer is &quot;accuracy&quot;, you do not have monitoring.
-</p><h3 id="drift-decomposed-641">Drift, decomposed</h3><p>
-Interviewers ask for the taxonomy because the response differs sharply by type. Let the label, the training-time joint distribution and the current one.
-be the feature vector,
-Covariate shift. but . The world sends you different inputs; the relationship still
-holds. A marketing campaign brings in users from a new country; a camera firmware update changes image
-brightness statistics. The model is still correct wherever it has support, but it is now being asked to extrapolate
-into a region where it was rarely trained, so error rises in the new region. Response: importance-weighted
-retraining or collecting labelled data in the new region — and, immediately, check that the new region is not
-simply out of the model&#x27;s valid input range.
-Label shift (prior shift). but . The base rate moved; the signature of each class did
-not. Fraud attempts triple during a holiday sale; disease prevalence rises in an outbreak. A discriminative
-model trained under the old prior is now miscalibrated, and any fixed decision threshold silently moves along
-the precision-recall curve. Response: recalibrate. You do not need to retrain, because the class-conditional
-densities are unchanged, and the correction is a closed-form shift in log-odds.
-Under label shift, with and ,
-so in log-odds space you add a constant to the model&#x27;s logit. Nothing else changes.
-Concept drift. . The relationship itself changed. Fraudsters adapt to your blocked patterns, so
-the same feature vector now means something different. A UI change makes &quot;dwell time&quot; mean scrolling past
-rather than reading. A congestion charge changes travel time for identical route features. This is the only one
-of the three that genuinely requires new labelled data from the new regime; no reweighting of old data can
-recover a relationship that no longer exists.
-521</p></section><section id="page-522"><small>Page 522</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Drift type What changed Primary detector Correct response Wrong response
-Covariate
-shift
-Input distribution,
-relationship intact
-PSI or KS per feature,
-domain classifier
-Reweight or gather labels in the new
-region; check input validity
-Recalibrating the
-threshold
-Label shift Class base rate Prediction distribution,
-confirmed on matured
-labels
-Logit shift plus threshold re-tune Full retrain on stale
-priors
-Concept
-drift
-Conditional rela‐
-tionship
-Performance on matured
-labels sliced by segment
-Retrain on recent data with recency
-weighting; add the feature that
-encodes the change
-Waiting for feature drift
-alarms that never fire
-The last column is the point. Concept drift is invisible to input monitoring: features can be perfectly stationary
-while rots underneath. That is precisely why the label-arrival pipeline is load-bearing and cannot be
-replaced by drift dashboards.
-</p><h3 id="detecting-drift-642">Detecting drift</h3><p>
-Population stability index (PSI). Bin a feature into buckets — deciles of the reference distribution is the
-usual choice — and let and be the reference and current proportions in bucket . Then
-This is not an arbitrary formula. Writing for the KL divergence,
-so PSI is exactly the symmetrised KL divergence between the binned distributions. The conventional bands are:
-below $0.1$ no meaningful shift, $0.1$ to $0.25$ moderate shift worth investigating, above $0.25$ significant
-shift. Those bands are folklore from credit scoring, not a theorem, and they are sample-size dependent — treat
-them as a triage prior, not a decision rule. Worked example with five equal reference buckets at $0.20$ each
-and current shares $0.10, 0.15, 0.20, 0.25, 0.30$: the terms are $0.0693$, $0.0144$, $0$, $0.0112$,
-$0.0405$, summing to — moderate, monotone, likely a real trend rather than noise.
-Kolmogorov-Smirnov for continuous features: , the largest gap between the two em‐
-pirical CDFs. Distribution-free and sensitive, which is its problem in production. The approximate critical value
-at the five per cent level is
-With $n = m = 100{,}000$ that is . At production volumes KS declares statistical sig‐
-nificance for shifts far too small to change a single decision. Always pair the p-value with the effect size and
-only alert on the effect size.
-Chi-squared for categoricals: compare observed counts against reference-proportion expected counts, with the
-same large- caveat. Watch for new categories, which produce zero expected counts; bucket the unseen tail
-into an explicit &quot;other&quot; level rather than dropping it, because a rising &quot;other&quot; rate is itself the signal.
-Jensen-Shannon divergence with :
-522</p></section><section id="page-523"><small>Page 523</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-It is symmetric, finite even when a bucket has zero mass on one side (unlike raw KL), and its square root is a
-metric — which makes it the right choice when you want to compare drift magnitudes across features on one
-scale.
-The multivariate approach. Univariate tests miss correlation change entirely: two features can each keep
-their marginal while their joint rotates. Train a binary classifier to separate reference rows from current rows.
-If the two samples come from the same distribution, no classifier can beat chance, so held-out AUC near $0.5$
-means no detectable drift, and AUC climbing toward $0.7$ or above means the two windows are trivially
-separable. Better still, the classifier&#x27;s feature importances rank what separates them, which is a diagnosis
-rather than an alarm.
-import numpy as np
+    def __init__(self, model: nn.Module, input_shape: tuple[int, ...]) -&gt; None:
+        self.model = model.eval()
+        self.input_shape= input_shape
+        self.ready= False
+
+    @torch.inference_mode()
+    def warmup(self, batch_sizes: tuple[int, ...] = (1, 8, 32), iters: int = 20) -&gt; None:</code></pre><p>for bs in batch_sizes: # one pass per served shape</p><pre class="fde-code"><code>            x = torch.zeros((bs, *self.input_shape))
+            for
+                _
+                  in range(iters):
+                self.model(x)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()</code></pre><p>self.ready= True # readiness flips only here Warm every batch shape you will actually serve; a graph compiled for batch size 1 recompiles at batch size 32. Budget the warmup into your autoscaling: if warmup takes 25 seconds and a scale-out event takes 40 seconds to schedule a pod, your effective response to a traffic spike is over a minute, so the scaling trigger must lead demand by that much.</p><h2 id="batch-scoring-as-a-deployment-mode-637">Batch scoring as a deployment mode</h2><p>Not every model serves requests. Batch scoring — write scores for a population to a table on a schedule — is a deployment with its own correctness requirements.</p><p>• Scheduling and dependencies. The job triggers on upstream data availability, not on wall-clock optimism. A job that starts at 02:00 regardless of whether the source partition landed will happily score stale inputs.</p><p>518</p></section><section id="page-519"><small>Page 519</small><p>•</p><p>•</p><p>• Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Idempotency. Re-running the same job for the same date and model version must produce the same table state. Achieve it with a deterministic output partition keyed on the scoring date and model version, and write-then-swap: write to a temporary location, validate, atomically publish. At-least-once execution plus an idempotent write equals effectively-once results. Partial failure. Shard the population and checkpoint per shard, so a retry re-scores only failed shards. A half-written score table is worse than none, because consumers cannot tell. Freshness. Publish the scoring timestamp as a column and as a metric, and have consumers assert on it. The characteristic batch incident is not a crash but silence: the job stopped three days ago and downstream systems kept reading a stale table.</p><h2 id="multi-model-deployments-638">Multi-model deployments</h2><p>Pattern What it buys Operational cost Champion-chal‐ lenger Continuous safe comparison of a live alternative Double inference cost, two artefacts to keep compatible</p><p>Ensemble in pro‐ duction Accuracy and variance reduction Latency is the slowest member, failure of any member degrades output, N times the deployment surface</p><p>Per-segment models Fits heterogeneous populations Routing logic becomes a dependency, thin segments retrain on little data, monitoring multiplies</p><p>Champion-challenger is shadow made permanent: the champion serves, the challenger scores the same traffic in the background, and promotion happens when the challenger wins on logged comparison plus a canary. Ensembles need an explicit degradation policy — if member two times out, do you drop it and renormalise the weights, or fail the request? Decide it before it happens. Per-segment models are the most seductive and the most expensive: k models means k retraining pipelines, k monitoring configurations and k rollback decisions, and the routing key itself becomes a feature that can drift. Prefer a single model with the segment as a feature until you can show, on held-out data, that the per-segment split beats it by enough to pay for k times the oper‐ ations.</p><p>Interview probe. When would you deploy an ensemble of three models rather than the single best one? Strong answer. When the accuracy gain is worth a tail latency equal to the slowest member, and when you have a defined behaviour for partial member failure. In a batch setting the case is much stronger, because latency is not user-visible and a retry is cheap. In a low-latency online path I would first try distilling the ensemble into one model, which keeps most of the gain at one model&#x27;s operational cost. Red flag. Candidate cites the accuracy im‐ provement without mentioning that ensemble latency is a maximum over members and that the deployment surface triples.</p><h2 id="the-monitoring-stack-in-four-layers-639">The monitoring stack in four layers</h2><p>A deployed model fails in four qualitatively different ways, and teams miss problems mostly because they instrument one layer and assume it covers the others. Separate them explicitly.</p><p>System health is the layer your SRE already owns: request rate, p50/p95/p99 latency, error rate by status code, timeout rate, CPU and GPU utilisation, memory headroom, queue depth, cache hit rate. It catches outages and capacity problems. It is completely blind to a model that returns 200 OK with garbage.</p><p>Data health is the layer over the model&#x27;s inputs at inference time: per-feature distributions, null and default- substitution rates, cardinality of categoricals, schema and dtype, value-range violations, and freshness (the age</p><p>519</p></section><section id="page-520"><small>Page 520</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>of the newest row backing each feature). It catches the single most common cause of production degradation, which is not drift at all but a broken upstream job. A feature that used to be computed hourly and is now eighteen hours stale looks perfectly valid to a schema check and destroys a model that keys on recency.</p><p>Model health is the layer over the model&#x27;s outputs: the distribution of scores, mean and quantiles of predicted probability, calibration, entropy or confidence, abstention rate, and — once labels arrive — actual accuracy, AUC, MAE, whatever the offline evaluation used. Output distribution is available immediately; performance is not.</p><p>Business health is the outcome the model exists to move: click-through rate, conversion, fraud loss in currency, cost per resolved ticket, session length. This is the only layer that tells you whether any of it matters. It is also the noisiest and the slowest, and it moves for a hundred reasons that have nothing to do with the model. Layer Example signals Catches what the others miss Latency to sig‐ nal System p99 latency, 5xx rate, GPU memory Outages, capacity, deploy regressions Seconds Data Null rate, PSI per feature, freshness lag Broken pipelines, schema change, upstream Minutes to hours drift Model Score distribution, calibration, AUC on matured labels Silent quality loss with healthy inputs Hours to weeks Busi‐ ness Conversion, fraud loss, revenue per session Whether the model still earns its keep Days The layering matters directionally. A system alert with clean data and model layers is an infrastructure problem, not yours. A business drop with all three upper layers green is almost always a product or market change, not the model. A data alert with no business movement is a real bug you have time to fix properly. The interesting quadrant — model and business degraded, system and data green — is genuine model decay, and it is rarer than engineers expect.</p><p>Interview probe. Your dashboards are all green and the product manager says the model is broken. Where do you look? Strong answer. Green dashboards usually mean the monitoring is aggregate and the failure is a slice. Re-cut every layer by the dimensions where the model is heterogeneous — platform, locale, tenant, new-versus- returning user, request source — and look for a slice with degraded data or model health that is too small to move the global mean. Then check that the metric the PM is quoting is the same metric I am plotting, and that its definition, its sampling and its attribution window have not changed. Red flag. Candidate immediately proposes retraining, or claims &quot;green dashboards means the model is fine&quot; without asking how the dashboards aggregate.</p><h2 id="monitoring-when-labels-have-not-arrived-yet-640">Monitoring when labels have not arrived yet</h2><p>Most production models cannot be scored in real time. A fraud model&#x27;s ground truth is a chargeback that lands weeks later. A churn model&#x27;s label matures after the renewal window. A recommender has fast implicit labels but slow ones for the outcome you actually care about. So the honest statement is: accuracy is a lagging in‐ dicator, and you must run on proxies until it lands.</p><p>Three proxies carry most of the load.</p><p>Prediction distribution shift. The score distribution is available at inference time with no label at all, and it aggregates every input feature through the exact function the model computes. If any input matters and it moved, the score distribution usually moves. Track mean score, deciles, and the fraction above the decision</p><p>520</p></section><section id="page-521"><small>Page 521</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>threshold, on a fixed cadence, against a fixed reference. It is the single highest-value proxy per unit of engineering effort.</p><p>Feature drift. More granular and more diagnostic: it tells you which input moved, which is what you need to fix anything. But it is noisier and produces far more alerts.</p><p>Downstream action rates. The rate at which the system acts on the prediction — approval rate, block rate, auto-resolve rate, fraction of impressions that came from the model&#x27;s top slot. These sit between model output and business outcome and move within minutes. A block rate that doubles is a real incident even before you know whether the blocks were correct.</p><p>A useful discipline: for every model, write down which quantity you will page on before labels exist. If the answer is &quot;accuracy&quot;, you do not have monitoring.</p><h2 id="drift-decomposed-641">Drift, decomposed</h2><p>Interviewers ask for the taxonomy because the response differs sharply by type. Let the label, the training-time joint distribution and the current one. be the feature vector, Covariate shift. but . The world sends you different inputs; the relationship still holds. A marketing campaign brings in users from a new country; a camera firmware update changes image brightness statistics. The model is still correct wherever it has support, but it is now being asked to extrapolate into a region where it was rarely trained, so error rises in the new region. Response: importance-weighted retraining or collecting labelled data in the new region — and, immediately, check that the new region is not simply out of the model&#x27;s valid input range. Label shift (prior shift). but . The base rate moved; the signature of each class did not. Fraud attempts triple during a holiday sale; disease prevalence rises in an outbreak. A discriminative model trained under the old prior is now miscalibrated, and any fixed decision threshold silently moves along the precision-recall curve. Response: recalibrate. You do not need to retrain, because the class-conditional densities are unchanged, and the correction is a closed-form shift in log-odds.</p><p>Under label shift, with and , so in log-odds space you add a constant to the model&#x27;s logit. Nothing else changes. Concept drift. . The relationship itself changed. Fraudsters adapt to your blocked patterns, so the same feature vector now means something different. A UI change makes &quot;dwell time&quot; mean scrolling past rather than reading. A congestion charge changes travel time for identical route features. This is the only one of the three that genuinely requires new labelled data from the new regime; no reweighting of old data can recover a relationship that no longer exists.</p><p>521</p></section><section id="page-522"><small>Page 522</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle Drift type What changed Primary detector Correct response Wrong response Covariate shift Input distribution, relationship intact PSI or KS per feature, domain classifier Reweight or gather labels in the new region; check input validity Recalibrating the threshold Label shift Class base rate Prediction distribution, confirmed on matured labels Logit shift plus threshold re-tune Full retrain on stale priors</p><p>Concept drift Conditional rela‐ tionship Performance on matured labels sliced by segment Retrain on recent data with recency weighting; add the feature that encodes the change Waiting for feature drift alarms that never fire</p><p>The last column is the point. Concept drift is invisible to input monitoring: features can be perfectly stationary while rots underneath. That is precisely why the label-arrival pipeline is load-bearing and cannot be replaced by drift dashboards.</p><h2 id="detecting-drift-642">Detecting drift</h2><p>Population stability index (PSI). Bin a feature into buckets — deciles of the reference distribution is the usual choice — and let and be the reference and current proportions in bucket . Then This is not an arbitrary formula. Writing for the KL divergence, so PSI is exactly the symmetrised KL divergence between the binned distributions. The conventional bands are: below $0.1$ no meaningful shift, $0.1$ to $0.25$ moderate shift worth investigating, above $0.25$ significant shift. Those bands are folklore from credit scoring, not a theorem, and they are sample-size dependent — treat them as a triage prior, not a decision rule. Worked example with five equal reference buckets at $0.20$ each and current shares $0.10, 0.15, 0.20, 0.25, 0.30$: the terms are $0.0693$, $0.0144$, $0$, $0.0112$, $0.0405$, summing to — moderate, monotone, likely a real trend rather than noise. Kolmogorov-Smirnov for continuous features: , the largest gap between the two em‐ pirical CDFs. Distribution-free and sensitive, which is its problem in production. The approximate critical value at the five per cent level is With $n = m = 100{,}000$ that is . At production volumes KS declares statistical sig‐ nificance for shifts far too small to change a single decision. Always pair the p-value with the effect size and only alert on the effect size.</p><p>Chi-squared for categoricals: compare observed counts against reference-proportion expected counts, with the same large- caveat. Watch for new categories, which produce zero expected counts; bucket the unseen tail into an explicit &quot;other&quot; level rather than dropping it, because a rising &quot;other&quot; rate is itself the signal.</p><p>Jensen-Shannon divergence with :</p><p>522</p></section><section id="page-523"><small>Page 523</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>It is symmetric, finite even when a bucket has zero mass on one side (unlike raw KL), and its square root is a metric — which makes it the right choice when you want to compare drift magnitudes across features on one scale.</p><p>The multivariate approach. Univariate tests miss correlation change entirely: two features can each keep their marginal while their joint rotates. Train a binary classifier to separate reference rows from current rows. If the two samples come from the same distribution, no classifier can beat chance, so held-out AUC near $0.5$ means no detectable drift, and AUC climbing toward $0.7$ or above means the two windows are trivially separable. Better still, the classifier&#x27;s feature importances rank what separates them, which is a diagnosis rather than an alarm.</p><pre class="fde-code"><code>import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.model_selection import cross_val_score
+
 def psi(reference: np.ndarray, current: np.ndarray, n_bins: int = 10) -&gt; float:
-&quot;&quot;&quot;Symmetrised KL between quantile-binned reference and current samples.&quot;&quot;&quot;
-edges= np.quantile(reference, np.linspace(0.0, 1.0, n_bins + 1))
-edges[0], edges[-1] = -np.inf, np.inf
-r = np.histogram(reference, bins=edges)[0].astype(float)
-c = np.histogram(current, bins=edges)[0].astype(float)
-eps = 1e-6 # floor so empty buckets do not blow up the log
-r = np.maximum(r / r.sum(), eps)
-c = np.maximum(c / c.sum(), eps)
-return float(np.sum((c- r) * np.log(c / r)))
+    &quot;&quot;&quot;Symmetrised KL between quantile-binned reference and current samples.&quot;&quot;&quot;
+    edges= np.quantile(reference, np.linspace(0.0, 1.0, n_bins + 1))
+    edges[0], edges[-1] = -np.inf, np.inf
+    r = np.histogram(reference, bins=edges)[0].astype(float)
+    c = np.histogram(current, bins=edges)[0].astype(float)</code></pre><p>eps = 1e-6 # floor so empty buckets do not blow up the log</p><pre class="fde-code"><code>    r = np.maximum(r / r.sum(), eps)
+    c = np.maximum(c / c.sum(), eps)
+    return float(np.sum((c- r) * np.log(c / r)))
+
 def js_divergence(p: np.ndarray, q: np.ndarray) -&gt; float:
-&quot;&quot;&quot;Jensen-Shannon divergence in nats between two discrete distributions.&quot;&quot;&quot;
-p, q = p / p.sum(), q / q.sum()
-m = 0.5 * (p + q)
-kl = lambda a, b: float(np.sum(np.where(a &gt; 0, a * np.log(a / np.maximum(b, 1e-12)), 0.0)))
-return 0.5 * kl(p, m) + 0.5 * kl(q, m)
+    &quot;&quot;&quot;Jensen-Shannon divergence in nats between two discrete distributions.&quot;&quot;&quot;
+    p, q = p / p.sum(), q / q.sum()
+    m = 0.5 * (p + q)
+    kl = lambda a, b: float(np.sum(np.where(a &gt; 0, a * np.log(a / np.maximum(b, 1e-12)), 0.0)))
+    return 0.5 * kl(p, m) + 0.5 * kl(q, m)
+
 def domain_classifier_auc(X_ref: np.ndarray, X_cur: np.ndarray, seed: int = 0) -&gt; float:
-&quot;&quot;&quot;Held-out AUC for separating reference from current. 0.5 means no drift.&quot;&quot;&quot;
-X = np.vstack([X_ref, X_cur])
-y = np.concatenate([np.zeros(len(X_ref)), np.ones(len(X_cur))])
-clf = HistGradientBoostingClassifier(max_depth=4, max_iter=120, random_state=seed)
-return float(cross_val_score(clf, X, y, cv=4, scoring=&quot;roc_auc&quot;).mean())
+    &quot;&quot;&quot;Held-out AUC for separating reference from current. 0.5 means no drift.&quot;&quot;&quot;
+    X = np.vstack([X_ref, X_cur])
+    y = np.concatenate([np.zeros(len(X_ref)), np.ones(len(X_cur))])
+    clf = HistGradientBoostingClassifier(max_depth=4, max_iter=120, random_state=seed)
+    return float(cross_val_score(clf, X, y, cv=4, scoring=&quot;roc_auc&quot;).mean())
+
 rng = np.random.default_rng(0)
-ref = rng.normal(0.0, 1.0, 100_000)
-cur = rng.normal(0.25, 1.1, 100_000) # small mean and scale shift
-print(round(psi(ref, cur), 4)) # moderate band
-print(round(domain_classifier_auc(ref[:, None], cur[:, None]), 3))
-</p><h3 id="the-three-practical-problems-643">The three practical problems</h3><p>
-Choosing the reference window. A fixed reference — the training set — answers &quot;how far are we from the
-world the model learned&quot;, which is the question that predicts generalisation error. A rolling reference, say the
-same weekday four weeks ago, answers &quot;did something break recently&quot;, which is the question that catches
-incidents. They disagree constantly: a slow six-month trend is invisible to a rolling window and screaming on a
-fixed one. Run both, and page only on the rolling one.
-523</p></section><section id="page-524"><small>Page 524</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Seasonality. Day-of-week and hour-of-day effects will generate a weekly sawtooth in every PSI series you plot.
-Comparing Sunday traffic to a Tuesday reference is a guaranteed false alarm. Compare like to like: same
-weekday, same hour bucket, or de-seasonalise by fitting and subtracting a weekly profile before testing.
-Multiple testing. With 1,200 monitored features tested daily at , you expect false
-positives per day even when nothing is wrong. Two days of that and the channel is muted forever. Control the
-false discovery rate with Benjamini-Hochberg across the feature set, and — more effectively — stop testing
-everything.
-</p><h3 id="thresholds-people-will-not-mute-644">Thresholds people will not mute</h3><p>
-The design goal is that every page is actionable. Three rules get you most of the way.
-Alert by model-relevant importance, not by feature count. Rank features by permutation importance or
-mean absolute SHAP value on a validation sample. Page on drift in the top ten to twenty; log the rest to a
-dashboard nobody is woken for. A feature contributing 0.2 per cent of the model&#x27;s output variance can drift
-arbitrarily far without mattering. Better still, weight the drift score by importance: alert on where
-is normalised importance, which is one number for the whole feature vector.
-Alert on the model output distribution as the aggregate. The score distribution is the correct aggregator
-because it applies the model&#x27;s own weighting to every input. Two thresholds work well in practice: a PSI on
-the score deciles against last week, and the fraction of traffic above the decision threshold, which is directly
-proportional to downstream action volume.
-Burn-rate alerting on the business metric. Borrow the SRE pattern. Define an objective — &quot;approval rate
-stays at or above 78 per cent over a rolling 30 days&quot; — and treat the shortfall as an error budget. Burn rate is
-the ratio of observed consumption to the rate that would exactly exhaust the budget over the window. A short
-window at high burn rate (fast burn, roughly over one hour) pages immediately; a long window at low
-burn rate (roughly over six hours) files a ticket. This gives you fast detection of catastrophes without
-paging on every hour of ordinary noise, and it makes the alert threshold a product decision rather than an
-arbitrary percentage.
-Interview probe. You monitor 1,200 features. How do you set drift thresholds nobody mutes? Strong answer. I
-would not alert on 1,200 things. I would page on one importance-weighted aggregate drift score plus the predic‐
-tion distribution, apply Benjamini-Hochberg across per-feature tests that feed a dashboard rather than a pager,
-require an effect-size floor alongside the p-value because KS is significant at with 100k samples per
-side, and compare same-weekday windows to kill the seasonal sawtooth. Everything else is a dashboard I look at
-during an investigation. Red flag. Candidate proposes a fixed PSI threshold of 0.2 on every feature with no im‐
-portance weighting, no seasonality handling and no multiple-testing correction.
-</p><h3 id="performance-monitoring-once-labels-arrive-645">Performance monitoring once labels arrive</h3><p>
-When labels land, three things separate a real evaluation from a misleading one.
-Slice it. A global AUC hides everything. Maintain a fixed slice list — platform, locale, tenant, traffic source,
-new versus returning, and the top few values of any high-cardinality feature the model leans on — and
-compute the metric per slice with confidence intervals. Small slices will bounce; require a minimum support
-before a slice can alert.
-Compare against the training-time baseline, not against last week. Slowly ratcheting comparisons let a
-model decay indefinitely without a single alert, because each week resembles the previous one. Keep the held-
-524</p></section><section id="page-525"><small>Page 525</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-out offline evaluation number for each slice from the model&#x27;s release, and plot production performance against
-it. Also keep a rolling comparison, so you can distinguish a step change from a trend.
-Backfill correctly for delayed labels. The trap: at time , only some labels for predictions made at have
-matured, and the ones that matured first are not a random sample. In fraud, obvious card-testing chargebacks
-arrive in days and subtle first-party fraud takes months; if 60 per cent of chargebacks arrive within 14 days
-and 95 per cent within 60, evaluating a 7-day-old cohort with 35 per cent of its positives visible makes recall
-look catastrophic and precision look wonderful. The fix is cohort-complete evaluation: define a maturation
-window , and only report the metric for prediction cohorts older than . That gives you a correct but lag‐
-ging series. Run a second, clearly-labelled series on partially matured cohorts as an early-warning proxy, and
-never mix them on one chart.
-import numpy as np
+ref = rng.normal(0.0, 1.0, 100_000)</code></pre><p>cur = rng.normal(0.25, 1.1, 100_000) # small mean and scale shift print(round(psi(ref, cur), 4)) # moderate band</p><pre class="fde-code"><code>print(round(domain_classifier_auc(ref[:, None], cur[:, None]), 3))</code></pre><h3 id="the-three-practical-problems-643">The three practical problems</h3><p>Choosing the reference window. A fixed reference — the training set — answers &quot;how far are we from the world the model learned&quot;, which is the question that predicts generalisation error. A rolling reference, say the same weekday four weeks ago, answers &quot;did something break recently&quot;, which is the question that catches incidents. They disagree constantly: a slow six-month trend is invisible to a rolling window and screaming on a fixed one. Run both, and page only on the rolling one.</p><p>523</p></section><section id="page-524"><small>Page 524</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Seasonality. Day-of-week and hour-of-day effects will generate a weekly sawtooth in every PSI series you plot. Comparing Sunday traffic to a Tuesday reference is a guaranteed false alarm. Compare like to like: same weekday, same hour bucket, or de-seasonalise by fitting and subtracting a weekly profile before testing. Multiple testing. With 1,200 monitored features tested daily at , you expect false positives per day even when nothing is wrong. Two days of that and the channel is muted forever. Control the false discovery rate with Benjamini-Hochberg across the feature set, and — more effectively — stop testing everything.</p><h2 id="thresholds-people-will-not-mute-644">Thresholds people will not mute</h2><p>The design goal is that every page is actionable. Three rules get you most of the way.</p><p>Alert by model-relevant importance, not by feature count. Rank features by permutation importance or mean absolute SHAP value on a validation sample. Page on drift in the top ten to twenty; log the rest to a dashboard nobody is woken for. A feature contributing 0.2 per cent of the model&#x27;s output variance can drift arbitrarily far without mattering. Better still, weight the drift score by importance: alert on where is normalised importance, which is one number for the whole feature vector.</p><p>Alert on the model output distribution as the aggregate. The score distribution is the correct aggregator because it applies the model&#x27;s own weighting to every input. Two thresholds work well in practice: a PSI on the score deciles against last week, and the fraction of traffic above the decision threshold, which is directly proportional to downstream action volume.</p><p>Burn-rate alerting on the business metric. Borrow the SRE pattern. Define an objective — &quot;approval rate stays at or above 78 per cent over a rolling 30 days&quot; — and treat the shortfall as an error budget. Burn rate is the ratio of observed consumption to the rate that would exactly exhaust the budget over the window. A short window at high burn rate (fast burn, roughly over one hour) pages immediately; a long window at low burn rate (roughly over six hours) files a ticket. This gives you fast detection of catastrophes without paging on every hour of ordinary noise, and it makes the alert threshold a product decision rather than an arbitrary percentage.</p><p>Interview probe. You monitor 1,200 features. How do you set drift thresholds nobody mutes? Strong answer. I would not alert on 1,200 things. I would page on one importance-weighted aggregate drift score plus the predic‐ tion distribution, apply Benjamini-Hochberg across per-feature tests that feed a dashboard rather than a pager, require an effect-size floor alongside the p-value because KS is significant at with 100k samples per side, and compare same-weekday windows to kill the seasonal sawtooth. Everything else is a dashboard I look at during an investigation. Red flag. Candidate proposes a fixed PSI threshold of 0.2 on every feature with no im‐ portance weighting, no seasonality handling and no multiple-testing correction.</p><h2 id="performance-monitoring-once-labels-arrive-645">Performance monitoring once labels arrive</h2><p>When labels land, three things separate a real evaluation from a misleading one.</p><p>Slice it. A global AUC hides everything. Maintain a fixed slice list — platform, locale, tenant, traffic source, new versus returning, and the top few values of any high-cardinality feature the model leans on — and compute the metric per slice with confidence intervals. Small slices will bounce; require a minimum support before a slice can alert.</p><p>Compare against the training-time baseline, not against last week. Slowly ratcheting comparisons let a model decay indefinitely without a single alert, because each week resembles the previous one. Keep the held-</p><p>524</p></section><section id="page-525"><small>Page 525</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>out offline evaluation number for each slice from the model&#x27;s release, and plot production performance against it. Also keep a rolling comparison, so you can distinguish a step change from a trend. Backfill correctly for delayed labels. The trap: at time , only some labels for predictions made at have matured, and the ones that matured first are not a random sample. In fraud, obvious card-testing chargebacks arrive in days and subtle first-party fraud takes months; if 60 per cent of chargebacks arrive within 14 days and 95 per cent within 60, evaluating a 7-day-old cohort with 35 per cent of its positives visible makes recall look catastrophic and precision look wonderful. The fix is cohort-complete evaluation: define a maturation window , and only report the metric for prediction cohorts older than . That gives you a correct but lag‐ ging series. Run a second, clearly-labelled series on partially matured cohorts as an early-warning proxy, and never mix them on one chart.</p><pre class="fde-code"><code>import numpy as np
 import pandas as pd
+
 def cohort_complete_metrics(
-events: pd.DataFrame, maturation_days: int, as_of: pd.Timestamp
+    events: pd.DataFrame, maturation_days: int, as_of: pd.Timestamp
 ) -&gt; pd.DataFrame:
-&quot;&quot;&quot;Metrics per prediction-date cohort, restricted to fully matured cohorts.
-events columns: predicted_at, score, label, label_observed_at
-Rows whose label never arrived are treated as negatives once matured.
-&quot;&quot;&quot;
-cutoff = as_of- pd.Timedelta(days=maturation_days)
-mature = events[events[&quot;predicted_at&quot;] &lt;= cutoff].copy()
-# Only count labels that landed inside the maturation window of their own cohort.
-horizon = mature[&quot;predicted_at&quot;] + pd.Timedelta(days=maturation_days)
-in_window= mature[&quot;label_observed_at&quot;].notna() &amp; (mature[&quot;label_observed_at&quot;] &lt;= horizon)
-mature[&quot;y&quot;] = np.where(in_window, mature[&quot;label&quot;].fillna(0).astype(int), 0)
-mature[&quot;cohort&quot;] = mature[&quot;predicted_at&quot;].dt.floor(&quot;D&quot;)
-flagged= mature[&quot;score&quot;] &gt;= 0.5
-rows = []
-for cohort, g in mature.groupby(&quot;cohort&quot;):
-f = flagged.loc[g.index]
-tp= int((f &amp; (g[&quot;y&quot;] == 1)).sum())
-fp= int((f &amp; (g[&quot;y&quot;] == 0)).sum())
-fn = int(((~f) &amp; (g[&quot;y&quot;] == 1)).sum())
-rows.append(
-{
-&quot;cohort&quot;: cohort,
-&quot;n&quot;: len(g),
-&quot;base_rate&quot;: float(g[&quot;y&quot;].mean()),
-&quot;precision&quot;: tp / max(tp + fp, 1),
-&quot;recall&quot;: tp / max(tp + fn, 1),
-&quot;mean_score&quot;: float(g[&quot;score&quot;].mean()),
-}
-)
-return pd.DataFrame(rows).sort_values(&quot;cohort&quot;)
-</p><h3 id="a-diagnostic-protocol-for-the-model-got-worse-646">A diagnostic protocol for &quot;the model got worse&quot;</h3><p>
-Run these in order. Each step is cheaper than the one after it, and each step&#x27;s negative result is information for
-the next.
-525</p></section><section id="page-526"><small>Page 526</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Report that the model
-got worse
-Is the metric definition
-and logging unchanged
-no
-yes
-Fix instrumentation and
-re-measure
-Are pipelines fresh and
-schema stable
-no
-yes
-Repair upstream job and
-backfill features
-Has importance weighted
-feature drift crossed
-threshold
-Has the prediction
-distribution shifted
-Is one segment
-responsible for the
-whole delta
-Did the serving path or
-model version change
-no
-yes
-Did an upstream product
-change land
-yes
-no
-Roll back and diff
-serving features against
-training
-Conclude model decay and
-plan retraining
-Figure 21.2 — A diagnostic protocol for &quot;the model got worse&quot;
-Step 1, confirm it is real. Metric definition changes, attribution-window changes, a logging sampler that
-dropped from 100 per cent to 10 per cent, a bot filter that stopped working, a timezone bug at a DST
-boundary. A surprising share of &quot;the model got worse&quot; incidents end here. Ask: did the denominator change?
-Did the event schema change? Does the drop appear in an independent data source?
-Step 2, pipeline and schema. Check freshness lag and null rates per feature before anything else. A feature
-silently defaulting to zero is indistinguishable, from the model&#x27;s point of view, from a user who genuinely has
-zero — and it is the single most common root cause.
-526</p></section><section id="page-527"><small>Page 527</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Step 3, feature drift; Step 4, prediction drift. Together they tell you whether inputs moved and whether the
-model noticed. Inputs stable and predictions stable, with performance down, is the signature of concept drift.
-Step 5, segment. Decompose the delta. If the overall metric is a weighted mean over segments
-with volume shares , then the change splits into (segments got worse) plus (the traffic mix
-moved). Those are different incidents with different owners.
-Step 6, serving path. A model version rollout, a feature-store schema change, a library upgrade that altered a
-tokenizer or a default dtype, a change to the fallback that fires under timeout. Diff the exact feature vectors
-served in production against the ones the training pipeline computes for the same entities and timestamps.
-Step 7, upstream product change. A new onboarding flow, a changed default sort, a promotion that shifted
-the user mix. This is where a metric can be down with nothing wrong with the model at all.
-Only then, retraining. Retraining first is the expensive wrong instinct for four reasons. It takes days to weeks,
-so you leave a live incident burning while you wait. It launders the bug into the weights: if the cause is a
-corrupted feature, and the training data now contains the same corruption, the retrained model learns to
-depend on the corrupted version and the bug becomes permanent and much harder to see. It destroys the
-evidence, because the reference window and the feature importances you needed for diagnosis have both
-moved. And it fixes nothing when the cause is serving-side or product-side, so you pay the cost and then still
-have the incident, now with an extra untested artifact in production.
-Interview probe. Accuracy dropped four points overnight. Your first instinct is to retrain. Why is that wrong?
-Strong answer. An overnight step change is almost never model decay — decay is gradual, because the world
-does not change discontinuously at midnight. A step change points at a deploy, a pipeline failure, a schema
-change or a logging change. Retraining would take days, would potentially bake the corrupted feature into the
-new weights, and would not address any of those causes. I would first confirm the metric, then check freshness
-and null rates, then diff the serving features against training-time features for the same entities. Red flag. Candid‐
-ate cannot distinguish a step change from a trend, or treats retraining as the default response to any degradation.
-</p><h3 id="three-degradation-walkthroughs-647">Three degradation walkthroughs</h3><p>
-Walkthrough 1 — a silent pipeline failure that looks like decay. A recommender&#x27;s click-through rate falls
-from 8.9 per cent to 8.1 per cent overnight, a 9 per cent relative drop. System health is green: p99 latency
-unchanged, zero error-rate movement. Data health shows one alert: the null rate on user_30d_session_count
-moved from 0.4 per cent to 19.6 per cent. Segment decomposition shows the affected traffic has CTR around
-5.0 per cent. Check the arithmetic: per cent, which reproduces the
-observed 8.1 per cent almost exactly. That closure is the diagnosis — the entire delta is explained by nulls, so
-there is nothing else to find. Root cause: an upstream aggregation job lost a partition for one platform. Fix:
-backfill the partition and add a serving-time guard that routes null-heavy requests to the cold-start ranker
-instead of scoring them with a zero-imputed feature. No retraining.
-Walkthrough 2 — prior shift mistaken for model decay. A fraud model&#x27;s recall on matured labels falls from
-0.72 to 0.55 while precision rises from 0.31 to 0.58. Precision and recall moving in opposite directions at a
-fixed threshold is the fingerprint of a base-rate change, not of the model getting worse. Confirm: the observed
-fraud base rate rose from 0.8 per cent to 2.1 per cent. Feature drift is negligible (importance-weighted PSI $=
-0.04$), consistent with unchanged. Apply the label-shift correction:
-, so add $0.978$ to every logit and re-tune the threshold to
-the review-capacity constraint. The scores were right in rank order the whole time; only the calibration and
-the operating point were wrong.
-527</p></section><section id="page-528"><small>Page 528</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Walkthrough 3 — real concept drift inside one segment. A delivery ETA regressor&#x27;s mean absolute error
-rises from 4.2 to 5.8 minutes over three weeks. Gradual, not a step, so a deploy is unlikely. Feature drift is
-minimal (max PSI $0.06$); prediction distribution barely moves. Inputs stable and performance down is the
-concept-drift signature. Slice by metro: one city at 14 per cent of volume went from 4.2 to 15.6 minutes MAE
-while the rest held at 4.2. Verify: , matching the observed 5.8. Root
-cause: a new congestion-charge zone changed travel time for identical route features — genuinely
-changed there. Response: add a zone indicator feature and retrain with recency weighting on that metro&#x27;s
-data, while leaving the other 86 per cent of traffic on the existing model until the new one beats it in an online
-experiment.
-Interview probe. Feature drift alarms are silent, prediction distribution is unchanged, but AUC on matured labels
-is down two points. What is happening? Strong answer. Stable inputs with stable outputs and degraded
-performance means the conditional moved — concept drift — because nothing about the input side can
-explain it. Before accepting that I would rule out label-side problems: a change in how labels are collected, a
-change in the maturation profile that makes my backfill incomplete, or a labeller-policy change. If the label pipeline
-checks out, I slice by segment and by prediction-date cohort to find where and when the relationship broke, then
-retrain on post-change data with recency weighting rather than on the full history, which now mixes two regimes.
-Red flag. Candidate insists drift must show up in feature distributions, or proposes a full retrain on all historical
-data without noticing it contains two incompatible regimes.
-</p><h3 id="retraining-as-a-decision-not-a-cron-job-648">Retraining as a decision, not a cron job</h3><p>
-Every deployed model has a retraining policy. Most teams never write theirs down, which means the policy is
-whatever the first engineer put in the scheduler two years ago. In an interview, &quot;we retrain weekly&quot; is an
-answer only if you can say why weekly and what would change it.
-There are three families.
-Scheduled retraining. Retrain every days on the latest window, regardless of signal. Predictable, easy to
-reason about, easy to budget. The cost is that you pay for training runs you did not need and you tolerate up
-to days of staleness.
-Triggered retraining. Retrain when a monitor fires: input drift beyond a threshold, a labelled performance
-metric falling below a floor, or a business event such as a new market launching. Efficient in compute, but the
-trigger is itself a statistical test with a false positive rate, and a noisy trigger produces a model churn problem
-where you ship four models in a week and cannot attribute an outcome to any of them.
-Continuous or online learning. The model updates from streaming data with no discrete release. Highest
-adaptation, lowest control.
-The choice follows from three quantities: the rate at which the data-generating distribution moves, the label
-delay (how long after a prediction the ground truth arrives), and the blast radius of a bad model. A useful
-first-order rule is that the retraining period should satisfy — retraining faster than labels arrive means
-you are training the fresh part of the window on labels that do not exist yet, so the recent rows are silently
-dropped or, worse, imputed. If fraud labels settle after a 30-day chargeback window, a nightly retrain buys you
-nothing after the first week of any drift episode.
-The decay side gives the other bound. Suppose the metric you care about decays roughly linearly after a
-training snapshot at rate per day, and a retrain costs dollars while a unit of metric loss costs dollars per
-day. Average staleness under period is days, so the daily cost is
-528</p></section><section id="page-529"><small>Page 529</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Differentiating and setting to zero gives . The square root is the point: to justify retraining twice
-as often you need the decay rate or the value of accuracy to go up fourfold. That is why weekly is such a
-common answer — for typical values the optimum is flat over a wide band, and weekly sits inside it while
-being human-legible (a fixed day, a known on-call, a comparison against last week).
-Weekly stops being right when: labels take longer than a week (go slower, or you are retraining on noise); the
-inventory or content turns over in hours, as in news ranking or marketplace listings (go faster, or use partial
-updates for the fast-moving part only); or the model is in a regulated path where every release needs human
-sign-off, in which case the release cadence is set by the approval process, not by the statistics.
-Strategy Trigger Compute cost Staleness Main risk Use when
-Scheduled Fixed ca‐
-dence
-Predictable,
-some waste
-Up to one period Slow reaction to a
-shock
-Default; label delay is
-days to weeks
-Triggered Drift or met‐
-ric alarm
-Lowest
-average, spiky
-Detection delay
-plus train time
-False triggers cause
-model churn
-Distribution is stable but
-punctuated
-Scheduled plus
-trigger
-Both Slightly higher Bounded both ways Two policies to main‐
-tain
-High-value models; the
-usual mature answer
-Continuous or
-online
-Every batch
-or event
-Constant, high Minutes Feedback loops, si‐
-lent degradation
-Ads, recommendations
-with fast inventory
-Interview probe. Your fraud model retrains nightly. Chargeback labels take 30 days. What is wrong? Strong an‐
-swer. The last 30 days of the training window have no mature labels. Either they are excluded, in which case the
-nightly run is training on the same effective data as yesterday and only adding variance from resampling and seed,
-or they are included with optimistic labels, which teaches the model that recent transactions are legitimate and
-suppresses exactly the fraud you want to catch. I would set the cadence at or above the label maturity window,
-add a separate fast path — rules or an unsupervised anomaly score — for the reaction time the nightly retrain
-cannot give, and track label maturation as its own metric. Red flag. Candidate says more frequent retraining is
-always better because the model stays fresh.
-</p><h3 id="choosing-the-training-window-649">Choosing the training window</h3><p>
-Given a retrain, which rows go in? Three options: all history, a sliding window of the last with recency weights.
-days, or all history
-All history maximises sample size and stabilises rare-class and tail-slice estimates, but it makes the model an
-average over regimes that no longer exist. A sliding window adapts but throws away seasonality and inflates
-variance on rare segments. Weighted recency interpolates: weight a row of age days by with
-.
-The clean way to reason about is effective sample size. For weights ,
-With one row per day and geometric weights the denominator to , so
-over a long history, the numerator tends to and
-529</p></section><section id="page-530"><small>Page 530</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-At that is about 199 days of effective history; at , about 39. The half-life is ,
-roughly 69 days and 13.5 days respectively. So the choice is not a vibe: pick the adaptation half-life the
-business needs, convert to , then check that multiplied by your smallest slice&#x27;s base rate still leaves
-enough positives in that slice to estimate it. If it does not, you need all history for the tail and recency
-weighting for the head, which in practice means a two-stage model or per-segment weights.
-Two rules that save you in interviews. Always keep a fixed, frozen evaluation set drawn from a period after the
-training window, never reweighted — otherwise the metric moves for two reasons at once and you cannot
-attribute. And always include at least one full seasonal cycle somewhere in the data, either through history or
-through explicit calendar features, or the model will rediscover Black Friday every year by being wrong on it.
-</p><h3 id="the-retraining-pipeline-and-its-gates-650">The retraining pipeline and its gates</h3><p>
-The single most important design point in this whole chapter: automatic retraining without an automatic
-quality gate is a mechanism for deploying a bad model on a schedule. An unguarded pipeline converts a
-one-off upstream data bug into a production incident with no human in the path.
-530</p></section><section id="page-531"><small>Page 531</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Trigger cadence or drift
-signal
-Data validation gate
-pass
-Train challenger on
-frozen window
-fail
-Evaluate versus
-incumbent on fixed
-holdout
-above margin
-below margin Slice and stability
-checks
-any slice regresses
-all pass
-Halt and page the owner
-Register artefact with
-lineage
-Approval automatic or
-human by risk tier
-Shadow then canary
-guardrail breach
-Roll back to incumbent
-Promote to full traffic
-Figure 21.3 — The retraining pipeline and its gates
-Each gate has a job. The data validation gate checks row counts against the expected range, null rates, cat‐
-egory cardinality against the known vocabulary, numeric ranges, and label base rate. It runs before a single
-GPU-hour is spent, because the cheapest bad model is the one you never train. The evaluation gate compares
-challenger to incumbent on a fixed holdout, not on a fresh random split, so the comparison is paired and the
-only thing changing is the model. The slice gate is the one juniors forget: aggregate metrics can improve while
-a segment that is 3 percent of traffic and 40 percent of revenue collapses.
-The evaluation gate needs a margin, not a strict inequality, because the difference is a random variable. Use a
-paired bootstrap over the fixed set and require the lower bound of the improvement interval to clear zero, or a
-fixed business margin if you want to penalise churn.
-531</p></section><section id="page-532"><small>Page 532</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-import numpy as np
+    &quot;&quot;&quot;Metrics per prediction-date cohort, restricted to fully matured cohorts.
+
+    events columns: predicted_at, score, label, label_observed_at
+    Rows whose label never arrived are treated as negatives once matured.
+    &quot;&quot;&quot;
+    cutoff = as_of- pd.Timedelta(days=maturation_days)
+    mature = events[events[&quot;predicted_at&quot;] &lt;= cutoff].copy()
+
+    # Only count labels that landed inside the maturation window of their own cohort.
+    horizon = mature[&quot;predicted_at&quot;] + pd.Timedelta(days=maturation_days)
+    in_window= mature[&quot;label_observed_at&quot;].notna() &amp; (mature[&quot;label_observed_at&quot;] &lt;= horizon)
+    mature[&quot;y&quot;] = np.where(in_window, mature[&quot;label&quot;].fillna(0).astype(int), 0)
+
+    mature[&quot;cohort&quot;] = mature[&quot;predicted_at&quot;].dt.floor(&quot;D&quot;)
+    flagged= mature[&quot;score&quot;] &gt;= 0.5
+
+    rows = []
+    for cohort, g in mature.groupby(&quot;cohort&quot;):
+        f = flagged.loc[g.index]
+        tp= int((f &amp; (g[&quot;y&quot;] == 1)).sum())
+        fp= int((f &amp; (g[&quot;y&quot;] == 0)).sum())
+        fn = int(((~f) &amp; (g[&quot;y&quot;] == 1)).sum())
+        rows.append(
+            {
+                &quot;cohort&quot;: cohort,
+                &quot;n&quot;: len(g),
+                &quot;base_rate&quot;: float(g[&quot;y&quot;].mean()),
+                &quot;precision&quot;: tp / max(tp + fp, 1),
+                &quot;recall&quot;: tp / max(tp + fn, 1),
+                &quot;mean_score&quot;: float(g[&quot;score&quot;].mean()),
+            }
+        )
+    return pd.DataFrame(rows).sort_values(&quot;cohort&quot;)</code></pre><h2 id="a-diagnostic-protocol-for-the-model-got-worse-646">A diagnostic protocol for &quot;the model got worse&quot;</h2><p>Run these in order. Each step is cheaper than the one after it, and each step&#x27;s negative result is information for the next.</p><p>525</p></section><section id="page-526"><small>Page 526</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Report that the model got worse</p><p>Is the metric definition and logging unchanged</p><p>no yes</p><p>Fix instrumentation and re-measure Are pipelines fresh and schema stable</p><p>no yes</p><p>Repair upstream job and backfill features Has importance weighted feature drift crossed threshold</p><p>Has the prediction distribution shifted</p><p>Is one segment responsible for the whole delta</p><p>Did the serving path or model version change</p><p>no</p><p>yes Did an upstream product change land</p><p>yes no</p><p>Roll back and diff serving features against training Conclude model decay and plan retraining</p><p>Figure 21.2 — A diagnostic protocol for &quot;the model got worse&quot;</p><p>Step 1, confirm it is real. Metric definition changes, attribution-window changes, a logging sampler that dropped from 100 per cent to 10 per cent, a bot filter that stopped working, a timezone bug at a DST boundary. A surprising share of &quot;the model got worse&quot; incidents end here. Ask: did the denominator change? Did the event schema change? Does the drop appear in an independent data source?</p><p>Step 2, pipeline and schema. Check freshness lag and null rates per feature before anything else. A feature silently defaulting to zero is indistinguishable, from the model&#x27;s point of view, from a user who genuinely has zero — and it is the single most common root cause.</p><p>526</p></section><section id="page-527"><small>Page 527</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Step 3, feature drift; Step 4, prediction drift. Together they tell you whether inputs moved and whether the model noticed. Inputs stable and predictions stable, with performance down, is the signature of concept drift. Step 5, segment. Decompose the delta. If the overall metric is a weighted mean over segments with volume shares , then the change splits into (segments got worse) plus (the traffic mix moved). Those are different incidents with different owners.</p><p>Step 6, serving path. A model version rollout, a feature-store schema change, a library upgrade that altered a tokenizer or a default dtype, a change to the fallback that fires under timeout. Diff the exact feature vectors served in production against the ones the training pipeline computes for the same entities and timestamps.</p><p>Step 7, upstream product change. A new onboarding flow, a changed default sort, a promotion that shifted the user mix. This is where a metric can be down with nothing wrong with the model at all.</p><p>Only then, retraining. Retraining first is the expensive wrong instinct for four reasons. It takes days to weeks, so you leave a live incident burning while you wait. It launders the bug into the weights: if the cause is a corrupted feature, and the training data now contains the same corruption, the retrained model learns to depend on the corrupted version and the bug becomes permanent and much harder to see. It destroys the evidence, because the reference window and the feature importances you needed for diagnosis have both moved. And it fixes nothing when the cause is serving-side or product-side, so you pay the cost and then still have the incident, now with an extra untested artifact in production.</p><p>Interview probe. Accuracy dropped four points overnight. Your first instinct is to retrain. Why is that wrong? Strong answer. An overnight step change is almost never model decay — decay is gradual, because the world does not change discontinuously at midnight. A step change points at a deploy, a pipeline failure, a schema change or a logging change. Retraining would take days, would potentially bake the corrupted feature into the new weights, and would not address any of those causes. I would first confirm the metric, then check freshness and null rates, then diff the serving features against training-time features for the same entities. Red flag. Candid‐ ate cannot distinguish a step change from a trend, or treats retraining as the default response to any degradation.</p><h2 id="three-degradation-walkthroughs-647">Three degradation walkthroughs</h2><p>Walkthrough 1 — a silent pipeline failure that looks like decay. A recommender&#x27;s click-through rate falls from 8.9 per cent to 8.1 per cent overnight, a 9 per cent relative drop. System health is green: p99 latency unchanged, zero error-rate movement. Data health shows one alert: the null rate on user_30d_session_count moved from 0.4 per cent to 19.6 per cent. Segment decomposition shows the affected traffic has CTR around 5.0 per cent. Check the arithmetic: per cent, which reproduces the observed 8.1 per cent almost exactly. That closure is the diagnosis — the entire delta is explained by nulls, so there is nothing else to find. Root cause: an upstream aggregation job lost a partition for one platform. Fix: backfill the partition and add a serving-time guard that routes null-heavy requests to the cold-start ranker instead of scoring them with a zero-imputed feature. No retraining.</p><p>Walkthrough 2 — prior shift mistaken for model decay. A fraud model&#x27;s recall on matured labels falls from 0.72 to 0.55 while precision rises from 0.31 to 0.58. Precision and recall moving in opposite directions at a fixed threshold is the fingerprint of a base-rate change, not of the model getting worse. Confirm: the observed fraud base rate rose from 0.8 per cent to 2.1 per cent. Feature drift is negligible (importance-weighted PSI $= 0.04$), consistent with unchanged. Apply the label-shift correction: , so add $0.978$ to every logit and re-tune the threshold to the review-capacity constraint. The scores were right in rank order the whole time; only the calibration and the operating point were wrong.</p><p>527</p></section><section id="page-528"><small>Page 528</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Walkthrough 3 — real concept drift inside one segment. A delivery ETA regressor&#x27;s mean absolute error rises from 4.2 to 5.8 minutes over three weeks. Gradual, not a step, so a deploy is unlikely. Feature drift is minimal (max PSI $0.06$); prediction distribution barely moves. Inputs stable and performance down is the concept-drift signature. Slice by metro: one city at 14 per cent of volume went from 4.2 to 15.6 minutes MAE while the rest held at 4.2. Verify: , matching the observed 5.8. Root cause: a new congestion-charge zone changed travel time for identical route features — genuinely changed there. Response: add a zone indicator feature and retrain with recency weighting on that metro&#x27;s data, while leaving the other 86 per cent of traffic on the existing model until the new one beats it in an online experiment.</p><p>Interview probe. Feature drift alarms are silent, prediction distribution is unchanged, but AUC on matured labels is down two points. What is happening? Strong answer. Stable inputs with stable outputs and degraded performance means the conditional moved — concept drift — because nothing about the input side can explain it. Before accepting that I would rule out label-side problems: a change in how labels are collected, a change in the maturation profile that makes my backfill incomplete, or a labeller-policy change. If the label pipeline checks out, I slice by segment and by prediction-date cohort to find where and when the relationship broke, then retrain on post-change data with recency weighting rather than on the full history, which now mixes two regimes. Red flag. Candidate insists drift must show up in feature distributions, or proposes a full retrain on all historical data without noticing it contains two incompatible regimes.</p><h2 id="retraining-as-a-decision-not-a-cron-job-648">Retraining as a decision, not a cron job</h2><p>Every deployed model has a retraining policy. Most teams never write theirs down, which means the policy is whatever the first engineer put in the scheduler two years ago. In an interview, &quot;we retrain weekly&quot; is an answer only if you can say why weekly and what would change it.</p><p>There are three families. Scheduled retraining. Retrain every days on the latest window, regardless of signal. Predictable, easy to reason about, easy to budget. The cost is that you pay for training runs you did not need and you tolerate up to days of staleness.</p><p>Triggered retraining. Retrain when a monitor fires: input drift beyond a threshold, a labelled performance metric falling below a floor, or a business event such as a new market launching. Efficient in compute, but the trigger is itself a statistical test with a false positive rate, and a noisy trigger produces a model churn problem where you ship four models in a week and cannot attribute an outcome to any of them.</p><p>Continuous or online learning. The model updates from streaming data with no discrete release. Highest adaptation, lowest control.</p><p>The choice follows from three quantities: the rate at which the data-generating distribution moves, the label delay (how long after a prediction the ground truth arrives), and the blast radius of a bad model. A useful first-order rule is that the retraining period should satisfy — retraining faster than labels arrive means you are training the fresh part of the window on labels that do not exist yet, so the recent rows are silently dropped or, worse, imputed. If fraud labels settle after a 30-day chargeback window, a nightly retrain buys you nothing after the first week of any drift episode.</p><p>The decay side gives the other bound. Suppose the metric you care about decays roughly linearly after a training snapshot at rate per day, and a retrain costs dollars while a unit of metric loss costs dollars per day. Average staleness under period is days, so the daily cost is 528</p></section><section id="page-529"><small>Page 529</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle Differentiating and setting to zero gives . The square root is the point: to justify retraining twice as often you need the decay rate or the value of accuracy to go up fourfold. That is why weekly is such a common answer — for typical values the optimum is flat over a wide band, and weekly sits inside it while being human-legible (a fixed day, a known on-call, a comparison against last week).</p><p>Weekly stops being right when: labels take longer than a week (go slower, or you are retraining on noise); the inventory or content turns over in hours, as in news ranking or marketplace listings (go faster, or use partial updates for the fast-moving part only); or the model is in a regulated path where every release needs human sign-off, in which case the release cadence is set by the approval process, not by the statistics. Strategy Trigger Compute cost Staleness Main risk Use when Scheduled Fixed ca‐ dence Predictable, some waste Up to one period Slow reaction to a shock Default; label delay is days to weeks Triggered Drift or met‐ ric alarm Lowest average, spiky Detection delay plus train time False triggers cause model churn Distribution is stable but punctuated</p><p>Scheduled plus trigger Both Slightly higher Bounded both ways Two policies to main‐ tain High-value models; the usual mature answer</p><p>Continuous or online Every batch or event Constant, high Minutes Feedback loops, si‐ lent degradation Ads, recommendations with fast inventory</p><p>Interview probe. Your fraud model retrains nightly. Chargeback labels take 30 days. What is wrong? Strong an‐ swer. The last 30 days of the training window have no mature labels. Either they are excluded, in which case the nightly run is training on the same effective data as yesterday and only adding variance from resampling and seed, or they are included with optimistic labels, which teaches the model that recent transactions are legitimate and suppresses exactly the fraud you want to catch. I would set the cadence at or above the label maturity window, add a separate fast path — rules or an unsupervised anomaly score — for the reaction time the nightly retrain cannot give, and track label maturation as its own metric. Red flag. Candidate says more frequent retraining is always better because the model stays fresh.</p><h2 id="choosing-the-training-window-649">Choosing the training window</h2><p>Given a retrain, which rows go in? Three options: all history, a sliding window of the last with recency weights. days, or all history</p><p>All history maximises sample size and stabilises rare-class and tail-slice estimates, but it makes the model an average over regimes that no longer exist. A sliding window adapts but throws away seasonality and inflates variance on rare segments. Weighted recency interpolates: weight a row of age days by with . The clean way to reason about is effective sample size. For weights , With one row per day and geometric weights the denominator to , so over a long history, the numerator tends to and 529</p></section><section id="page-530"><small>Page 530</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle At that is about 199 days of effective history; at , about 39. The half-life is , roughly 69 days and 13.5 days respectively. So the choice is not a vibe: pick the adaptation half-life the business needs, convert to , then check that multiplied by your smallest slice&#x27;s base rate still leaves enough positives in that slice to estimate it. If it does not, you need all history for the tail and recency weighting for the head, which in practice means a two-stage model or per-segment weights.</p><p>Two rules that save you in interviews. Always keep a fixed, frozen evaluation set drawn from a period after the training window, never reweighted — otherwise the metric moves for two reasons at once and you cannot attribute. And always include at least one full seasonal cycle somewhere in the data, either through history or through explicit calendar features, or the model will rediscover Black Friday every year by being wrong on it.</p><h2 id="the-retraining-pipeline-and-its-gates-650">The retraining pipeline and its gates</h2><p>The single most important design point in this whole chapter: automatic retraining without an automatic quality gate is a mechanism for deploying a bad model on a schedule. An unguarded pipeline converts a one-off upstream data bug into a production incident with no human in the path.</p><p>530</p></section><section id="page-531"><small>Page 531</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>Trigger cadence or drift signal</p><p>Data validation gate</p><p>pass</p><p>Train challenger on frozen window</p><p>fail Evaluate versus incumbent on fixed holdout</p><p>above margin below margin Slice and stability checks</p><p>any slice regresses all pass</p><p>Halt and page the owner Register artefact with lineage</p><p>Approval automatic or human by risk tier</p><p>Shadow then canary</p><p>guardrail breach</p><p>Roll back to incumbent Promote to full traffic</p><p>Figure 21.3 — The retraining pipeline and its gates</p><p>Each gate has a job. The data validation gate checks row counts against the expected range, null rates, cat‐ egory cardinality against the known vocabulary, numeric ranges, and label base rate. It runs before a single GPU-hour is spent, because the cheapest bad model is the one you never train. The evaluation gate compares challenger to incumbent on a fixed holdout, not on a fresh random split, so the comparison is paired and the only thing changing is the model. The slice gate is the one juniors forget: aggregate metrics can improve while a segment that is 3 percent of traffic and 40 percent of revenue collapses.</p><p>The evaluation gate needs a margin, not a strict inequality, because the difference is a random variable. Use a paired bootstrap over the fixed set and require the lower bound of the improvement interval to clear zero, or a fixed business margin if you want to penalise churn.</p><p>531</p></section><section id="page-532"><small>Page 532</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><pre class="fde-code"><code>import numpy as np
+
 def promotion_gate(
-y: np.ndarray,
-p_incumbent: np.ndarray,
-p_challenger: np.ndarray,
-slices: dict[str, np.ndarray],
-metric, # callable: (y, p) -&gt; float, higher is better
-min_gain: float = 0.0,
-slice_tolerance: float = 0.005,
-n_boot: int = 1000,
-seed: int = 0,
+    y: np.ndarray,
+    p_incumbent: np.ndarray,
+    p_challenger: np.ndarray,
+    slices: dict[str, np.ndarray],</code></pre><p>metric, # callable: (y, p) -&gt; float, higher is better</p><pre class="fde-code"><code>    min_gain: float = 0.0,
+    slice_tolerance: float = 0.005,
+    n_boot: int = 1000,
+    seed: int = 0,
 ) -&gt; dict:
-&quot;&quot;&quot;Paired bootstrap promotion gate on a fixed evaluation set.&quot;&quot;&quot;
-rng = np.random.default_rng(seed)
-n = len(y)
-gains= np.empty(n_boot)
-for b in range(n_boot):
-idx = rng.integers(0, n, n) # same resample for both models
-gains[b] = metric(y[idx], p_challenger[idx]) - metric(y[idx], p_incumbent[idx])
-lo, hi = np.quantile(gains, [0.025, 0.975])
-slice_report= {}
-for name, mask in slices.items():
-if mask.sum() &lt; 200: # too small to judge; flag, do not fail
-slice_report[name] = (&quot;insufficient&quot;, float(&quot;nan&quot;))
-continue
-delta = metric(y[mask], p_challenger[mask]) - metric(y[mask], p_incumbent[mask])
-status = &quot;ok&quot; if delta &gt; -slice_tolerance else &quot;regression&quot;
-slice_report[name] = (status, float(delta))
-passed= (lo &gt; min_gain) and all(s != &quot;regression&quot; for s, _
-return {&quot;promote&quot;: bool(passed), &quot;gain_ci&quot;: (float(lo), float(hi)),
-&quot;slices&quot;: slice_report}
-in slice_report.values())
-Note the three deliberate choices: the same bootstrap indices for both models so the comparison is paired and
-the variance shrinks; a tolerance on slices rather than zero, so noise on small slices does not block every
-release; and small slices flagged rather than failed, because a hard fail on a 50-row slice makes the gate a coin
-flip that engineers will disable.
-The registry entry records the artefact hash, training data snapshot identifier, feature transformation version,
-code commit, hyperparameters, the full evaluation report, and the environment. This is what makes rollback
-and audit possible. The approval step is a function of risk tier: tier 3 internal models auto-promote on a green
-gate, tier 1 models in credit, health or hiring require a named human.
-</p><h3 id="online-and-incremental-learning-651">Online and incremental learning</h3><p>
-Genuine online learning lives where the item space turns over faster than any batch cadence: ad click
-prediction with new creatives every hour, marketplace and news ranking, and short-lived inventory. There, the
-model — typically a logistic or factorisation model over sparse features, or the final layer of a deeper network
-— is updated by streaming SGD or a per-coordinate method such as FTRL-Proximal, with the sparse regular‐
-isation that keeps the model from growing a coefficient for every ephemeral identifier.
-Three risks, and the safeguards.
-Feedback contamination. The model chooses what is shown; the log records only what was shown; training
-on that log teaches the model that its own choices were correct. The safeguard is randomised exploration with
-532</p></section><section id="page-533"><small>Page 533</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-logged propensities , then inverse-propensity weighting each example by the unbiased loss. Without propensities you cannot even measure the bias, let alone correct it.
-so the gradient estimates
-Rapid degradation. One corrupted hour of features can be absorbed into the weights in minutes, and unlike a
-batch release there is no artefact to roll back to unless you made one. The safeguard is periodic checkpointing
-(every minutes, keep the last checkpoints), a bounded update magnitude per step, and a slow-moving
-batch model held as a fallback that can take traffic instantly.
-Silent metric drift. The online model has no release event to hang an evaluation on. The safeguard is
-progressive validation: score each incoming example before updating on it, and track that prequential loss as
-the primary online metric. It is a true held-out estimate at zero cost.
-Interview probe. Your online recommender&#x27;s offline replay looks excellent but online engagement is flat. What is
-your first hypothesis? Strong answer. The replay is evaluated on logged impressions, which the previous policy
-chose, so the challenger is being graded on a distribution it did not create. Items it would surface have no logged
-feedback and are scored as unknown or dropped. I would check whether the evaluation uses propensity weights,
-look at the overlap between the challenger&#x27;s top-k and the logged slate, and treat the offline number as a filter
-rather than a decision — the decision needs an online experiment. Red flag. Candidate proposes to fix it by train‐
-ing longer or adding features, with no mention of the logging policy.
-</p><h3 id="ci-cd-for-machine-learning-652">CI/CD for machine learning</h3><p>
-Software CI versions one artefact: code. ML has three — code, data, and model — and the pipeline must
-version and test all three. Because training is slow and non-deterministic, the split between pull-request work
-and post-merge work matters more than it does in ordinary services.
-On a pull request, everything must finish in minutes:
-•
-•
-•
-•
-Lint, type check, and unit tests on feature transformation code.
-A training smoke test: run the real pipeline end to end on a few thousand sampled rows for a handful of
-steps, with a fixed seed. It catches shape errors, dtype mismatches, broken serialisation and NaN losses. It
-does not check accuracy.
-Schema and contract checks: the feature definitions the code emits match the registered schema, and no
-input column was silently renamed or retyped.
-Backward-compatibility check on the serving interface: the request and response schema still parses last
-release&#x27;s payloads.
-On merge to main: full training on the full window, full evaluation including slices, fairness and calibration
-reports, artefact signing and registry publication, then the promotion gate and the rollout. Cost is why this is
-post-merge — a full run can be hours and hundreds of dollars, which you cannot pay per commit.
-Two ML-specific practices. Pin the data, not just the code: a run is reproducible only if it references an im‐
-mutable snapshot (a table version, a partition list, or a content hash), so record it as an input to the run. And
-test the training-serving boundary in CI: serialise the fitted transformation, load it in the serving code path,
-and assert that a batch scored offline and the same batch scored through the server agree to within floating-
-point tolerance. That single test catches the majority of skew bugs.
-</p><h3 id="testing-machine-learning-code-653">Testing machine learning code</h3><p>
-This is the question candidates fluff. The answer is that model quality is tested behaviourally, with five distinct
-test types.
-533</p></section><section id="page-534"><small>Page 534</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-Test type Asserts Example Runs
-Unit test on
-transformation
-Deterministic code is correct Age bucketing puts 17 in the under-18 bucket; a null
-becomes the sentinel, not zero
-Pull request
-Invariance An irrelevant change leaves
-the prediction unchanged
-Renaming a product to lowercase does not change the fraud
-score; adding a trailing space does not change intent classi‐
-fication
-Pull request
-Directional ex‐
-pectation
-A change moves the predic‐
-tion the known way
-Doubling transaction amount does not decrease the fraud
-score; adding a bedroom does not decrease the house price
-Pull request
-Minimum
-functionality
-Trivially easy cases are right A known fraud ring&#x27;s exact pattern scores above threshold;
-&quot;this is terrible&quot; is negative sentiment
-Pull request
-Performance
-regression
-Aggregate and slice metrics
-on a frozen set do not drop
-AUC on the golden set within 0.005 of the incumbent; no
-slice worse by more than 0.01
-Merge and
-pre-promotion
-import numpy as np
+    &quot;&quot;&quot;Paired bootstrap promotion gate on a fixed evaluation set.&quot;&quot;&quot;
+    rng = np.random.default_rng(seed)
+    n = len(y)
+    gains= np.empty(n_boot)
+    for b in range(n_boot):</code></pre><p>idx = rng.integers(0, n, n) # same resample for both models</p><pre class="fde-code"><code>        gains[b] = metric(y[idx], p_challenger[idx]) - metric(y[idx], p_incumbent[idx])
+    lo, hi = np.quantile(gains, [0.025, 0.975])
+
+    slice_report= {}
+    for name, mask in slices.items():</code></pre><p>if mask.sum() &lt; 200: # too small to judge; flag, do not fail</p><pre class="fde-code"><code>            slice_report[name] = (&quot;insufficient&quot;, float(&quot;nan&quot;))
+            continue
+        delta = metric(y[mask], p_challenger[mask]) - metric(y[mask], p_incumbent[mask])
+        status = &quot;ok&quot; if delta &gt; -slice_tolerance else &quot;regression&quot;
+        slice_report[name] = (status, float(delta))
+
+    passed= (lo &gt; min_gain) and all(s != &quot;regression&quot; for s, _
+    return {&quot;promote&quot;: bool(passed), &quot;gain_ci&quot;: (float(lo), float(hi)),
+            &quot;slices&quot;: slice_report}
+                                                                in slice_report.values())</code></pre><p>Note the three deliberate choices: the same bootstrap indices for both models so the comparison is paired and the variance shrinks; a tolerance on slices rather than zero, so noise on small slices does not block every release; and small slices flagged rather than failed, because a hard fail on a 50-row slice makes the gate a coin flip that engineers will disable.</p><p>The registry entry records the artefact hash, training data snapshot identifier, feature transformation version, code commit, hyperparameters, the full evaluation report, and the environment. This is what makes rollback and audit possible. The approval step is a function of risk tier: tier 3 internal models auto-promote on a green gate, tier 1 models in credit, health or hiring require a named human.</p><h2 id="online-and-incremental-learning-651">Online and incremental learning</h2><p>Genuine online learning lives where the item space turns over faster than any batch cadence: ad click prediction with new creatives every hour, marketplace and news ranking, and short-lived inventory. There, the model — typically a logistic or factorisation model over sparse features, or the final layer of a deeper network — is updated by streaming SGD or a per-coordinate method such as FTRL-Proximal, with the sparse regular‐ isation that keeps the model from growing a coefficient for every ephemeral identifier.</p><p>Three risks, and the safeguards.</p><p>Feedback contamination. The model chooses what is shown; the log records only what was shown; training on that log teaches the model that its own choices were correct. The safeguard is randomised exploration with</p><p>532</p></section><section id="page-533"><small>Page 533</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle logged propensities , then inverse-propensity weighting each example by the unbiased loss. Without propensities you cannot even measure the bias, let alone correct it. so the gradient estimates</p><p>Rapid degradation. One corrupted hour of features can be absorbed into the weights in minutes, and unlike a batch release there is no artefact to roll back to unless you made one. The safeguard is periodic checkpointing (every minutes, keep the last checkpoints), a bounded update magnitude per step, and a slow-moving batch model held as a fallback that can take traffic instantly.</p><p>Silent metric drift. The online model has no release event to hang an evaluation on. The safeguard is progressive validation: score each incoming example before updating on it, and track that prequential loss as the primary online metric. It is a true held-out estimate at zero cost.</p><p>Interview probe. Your online recommender&#x27;s offline replay looks excellent but online engagement is flat. What is your first hypothesis? Strong answer. The replay is evaluated on logged impressions, which the previous policy chose, so the challenger is being graded on a distribution it did not create. Items it would surface have no logged feedback and are scored as unknown or dropped. I would check whether the evaluation uses propensity weights, look at the overlap between the challenger&#x27;s top-k and the logged slate, and treat the offline number as a filter rather than a decision — the decision needs an online experiment. Red flag. Candidate proposes to fix it by train‐ ing longer or adding features, with no mention of the logging policy.</p><h2 id="ci-cd-for-machine-learning-652">CI/CD for machine learning</h2><p>Software CI versions one artefact: code. ML has three — code, data, and model — and the pipeline must version and test all three. Because training is slow and non-deterministic, the split between pull-request work and post-merge work matters more than it does in ordinary services.</p><p>On a pull request, everything must finish in minutes:</p><p>• •</p><p>•</p><p>• Lint, type check, and unit tests on feature transformation code. A training smoke test: run the real pipeline end to end on a few thousand sampled rows for a handful of steps, with a fixed seed. It catches shape errors, dtype mismatches, broken serialisation and NaN losses. It does not check accuracy. Schema and contract checks: the feature definitions the code emits match the registered schema, and no input column was silently renamed or retyped. Backward-compatibility check on the serving interface: the request and response schema still parses last release&#x27;s payloads.</p><p>On merge to main: full training on the full window, full evaluation including slices, fairness and calibration reports, artefact signing and registry publication, then the promotion gate and the rollout. Cost is why this is post-merge — a full run can be hours and hundreds of dollars, which you cannot pay per commit.</p><p>Two ML-specific practices. Pin the data, not just the code: a run is reproducible only if it references an im‐ mutable snapshot (a table version, a partition list, or a content hash), so record it as an input to the run. And test the training-serving boundary in CI: serialise the fitted transformation, load it in the serving code path, and assert that a batch scored offline and the same batch scored through the server agree to within floating- point tolerance. That single test catches the majority of skew bugs.</p><h2 id="testing-machine-learning-code-653">Testing machine learning code</h2><p>This is the question candidates fluff. The answer is that model quality is tested behaviourally, with five distinct test types.</p><p>533</p></section><section id="page-534"><small>Page 534</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle Test type Asserts Example Runs Unit test on transformation Deterministic code is correct Age bucketing puts 17 in the under-18 bucket; a null becomes the sentinel, not zero Pull request Invariance An irrelevant change leaves the prediction unchanged Renaming a product to lowercase does not change the fraud score; adding a trailing space does not change intent classi‐ fication Pull request</p><p>Directional ex‐ pectation A change moves the predic‐ tion the known way Doubling transaction amount does not decrease the fraud score; adding a bedroom does not decrease the house price Pull request</p><p>Minimum functionality Trivially easy cases are right A known fraud ring&#x27;s exact pattern scores above threshold; &quot;this is terrible&quot; is negative sentiment Pull request</p><p>Performance regression Aggregate and slice metrics on a frozen set do not drop AUC on the golden set within 0.005 of the incumbent; no slice worse by more than 0.01 Merge and pre-promotion</p><pre class="fde-code"><code>import numpy as np
 import pytest
+
 def test_invariance_to_casing(model, sample_rows):
-base = model.predict_proba(sample_rows)
-perturbed= sample_rows.assign(merchant=sample_rows.merchant.str.upper())
-assert np.allclose(base, model.predict_proba(perturbed), atol=1e-6)
+    base = model.predict_proba(sample_rows)
+    perturbed= sample_rows.assign(merchant=sample_rows.merchant.str.upper())
+    assert np.allclose(base, model.predict_proba(perturbed), atol=1e-6)
+
 @pytest.mark.parametrize(&quot;factor&quot;, [2.0, 5.0, 10.0])
 def test_directional_amount_increases_risk(model, sample_rows, factor):
-base = model.predict_proba(sample_rows)
-scaled = sample_rows.assign(amount=sample_rows.amount * factor)
-# monotone expectation; allow tiny numerical slack, forbid real decreases
-assert (model.predict_proba(scaled) &gt;= base- 1e-4).mean() &gt; 0.98
+    base = model.predict_proba(sample_rows)
+    scaled = sample_rows.assign(amount=sample_rows.amount * factor)
+    # monotone expectation; allow tiny numerical slack, forbid real decreases
+    assert (model.predict_proba(scaled) &gt;= base- 1e-4).mean() &gt; 0.98
+
 def test_minimum_functionality_known_fraud(model, known_fraud_cases):
-scores = model.predict_proba(known_fraud_cases)
-assert (scores &gt; 0.5).mean() &gt;= 0.9
-Note the tolerances. A behavioural test written as a strict equality on a floating-point model output is a flaky
-test, and a flaky test gets deleted. Write them as population statements with a slack term.
-</p><h3 id="governance-inventory-and-deprecation-654">Governance, inventory and deprecation</h3><p>
-A model card is the durable document that travels with the artefact: intended use and explicit out-of-scope
-uses; the training data with its time range, source systems and known biases; evaluation results overall and by
-slice, with confidence intervals; calibration; known limitations and failure modes; the owner and the review
-date. Its real function is to make out-of-scope use a documented decision rather than an accident — the
-recruiting screen repurposed as a promotion signal is the canonical failure.
-The approval workflow scales with risk tier. A tier-1 model touching credit, employment, healthcare or safety
-needs an independent reviewer who did not build it, a documented challenge of the metric choice and slice
-results, and sign-off recorded against the specific artefact hash. Audit trails must answer, for any past de‐
-cision: which model version scored it, on which feature values, at which time, and who approved that version.
-In practice that means logging the model version and a feature snapshot or hash with every prediction, and
-retaining it for the regulatory period. Finance expects model risk management with independent validation
-and periodic revalidation; healthcare expects intended-use statements and change control on anything that
-behaves as a device; hiring is increasingly subject to bias audits and candidate notice. You are not expected to
-534</p></section><section id="page-535"><small>Page 535</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-cite statutes in an interview — you are expected to know that these regimes exist and shape the release pro‐
-cess.
-The model inventory is the antidote to the forgotten model: every deployed model, its owner, its risk tier, its
-last evaluation date, its upstream data dependencies, and its downstream consumers. Ownership is enforced
-by making the inventory the thing that pages someone — an entry with no reachable owner is a failing check,
-not a wiki row. A deprecation process requires: identify consumers from the serving logs, announce with a
-date, run the replacement in shadow, migrate consumers, drop traffic to zero, keep the endpoint alive
-returning a deprecation warning for one more period, then delete the endpoint while retaining artefacts and
-logs for audit. Delete the endpoint, keep the evidence.
-Interview probe. You inherit a service with 40 registered models and no idea which are live. How do you clean
-up? Strong answer. Instrument first: emit a request counter per model version at the gateway and let it run for a
-period longer than the slowest business cycle, typically a month, so quarterly batch jobs are not missed. Rank by
-traffic and by business impact, not just traffic. Anything with zero requests over the window goes into a shadow-
-off state that returns an error with a contact address rather than being deleted, which flushes out hidden
-consumers safely. For the live ones, assign an owner and a risk tier, re-run evaluation on recent data since none of
-them have a current number, and only then decide what to retire or retrain. Red flag. Candidate proposes to de‐
-lete anything without traffic in the last week.
-</p><h3 id="incident-response-for-ml-655">Incident response for ML</h3><p>
-An ML incident runs like any other incident with two extra steps.
-1.
-Stabilise. Roll back to the last known-good artefact, or fail over to the fallback policy — a simpler model, a
-cached score, or a business rule. Rollback for ML means the artefact and its feature transformation version
-together; rolling back the model while leaving new features in place gives you a third, untested configura‐
-tion.
-2.
-3.
-4.
-5.
-Bound the blast radius. Enumerate the decisions already made on bad predictions between the first bad
-prediction and the rollback. This is unique to ML: loans denied, transactions blocked, prices set, content
-removed. Determine the time window from the artefact promotion timestamp and the prediction log.
-Remediate the decisions. Re-score the affected population with the good model, and act on the diff:
-reinstate wrongly blocked accounts, reprocess the queue, notify affected users. Decide this consciously —
-deciding not to remediate is also a decision, and it should be recorded.
-Communicate. Internally to the consumers of the model output; externally where the decision was user-
-visible or regulated.
-Postmortem. &quot;The model drifted&quot; is not a root cause. It is the symptom. The root cause is one level down
-and is almost always a missing control: an upstream schema change with no contract test, a feature
-pipeline that failed open and served nulls as zeros, a retrain promoted without a slice gate, a monitor
-whose threshold was never tuned so nobody trusted its pages. Every action item should be a control that
-would have caught it earlier — a data validation rule, a gate, an alert, a rollback automation — with an
-owner and a date.
-</p><h3 id="twelve-lifecycle-interview-questions-656">Twelve lifecycle interview questions</h3><p>
-Q. How do you choose a retraining cadence?
-From label maturity, drift rate and cost. The period must be at least the label delay, otherwise recent rows are
-unlabelled. Beyond that, balance retrain cost against the value of staleness: with linear decay the optimum
-535</p></section><section id="page-536"><small>Page 536</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-scales as the square root of cost over decay rate, which is flat enough that a weekly default is usually inside the
-optimal band. Add a drift or metric trigger on top of the schedule for shocks.
-Q. Why is automatic retraining dangerous?
-Because it removes the human who would have noticed the upstream data change. Without an automatic data
-validation gate and a challenger-versus-incumbent quality gate, the pipeline reliably ships whatever the
-corrupted data produced, on schedule, at a cadence faster than anyone reviews dashboards.
-Q. Sliding window or all history?
-All history for stability and tail slices, sliding window for adaptation. Prefer exponential recency weights,
-which give you both knobs at once: choose a half-life from how fast the domain moves, then check the
-resulting effective sample size still supports your smallest important slice. Keep the evaluation set unweighted
-and after the training window.
-Q. The retrained model has better AUC but you did not ship it. Why might that be right?
-A slice regressed; the gain was inside the bootstrap confidence interval; calibration got worse even though
-ranking improved, which matters if a threshold or an expected-value calculation consumes the score; the gain
-came from a feature that will not be available at serving time; or the churn cost of a new model — retuned
-thresholds, downstream retraining, user-visible ranking changes — exceeds a marginal gain.
-Q. What runs on a pull request versus on merge?
-Pull request: lint, unit tests on transformations, behavioural tests on a cached model, schema and contract
-checks, and a fast smoke train on sampled data. Merge: full training, full evaluation with slices, artefact
-signing, registry publication, gate and staged rollout. The split is driven by cost and wall-clock time.
-Q. How do you unit test a model?
-You do not test the weights; you test behaviour. Invariance tests for perturbations that should not matter,
-directional tests for perturbations with a known sign, minimum functionality tests on cases any acceptable
-model must get right, transformation unit tests on deterministic code, and a performance regression gate on a
-frozen evaluation set. Write them as population statements with tolerances so they are not flaky.
-Q. Give a concrete invariance test.
-For a sentiment classifier, substituting a person&#x27;s name should not change the predicted class. Generate paired
-inputs by name substitution across demographic name lists and assert the predicted-class agreement rate
-exceeds a threshold. It doubles as a fairness probe.
-Q. How do you make a training run reproducible?
-Pin the code commit, an immutable data snapshot identifier, the environment image digest, the hyperparamet‐
-er set and the random seeds, and record all of them in the registry entry alongside the artefact hash. Accept
-that exact bitwise reproducibility on GPU is often unattainable because of non-deterministic kernels; aim for
-reproducibility of metrics within a stated tolerance and state that tolerance.
-Q. What goes in a model card?
-Intended and out-of-scope use, training data provenance and time range, evaluation results overall and by
-slice with intervals, calibration, known limitations, ethical and legal considerations, owner and review date. Its
-function is to make misuse a documented decision.
-Q. What is prequential or progressive validation?
-536</p></section><section id="page-537"><small>Page 537</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle
-For online learning, score each example before updating on it and accumulate the loss. Every example is
-effectively held out, so you get an unbiased running estimate of generalisation with no separate validation set
-and no release boundary to evaluate at.
-Q. How do you retire a model?
-Identify live consumers from request logs over a window longer than the slowest business cycle, announce a
-date, shadow the replacement, migrate consumers, drain traffic, leave the endpoint failing loudly with a
-contact for one more period, then remove the endpoint while retaining artefacts, evaluation reports and
-prediction logs for the audit retention period.
-Q. A model made harmful decisions for six hours. Walk me through the response.
-Roll back model and transformation together to the last known-good pair. Fix the exact window from the
-promotion timestamp and the prediction log. Re-score the affected population with the good model and list
-the decisions that would have differed. Remediate those decisions, or record an explicit decision not to. Notify
-consumers and, where the decision was user-visible or regulated, the affected users. Then write a postmortem
-whose root cause is the missing control, not the drift, with action items that are gates, contract tests or alerts,
-each with an owner.
-</p><h3 id="chapter-21-checklist-657">Chapter 21 checklist</h3><p>
-•
-A deployment strategy is chosen from label delay, blast radius and traffic volume; say which and why, not
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-just &quot;canary&quot;.
-Training-serving skew is the most common production ML bug; the defence is one transformation
-implementation and an assertion that offline and online scoring agree.
-Monitor inputs, predictions and outcomes as three separate layers, because the first two are available
-immediately and the third is not.
-Retraining cadence is a decision: period at least the label maturity window, weekly as a defensible default,
-plus a trigger for shocks.
-Recency weighting has a half-life and an effective sample size; quote both when you propose it.
-Automatic retraining without an automatic quality gate ships bad models on a schedule.
-The gate is data validation, then challenger versus incumbent on a fixed set with a bootstrap margin, then
-slices, then registry, then tiered approval.
-Online learning needs logged propensities, checkpoints, a batch fallback and prequential loss.
-ML CI tests code, data and model; pull requests get fast smoke training and behavioural tests, merges get
-full training and evaluation.
-Know the five ML test types by name with an example each: unit, invariance, directional, minimum
-functionality, performance regression.
-Governance is a model card, a risk-tiered approval, an audit trail linking every decision to a model version,
-and an inventory with a reachable owner.
-In an ML incident, roll back model and features together, quantify and remediate the decisions already
-made, and never accept &quot;the model drifted&quot; as a root cause.
-537</p></section><footer><a href="../chapter-20-data-and-feature-infrastructure/">← Previous chapter</a><a href="../chapter-22-responsible-machine-learning/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    scores = model.predict_proba(known_fraud_cases)
+    assert (scores &gt; 0.5).mean() &gt;= 0.9</code></pre><p>Note the tolerances. A behavioural test written as a strict equality on a floating-point model output is a flaky test, and a flaky test gets deleted. Write them as population statements with a slack term.</p><h2 id="governance-inventory-and-deprecation-654">Governance, inventory and deprecation</h2><p>A model card is the durable document that travels with the artefact: intended use and explicit out-of-scope uses; the training data with its time range, source systems and known biases; evaluation results overall and by slice, with confidence intervals; calibration; known limitations and failure modes; the owner and the review date. Its real function is to make out-of-scope use a documented decision rather than an accident — the recruiting screen repurposed as a promotion signal is the canonical failure.</p><p>The approval workflow scales with risk tier. A tier-1 model touching credit, employment, healthcare or safety needs an independent reviewer who did not build it, a documented challenge of the metric choice and slice results, and sign-off recorded against the specific artefact hash. Audit trails must answer, for any past de‐ cision: which model version scored it, on which feature values, at which time, and who approved that version. In practice that means logging the model version and a feature snapshot or hash with every prediction, and retaining it for the regulatory period. Finance expects model risk management with independent validation and periodic revalidation; healthcare expects intended-use statements and change control on anything that behaves as a device; hiring is increasingly subject to bias audits and candidate notice. You are not expected to</p><p>534</p></section><section id="page-535"><small>Page 535</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>cite statutes in an interview — you are expected to know that these regimes exist and shape the release pro‐ cess.</p><p>The model inventory is the antidote to the forgotten model: every deployed model, its owner, its risk tier, its last evaluation date, its upstream data dependencies, and its downstream consumers. Ownership is enforced by making the inventory the thing that pages someone — an entry with no reachable owner is a failing check, not a wiki row. A deprecation process requires: identify consumers from the serving logs, announce with a date, run the replacement in shadow, migrate consumers, drop traffic to zero, keep the endpoint alive returning a deprecation warning for one more period, then delete the endpoint while retaining artefacts and logs for audit. Delete the endpoint, keep the evidence.</p><p>Interview probe. You inherit a service with 40 registered models and no idea which are live. How do you clean up? Strong answer. Instrument first: emit a request counter per model version at the gateway and let it run for a period longer than the slowest business cycle, typically a month, so quarterly batch jobs are not missed. Rank by traffic and by business impact, not just traffic. Anything with zero requests over the window goes into a shadow- off state that returns an error with a contact address rather than being deleted, which flushes out hidden consumers safely. For the live ones, assign an owner and a risk tier, re-run evaluation on recent data since none of them have a current number, and only then decide what to retire or retrain. Red flag. Candidate proposes to de‐ lete anything without traffic in the last week.</p><h2 id="incident-response-for-ml-655">Incident response for ML</h2><p>An ML incident runs like any other incident with two extra steps.</p><p>1. Stabilise. Roll back to the last known-good artefact, or fail over to the fallback policy — a simpler model, a cached score, or a business rule. Rollback for ML means the artefact and its feature transformation version together; rolling back the model while leaving new features in place gives you a third, untested configura‐ tion. 2.</p><p>3.</p><p>4.</p><p>5. Bound the blast radius. Enumerate the decisions already made on bad predictions between the first bad prediction and the rollback. This is unique to ML: loans denied, transactions blocked, prices set, content removed. Determine the time window from the artefact promotion timestamp and the prediction log. Remediate the decisions. Re-score the affected population with the good model, and act on the diff: reinstate wrongly blocked accounts, reprocess the queue, notify affected users. Decide this consciously — deciding not to remediate is also a decision, and it should be recorded. Communicate. Internally to the consumers of the model output; externally where the decision was user- visible or regulated. Postmortem. &quot;The model drifted&quot; is not a root cause. It is the symptom. The root cause is one level down and is almost always a missing control: an upstream schema change with no contract test, a feature pipeline that failed open and served nulls as zeros, a retrain promoted without a slice gate, a monitor whose threshold was never tuned so nobody trusted its pages. Every action item should be a control that would have caught it earlier — a data validation rule, a gate, an alert, a rollback automation — with an owner and a date.</p><h2 id="twelve-lifecycle-interview-questions-656">Twelve lifecycle interview questions</h2><p>Q. How do you choose a retraining cadence?</p><p>From label maturity, drift rate and cost. The period must be at least the label delay, otherwise recent rows are unlabelled. Beyond that, balance retrain cost against the value of staleness: with linear decay the optimum</p><p>535</p></section><section id="page-536"><small>Page 536</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>scales as the square root of cost over decay rate, which is flat enough that a weekly default is usually inside the optimal band. Add a drift or metric trigger on top of the schedule for shocks.</p><p>Q. Why is automatic retraining dangerous?</p><p>Because it removes the human who would have noticed the upstream data change. Without an automatic data validation gate and a challenger-versus-incumbent quality gate, the pipeline reliably ships whatever the corrupted data produced, on schedule, at a cadence faster than anyone reviews dashboards.</p><p>Q. Sliding window or all history?</p><p>All history for stability and tail slices, sliding window for adaptation. Prefer exponential recency weights, which give you both knobs at once: choose a half-life from how fast the domain moves, then check the resulting effective sample size still supports your smallest important slice. Keep the evaluation set unweighted and after the training window.</p><p>Q. The retrained model has better AUC but you did not ship it. Why might that be right?</p><p>A slice regressed; the gain was inside the bootstrap confidence interval; calibration got worse even though ranking improved, which matters if a threshold or an expected-value calculation consumes the score; the gain came from a feature that will not be available at serving time; or the churn cost of a new model — retuned thresholds, downstream retraining, user-visible ranking changes — exceeds a marginal gain.</p><p>Q. What runs on a pull request versus on merge?</p><p>Pull request: lint, unit tests on transformations, behavioural tests on a cached model, schema and contract checks, and a fast smoke train on sampled data. Merge: full training, full evaluation with slices, artefact signing, registry publication, gate and staged rollout. The split is driven by cost and wall-clock time.</p><p>Q. How do you unit test a model?</p><p>You do not test the weights; you test behaviour. Invariance tests for perturbations that should not matter, directional tests for perturbations with a known sign, minimum functionality tests on cases any acceptable model must get right, transformation unit tests on deterministic code, and a performance regression gate on a frozen evaluation set. Write them as population statements with tolerances so they are not flaky.</p><p>Q. Give a concrete invariance test.</p><p>For a sentiment classifier, substituting a person&#x27;s name should not change the predicted class. Generate paired inputs by name substitution across demographic name lists and assert the predicted-class agreement rate exceeds a threshold. It doubles as a fairness probe.</p><p>Q. How do you make a training run reproducible?</p><p>Pin the code commit, an immutable data snapshot identifier, the environment image digest, the hyperparamet‐ er set and the random seeds, and record all of them in the registry entry alongside the artefact hash. Accept that exact bitwise reproducibility on GPU is often unattainable because of non-deterministic kernels; aim for reproducibility of metrics within a stated tolerance and state that tolerance.</p><p>Q. What goes in a model card?</p><p>Intended and out-of-scope use, training data provenance and time range, evaluation results overall and by slice with intervals, calibration, known limitations, ethical and legal considerations, owner and review date. Its function is to make misuse a documented decision.</p><p>Q. What is prequential or progressive validation?</p><p>536</p></section><section id="page-537"><small>Page 537</small><p>Chapter 21. Deployment, Monitoring and the Model Lifecycle</p><p>For online learning, score each example before updating on it and accumulate the loss. Every example is effectively held out, so you get an unbiased running estimate of generalisation with no separate validation set and no release boundary to evaluate at.</p><p>Q. How do you retire a model?</p><p>Identify live consumers from request logs over a window longer than the slowest business cycle, announce a date, shadow the replacement, migrate consumers, drain traffic, leave the endpoint failing loudly with a contact for one more period, then remove the endpoint while retaining artefacts, evaluation reports and prediction logs for the audit retention period.</p><p>Q. A model made harmful decisions for six hours. Walk me through the response.</p><p>Roll back model and transformation together to the last known-good pair. Fix the exact window from the promotion timestamp and the prediction log. Re-score the affected population with the good model and list the decisions that would have differed. Remediate those decisions, or record an explicit decision not to. Notify consumers and, where the decision was user-visible or regulated, the affected users. Then write a postmortem whose root cause is the missing control, not the drift, with action items that are gates, contract tests or alerts, each with an owner.</p><h2 id="chapter-21-checklist-657">Chapter 21 checklist</h2><p>• A deployment strategy is chosen from label delay, blast radius and traffic volume; say which and why, not</p><p>•</p><p>•</p><p>•</p><p>• • •</p><p>• •</p><p>•</p><p>•</p><p>• just &quot;canary&quot;. Training-serving skew is the most common production ML bug; the defence is one transformation implementation and an assertion that offline and online scoring agree. Monitor inputs, predictions and outcomes as three separate layers, because the first two are available immediately and the third is not. Retraining cadence is a decision: period at least the label maturity window, weekly as a defensible default, plus a trigger for shocks. Recency weighting has a half-life and an effective sample size; quote both when you propose it. Automatic retraining without an automatic quality gate ships bad models on a schedule. The gate is data validation, then challenger versus incumbent on a fixed set with a bootstrap margin, then slices, then registry, then tiered approval. Online learning needs logged propensities, checkpoints, a batch fallback and prequential loss. ML CI tests code, data and model; pull requests get fast smoke training and behavioural tests, merges get full training and evaluation. Know the five ML test types by name with an example each: unit, invariance, directional, minimum functionality, performance regression. Governance is a model card, a risk-tiered approval, an audit trail linking every decision to a model version, and an inventory with a reachable owner. In an ML incident, roll back model and features together, quantify and remediate the decisions already made, and never accept &quot;the model drifted&quot; as a root cause.</p><p>537</p></section><footer><a href="../chapter-20-data-and-feature-infrastructure/">← Previous chapter</a><a href="../chapter-22-responsible-machine-learning/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

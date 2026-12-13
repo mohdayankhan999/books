@@ -17,11 +17,7 @@ cards = []
 for filename, book in sorted(books.items()):
     name = filename.removeprefix('The-').removesuffix('-Interview-Guide.pdf').replace('-',' ').replace('AI ML','AI/ML')
     folder = Path(slug(name))
-    layout = {}
-    if folder.name == 'ai-forward-deployed-engineer':
-        layout = json.loads(subprocess.check_output([
-            'swift', 'tools/fde-layout.swift', filename
-        ]))
+    layout = json.loads(subprocess.check_output(['swift', 'tools/layout.swift', filename]))
     rows = book['headings']
     chapters = [h for h in rows if h['depth']==0 and h['title'].startswith('Chapter ')]
     by_page = {}
@@ -31,7 +27,10 @@ for filename, book in sorted(books.items()):
     urls = [slug(h['title'])+'/' for h in chapters]
     toc = ''.join(link(url,h['title']) for url,h in zip(urls,chapters))
     cards.append(f'<a class="card" href="{folder}/"><small>{len(chapters)} chapters · {len(book["pages"]):,} pages</small><h2>{e(name)}</h2>Open guide →</a>')
-    write(folder/'index.html',name,f'<small>Interview guide</small><h1>{e(name)}</h1><input aria-label="Find a chapter" placeholder="Find a chapter"><nav>{toc}</nav>', '../')
+    write(folder/'index.html',name,f'<small>Interview guide</small><h1>{e(name)}</h1><input aria-label="Find a chapter" placeholder="Find a chapter"><nav><a href="front-matter/">Front matter and contents</a>{toc}</nav>', '../')
+    front = {"page": 1, "title": "Front matter and contents"}
+    chapters.insert(0, front)
+    urls.insert(0, "front-matter/")
     for i,ch in enumerate(chapters):
         start = ch['page']
         stop = chapters[i+1]['page'] if i+1<len(chapters) else len(book['pages'])+1
@@ -43,7 +42,9 @@ for filename, book in sorted(books.items()):
             fragments = []
             for j,h in by_page.get(p, []):
                 anchor = slug(h['title'])+'-'+str(j)
-                menu.append(link('#'+anchor,h['title']))
+                depth = h['depth']
+                level = min(6, depth+1)
+                menu.append(link('#'+anchor,h['title']).replace('<a ', f'<a data-depth="{depth}" ', 1))
                 match = re.search(r'\s+'.join(map(re.escape,h['title'].split())),txt[pos:])
                 if match:
                     fragments.append('<p>'+e(txt[pos:pos+match.start()])+'</p>')
@@ -51,9 +52,9 @@ for filename, book in sorted(books.items()):
                 else:
                     menu[-1] = link(f'#page-{p}',h['title'])
                     continue
-                fragments.append(f'<h3 id="{anchor}">{e(h["title"])}</h3>')
+                fragments.append(f'<h{level} id="{anchor}">{e(match[0])}</h{level}>')
             fragments.append('<p>'+e(txt[pos:])+'</p>')
-            if i < 2 and str(p) in layout:
+            if str(p) in layout:
                 fragments = [format_page(''.join(fragments),layout[str(p)])]
             sections.append(f'<section id="page-{p}"><small>Page {p}</small>'+''.join(fragments)+'</section>')
         prev = link('../'+urls[i-1],'← Previous chapter') if i else ''

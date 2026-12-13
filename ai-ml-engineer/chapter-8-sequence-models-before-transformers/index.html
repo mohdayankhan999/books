@@ -1,329 +1,48 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 8. Sequence Models Before Transformers</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 8. Sequence Models Before Transformers</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=211">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#sequence-modelling-as-a-problem-class-252">Sequence modelling as a problem class</a><a href="#word-representations-before-contextual-embeddings-253">Word representations before contextual embeddings</a><a href="#recurrent-neural-networks-and-backpropagation-through-time-254">Recurrent neural networks and backpropagation through time</a><a href="#lstms-and-the-additive-cell-state-255">LSTMs and the additive cell state</a><a href="#bidirectional-and-stacked-recurrence-256">Bidirectional and stacked recurrence</a><a href="#encoder-decoder-and-the-fixed-vector-bottleneck-257">Encoder-decoder and the fixed-vector bottleneck</a><a href="#why-transformers-displaced-recurrence-258">Why transformers displaced recurrence</a><a href="#interview-questions-259">Interview questions</a><a href="#chapter-8-checklist-260">Chapter 8 checklist</a></nav></details></aside><article><section id="page-211"><small>Page 211</small><p>Chapter 8. Sequence Models Before Transformers
-Chapter 8. Sequence Models Before
-Transformers
-This chapter delivers the mathematics of recurrent sequence modelling: the recurrence relation and its
-unrolled graph, the gradient-product argument that explains vanishing and exploding gradients, the gated
-cells that repair it, and the encoder-decoder-with-attention architecture that is the direct ancestor of self-
-attention. It is graded for two reasons. First, every design choice in a transformer is an answer to a failure of
-recurrence, and you cannot justify the answer if you cannot state the failure precisely. Second, interviewers use
-the vanishing-gradient derivation and the LSTM cell equations as a cheap, reliable probe of whether a
-candidate has ever done the calculus rather than read the summary. Chapter 9 covers transformers in depth;
-here we stop at the moment attention is invented.
-</p><h3 id="sequence-modelling-as-a-problem-class-252">Sequence modelling as a problem class</h3><p>
-A sequence model consumes an ordered, variable-length input where is the representation of
-the token at position , and differs from example to example. Two properties separate this from tabular
-learning. Input length is not fixed, so the model must share parameters across positions rather than allocate a
-weight per input slot. And order carries meaning: &quot;dog bites man&quot; and &quot;man bites dog&quot; are the same bag of
-tokens and different events, so a permutation-invariant model is disqualified by construction.
-The task taxonomy determines the output shape, and interviewers do check that you name it correctly.
-Task Input Output shape Example
-Language modelling T tokens T distributions over the vocabulary next-token prediction
-Sequence classification T tokens one label sentiment, intent routing
-Sequence labelling T tokens T labels, aligned one to one part-of-speech tags, named entities
-Sequence to sequence T tokens U tokens with U not equal to T translation, summarisation
-Language modelling factorises the joint probability by the chain rule, which is why an autoregressive model is
-trained with exactly the same cross-entropy loss as a classifier, once per position.
-</p><h3 id="word-representations-before-contextual-embeddings-253">Word representations before contextual embeddings</h3><p>
-One-hot encoding maps a token to a vector of dimension , the vocabulary size, with a single 1. It is exact
-and useless as a representation: with the input layer of a model with hidden width 512 needs 25.6
-million parameters, and, worse, every pair of distinct words is orthogonal, so the cosine similarity of &quot;cat&quot; and
-&quot;kitten&quot; equals that of &quot;cat&quot; and &quot;bureaucracy&quot;. There is no generalisation across words.
-word2vec learns a dense -dimensional vector per word, typically between 100 and 300, from the distribu‐
-tional hypothesis: words in similar contexts have similar meanings. Skip-gram maximises the probability of
-context words given the centre word; CBOW does the reverse, predicting the centre word from the averaged
-context. For skip-gram with window , the objective over a corpus of length is the average log-likelihood
-211</p></section><section id="page-212"><small>Page 212</small><p>Chapter 8. Sequence Models Before Transformers
-where the conditional is a softmax over two embedding tables: context.
-for the word as centre, for the word as
-That denominator costs $O(|V| d)$ per training pair, which is fatal. Negative sampling replaces the softmax
-with a binary discrimination task: separate the true pair from corrupted pairs drawn from a noise distribu‐
-tion.
-Here is the logistic function and , the unigram frequency raised to the three-quarter power,
-which damps the dominance of very frequent words without ignoring them. Cost per pair drops to with
-around 5 to 20 for small corpora and 2 to 5 for large ones. Frequent-word subsampling discards tokens like
-&quot;the&quot; with probability rising in their frequency, which both speeds training and widens the effective context
-window.
-GloVe attacks the same statistics globally rather than by sampling windows. Let be the number of times
-appears in the context of word . GloVe fits a weighted least-squares factorisation of the log co-
-word occurrence matrix:
-with so that rare co-occurrences are downweighted and frequent ones are capped.
-Skip-gram with negative sampling is itself implicitly factorising a shifted pointwise-mutual-information matrix,
-so the two methods are closer relatives than their derivations suggest.
-The famous property is vector arithmetic: the vector nearest to is often . Be honest
-about how robust that is. The standard evaluation excludes the three query words from the nearest-neighbour
-search, which removes the most common wrong answer; accuracy is high on morphological and geographic
-relations and considerably weaker on abstract semantic ones; and results are sensitive to whether vectors are
-length-normalised and to which of several scoring formulations is used. It is a real regularity in the geometry,
-not a reasoning engine.
-The fatal limitation of all of these is that the embedding is static: one vector per word type. &quot;Bank&quot; in &quot;river
-bank&quot; and &quot;bank account&quot; receives the identical vector, so the representation is forced to be an average over
-senses. Any disambiguation must be done downstream by the sequence model. That is precisely the gap
-contextual encoders were built to close.
-</p><h3 id="recurrent-neural-networks-and-backpropagation-through-time-254">Recurrent neural networks and backpropagation through time</h3><p>
-An RNN carries a hidden state that summarises the prefix, updated by the same parameters at every
-step:
-212</p></section><section id="page-213"><small>Page 213</small><p>Chapter 8. Sequence Models Before Transformers
-with , . The output at each step is . Unrolling for steps gives a feed‐
-forward graph of depth with tied weights; backpropagation through time (BPTT) is ordinary backpropaga‐
-tion on that graph. Cost is time and, critically, memory, because every intermediate must be
-retained for the backward pass. Long sequences are therefore truncated: run BPTT over windows of, say, 128
-steps, carrying forward across window boundaries but not the gradient.
-The gradient of the loss at step with respect to a state at step is a product of Jacobians:
-where is the diagonal Jacobian of and a bound on the entries of (for , ),
-. Take norms. With the largest singular value of
-This is the whole argument. The same matrix is applied times, so its effect is geometric in the gap. If
-the gradient decays exponentially and information from distant positions cannot influence the update,
-which is vanishing gradients; a gap of 50 steps with attenuates by . If the product
-blows up, which is exploding gradients, and a single batch can destroy the parameters. Exploding is the easy
-failure: clip the global gradient norm to a threshold, typically 1.0 to 5.0, and continue. Vanishing is the hard
-one, because nothing crashes; the model simply learns short-range statistics and plateaus.
-import numpy as np
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 8. Sequence Models Before Transformers</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 8. Sequence Models Before Transformers</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=211">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#sequence-modelling-as-a-problem-class-252">Sequence modelling as a problem class</a><a data-depth="1" href="#word-representations-before-contextual-embeddings-253">Word representations before contextual embeddings</a><a data-depth="1" href="#recurrent-neural-networks-and-backpropagation-through-time-254">Recurrent neural networks and backpropagation through time</a><a data-depth="1" href="#lstms-and-the-additive-cell-state-255">LSTMs and the additive cell state</a><a data-depth="1" href="#bidirectional-and-stacked-recurrence-256">Bidirectional and stacked recurrence</a><a data-depth="1" href="#encoder-decoder-and-the-fixed-vector-bottleneck-257">Encoder-decoder and the fixed-vector bottleneck</a><a data-depth="1" href="#why-transformers-displaced-recurrence-258">Why transformers displaced recurrence</a><a data-depth="1" href="#interview-questions-259">Interview questions</a><a data-depth="1" href="#chapter-8-checklist-260">Chapter 8 checklist</a></nav></details></aside><article><section id="page-211"><small>Page 211</small><p>Chapter 8. Sequence Models Before Transformers</p><p>Chapter 8. Sequence Models Before</p><p>Transformers</p><p>This chapter delivers the mathematics of recurrent sequence modelling: the recurrence relation and its unrolled graph, the gradient-product argument that explains vanishing and exploding gradients, the gated cells that repair it, and the encoder-decoder-with-attention architecture that is the direct ancestor of self- attention. It is graded for two reasons. First, every design choice in a transformer is an answer to a failure of recurrence, and you cannot justify the answer if you cannot state the failure precisely. Second, interviewers use the vanishing-gradient derivation and the LSTM cell equations as a cheap, reliable probe of whether a candidate has ever done the calculus rather than read the summary. Chapter 9 covers transformers in depth; here we stop at the moment attention is invented.</p><h2 id="sequence-modelling-as-a-problem-class-252">Sequence modelling as a problem class</h2><p>A sequence model consumes an ordered, variable-length input where is the representation of the token at position , and differs from example to example. Two properties separate this from tabular learning. Input length is not fixed, so the model must share parameters across positions rather than allocate a weight per input slot. And order carries meaning: &quot;dog bites man&quot; and &quot;man bites dog&quot; are the same bag of tokens and different events, so a permutation-invariant model is disqualified by construction.</p><p>The task taxonomy determines the output shape, and interviewers do check that you name it correctly. Task Input Output shape Example Language modelling T tokens T distributions over the vocabulary next-token prediction Sequence classification T tokens one label sentiment, intent routing Sequence labelling T tokens T labels, aligned one to one part-of-speech tags, named entities Sequence to sequence T tokens U tokens with U not equal to T translation, summarisation Language modelling factorises the joint probability by the chain rule, which is why an autoregressive model is trained with exactly the same cross-entropy loss as a classifier, once per position.</p><h2 id="word-representations-before-contextual-embeddings-253">Word representations before contextual embeddings</h2><p>One-hot encoding maps a token to a vector of dimension , the vocabulary size, with a single 1. It is exact and useless as a representation: with the input layer of a model with hidden width 512 needs 25.6 million parameters, and, worse, every pair of distinct words is orthogonal, so the cosine similarity of &quot;cat&quot; and &quot;kitten&quot; equals that of &quot;cat&quot; and &quot;bureaucracy&quot;. There is no generalisation across words. word2vec learns a dense -dimensional vector per word, typically between 100 and 300, from the distribu‐ tional hypothesis: words in similar contexts have similar meanings. Skip-gram maximises the probability of context words given the centre word; CBOW does the reverse, predicting the centre word from the averaged context. For skip-gram with window , the objective over a corpus of length is the average log-likelihood 211</p></section><section id="page-212"><small>Page 212</small><p>Chapter 8. Sequence Models Before Transformers where the conditional is a softmax over two embedding tables: context. for the word as centre, for the word as That denominator costs $O(|V| d)$ per training pair, which is fatal. Negative sampling replaces the softmax with a binary discrimination task: separate the true pair from corrupted pairs drawn from a noise distribu‐ tion. Here is the logistic function and , the unigram frequency raised to the three-quarter power, which damps the dominance of very frequent words without ignoring them. Cost per pair drops to with around 5 to 20 for small corpora and 2 to 5 for large ones. Frequent-word subsampling discards tokens like &quot;the&quot; with probability rising in their frequency, which both speeds training and widens the effective context window. GloVe attacks the same statistics globally rather than by sampling windows. Let be the number of times appears in the context of word . GloVe fits a weighted least-squares factorisation of the log co- word occurrence matrix: with so that rare co-occurrences are downweighted and frequent ones are capped. Skip-gram with negative sampling is itself implicitly factorising a shifted pointwise-mutual-information matrix, so the two methods are closer relatives than their derivations suggest. The famous property is vector arithmetic: the vector nearest to is often . Be honest about how robust that is. The standard evaluation excludes the three query words from the nearest-neighbour search, which removes the most common wrong answer; accuracy is high on morphological and geographic relations and considerably weaker on abstract semantic ones; and results are sensitive to whether vectors are length-normalised and to which of several scoring formulations is used. It is a real regularity in the geometry, not a reasoning engine.</p><p>The fatal limitation of all of these is that the embedding is static: one vector per word type. &quot;Bank&quot; in &quot;river bank&quot; and &quot;bank account&quot; receives the identical vector, so the representation is forced to be an average over senses. Any disambiguation must be done downstream by the sequence model. That is precisely the gap contextual encoders were built to close.</p><h2 id="recurrent-neural-networks-and-backpropagation-through-time-254">Recurrent neural networks and backpropagation through time</h2><p>An RNN carries a hidden state that summarises the prefix, updated by the same parameters at every step:</p><p>212</p></section><section id="page-213"><small>Page 213</small><p>Chapter 8. Sequence Models Before Transformers with , . The output at each step is . Unrolling for steps gives a feed‐ forward graph of depth with tied weights; backpropagation through time (BPTT) is ordinary backpropaga‐ tion on that graph. Cost is time and, critically, memory, because every intermediate must be retained for the backward pass. Long sequences are therefore truncated: run BPTT over windows of, say, 128 steps, carrying forward across window boundaries but not the gradient. The gradient of the loss at step with respect to a state at step is a product of Jacobians: where is the diagonal Jacobian of and a bound on the entries of (for , ), . Take norms. With the largest singular value of This is the whole argument. The same matrix is applied times, so its effect is geometric in the gap. If the gradient decays exponentially and information from distant positions cannot influence the update, which is vanishing gradients; a gap of 50 steps with attenuates by . If the product blows up, which is exploding gradients, and a single batch can destroy the parameters. Exploding is the easy failure: clip the global gradient norm to a threshold, typically 1.0 to 5.0, and continue. Vanishing is the hard one, because nothing crashes; the model simply learns short-range statistics and plateaus.</p><pre class="fde-code"><code>import numpy as np
+
 def jacobian_norms(T: int, d: int, spectral_radius: float, seed: int = 0) -&gt; np.ndarray:
-&quot;&quot;&quot;Spectral norms of dh_T/dh_k for k running from 1 up to T-1.&quot;&quot;&quot;
-rng = np.random.default_rng(seed)
-W = rng.normal(size=(d, d))
-W *= spectral_radius / np.linalg.norm(W, 2) # set the largest singular value
-Wx = rng.normal(size=(d, d)) / np.sqrt(d)
-xs = rng.normal(size=(T, d))
-h, states = np.zeros(d), []
-for t in range(T):
-h = np.tanh(W @ h + Wx @ xs[t])
-states.append(h)
-jac, norms = np.eye(d), []
-for t in range(T- 1, 0,
--1):
-jac= jac @ (np.diag(1.0 - states[t] ** 2) @ W)
-norms.append(np.linalg.norm(jac, 2))
-return np.array(norms[::-1])
+    &quot;&quot;&quot;Spectral norms of dh_T/dh_k for k running from 1 up to T-1.&quot;&quot;&quot;
+    rng = np.random.default_rng(seed)
+    W = rng.normal(size=(d, d))</code></pre><p>W *= spectral_radius / np.linalg.norm(W, 2) # set the largest singular value</p><pre class="fde-code"><code>    Wx = rng.normal(size=(d, d)) / np.sqrt(d)
+    xs = rng.normal(size=(T, d))
+
+    h, states = np.zeros(d), []
+    for t in range(T):
+        h = np.tanh(W @ h + Wx @ xs[t])
+        states.append(h)
+
+    jac, norms = np.eye(d), []
+    for t in range(T- 1, 0,
+                             -1):
+        jac= jac @ (np.diag(1.0 - states[t] ** 2) @ W)
+        norms.append(np.linalg.norm(jac, 2))
+    return np.array(norms[::-1])
+
 for rho in (0.5, 1.0, 2.0):
-n = jacobian_norms(T=60, d=64, spectral_radius=rho)
-print(f&quot;rho={rho:&gt;3} gap 30 -&gt; {n[len(n)//2]:.3e} gap 59 -&gt; {n[0]:.3e}&quot;)
-Run it: at the norm underflows towards zero, at saturation factor steps, and training does not stay on the knife edge.
-it grows without bound, and even at the
-pushes the product down. Only a knife-edge regime propagates gradient over 60
-213</p></section><section id="page-214"><small>Page 214</small><p>Chapter 8. Sequence Models Before Transformers
-Interview probe. Your character-level RNN language model trains stably but never learns to close a quotation
-mark opened 40 characters earlier. What is happening and how would you confirm it? Strong answer. Vanishing
-gradients, not a capacity problem. Confirm by logging the norm of the gradient of the loss at step with respect
-to the inputs or hidden states at steps for increasing ; you will see geometric decay with . Cross-check by
-shortening the dependency artificially: if the model handles a 5-character version of the same pattern, it is an
-optimisation-horizon issue. Fixes in order of cost: gated cells, orthogonal initialisation of the recurrent matrix,
-longer truncation windows, and finally attention. Red flag. Candidate says &quot;add more layers&quot; or &quot;train longer&quot;.
-Depth multiplies the same shrinking factor, and more epochs do not resurrect a gradient signal that is numerically
-zero.
-</p><h3 id="lstms-and-the-additive-cell-state-255">LSTMs and the additive cell state</h3><p>
-The long short-term memory cell adds a second state, the cell state , whose update is additive rather than
-multiplicative. Three sigmoid gates, each a function of the input and previous hidden state, control writing
-and reading. With the logistic function and elementwise product:
-The forget gate decides what to erase, the input gate the rest of the network. Now redo the gradient argument on the cell path:
-what to write, the output gate what to expose to
-The recurrent Jacobian along the cell state is a diagonal of gate values, not a fixed dense matrix. The product
-over a gap is , elementwise, and the network can learn on the dimensions that must persist, giving a
-near-identity path — an information highway — while still decaying dimensions it wants to forget. That is the
-entire reason it works: replacing repeated multiplication by a shared with an input-dependent, per-dimen‐
-sion, near-one multiplier removes the geometric term. This is the same mechanism as a residual connection,
-discovered earlier and in a different guise. It is also why initialising to 1.0 is standard practice: it starts the
-highway open.
-import torch
+    n = jacobian_norms(T=60, d=64, spectral_radius=rho)
+    print(f&quot;rho={rho:&gt;3} gap 30 -&gt; {n[len(n)//2]:.3e} gap 59 -&gt; {n[0]:.3e}&quot;)</code></pre><p>Run it: at the norm underflows towards zero, at saturation factor steps, and training does not stay on the knife edge. it grows without bound, and even at the pushes the product down. Only a knife-edge regime propagates gradient over 60</p><p>213</p></section><section id="page-214"><small>Page 214</small><p>Chapter 8. Sequence Models Before Transformers</p><p>Interview probe. Your character-level RNN language model trains stably but never learns to close a quotation mark opened 40 characters earlier. What is happening and how would you confirm it? Strong answer. Vanishing gradients, not a capacity problem. Confirm by logging the norm of the gradient of the loss at step with respect to the inputs or hidden states at steps for increasing ; you will see geometric decay with . Cross-check by shortening the dependency artificially: if the model handles a 5-character version of the same pattern, it is an optimisation-horizon issue. Fixes in order of cost: gated cells, orthogonal initialisation of the recurrent matrix, longer truncation windows, and finally attention. Red flag. Candidate says &quot;add more layers&quot; or &quot;train longer&quot;. Depth multiplies the same shrinking factor, and more epochs do not resurrect a gradient signal that is numerically zero.</p><h2 id="lstms-and-the-additive-cell-state-255">LSTMs and the additive cell state</h2><p>The long short-term memory cell adds a second state, the cell state , whose update is additive rather than multiplicative. Three sigmoid gates, each a function of the input and previous hidden state, control writing and reading. With the logistic function and elementwise product: The forget gate decides what to erase, the input gate the rest of the network. Now redo the gradient argument on the cell path: what to write, the output gate what to expose to The recurrent Jacobian along the cell state is a diagonal of gate values, not a fixed dense matrix. The product over a gap is , elementwise, and the network can learn on the dimensions that must persist, giving a near-identity path — an information highway — while still decaying dimensions it wants to forget. That is the entire reason it works: replacing repeated multiplication by a shared with an input-dependent, per-dimen‐ sion, near-one multiplier removes the geometric term. This is the same mechanism as a residual connection, discovered earlier and in a different guise. It is also why initialising to 1.0 is standard practice: it starts the highway open.</p><pre class="fde-code"><code>import torch
 import torch.nn as nn
+
 class LSTMCell(nn.Module):
-def __init__(self, d_in: int, d_hidden: int) -&gt; None:
-super().__init__()
-self.d = d_hidden
-self.proj= nn.Linear(d_in + d_hidden, 4 * d_hidden)
-nn.init.zeros_(self.proj.bias)
-with torch.no_grad(): self.proj.bias[d_hidden : 2 * d_hidden].fill_(1.0)
-# forget-gate bias to 1.0
-def forward(self, x: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor]):
-h_prev, c_prev = state
-i, f, g, o = self.proj(torch.cat([x, h_prev], dim=-1)).split(self.d, dim=-1)
-c = torch.sigmoid(f) * c_prev + torch.sigmoid(i) * torch.tanh(g)
-214</p></section><section id="page-215"><small>Page 215</small><p>Chapter 8. Sequence Models Before Transformers
-h = torch.sigmoid(o) * torch.tanh(c)
-return h, c
-Parameter count is : for that is million per layer.
-The GRU merges the cell and hidden state and drops to two gates, a reset gate and an update gate :
-The convex interpolation between carrying the old state and writing a new candidate preserves the additive
-path, so the gradient argument survives. Parameters drop to , 75 percent of an LSTM at equal
-width. In practice the two are close enough in accuracy that the choice is usually made on compute: GRU
-trains faster and is a good default at small scale, LSTM has a small edge on tasks needing precise long-range
-counting, and no ordering holds across all datasets.
-Interview probe. If gating solves vanishing gradients, why do practitioners still clip gradients when training
-LSTMs? Strong answer. Gating fixes vanishing, not exploding. The forget gate is bounded by 1 so the cell path
-cannot blow up, but the input-to-gate weights, the output projection and the path are still unbounded dense
-matrices, and a rare batch — a long repeated pattern, a degenerate example — can produce a huge gradient.
-Clipping the global norm is cheap insurance that changes the direction of the update only when the norm exceeds
-the threshold. Red flag. Candidate claims LSTMs &quot;cannot have exploding gradients&quot; or clips per-parameter rather
-than by global norm, which distorts the update direction on every step.
-</p><h3 id="bidirectional-and-stacked-recurrence-256">Bidirectional and stacked recurrence</h3><p>
-A bidirectional RNN runs one recurrence left to right and an independent one right to left, then concatenates:
-, doubling the state width. For sequence labelling and classification this is nearly free accuracy,
-because tagging a token benefits from the words after it. Stacking feeds the state sequence of layer as the
-input sequence of layer ; two to four layers is the usual range, with residual connections and layer
-normalisation between layers once you go deeper.
-The hard constraint: bidirectionality is impossible for autoregressive generation. The backward pass requires
-the whole sequence, and at generation time the suffix does not exist yet — it is what you are producing. Using
-a bidirectional encoder over the input of a translation model is fine; using one over the output being generated
-leaks the future and cannot be run at inference. The same asymmetry reappears as encoder-only versus
-decoder-only transformers.
-</p><h3 id="encoder-decoder-and-the-fixed-vector-bottleneck-257">Encoder-decoder and the fixed-vector bottleneck</h3><p>
-For sequence to sequence, the classic design encodes the source with one RNN and decodes with another. The
-encoder consumes and hands its final state to the decoder as the initial state; the decoder generates
-autoregressively, conditioned on that single vector.
-The defect is dimensional. Everything the decoder can ever know about the source must fit in numbers, re‐
-gardless of whether the source is 5 tokens or 80. Empirically, translation quality of such models degrades
-sharply as source length grows past the lengths seen in training, and the degradation is worst at the start of
-the output, because the final encoder state is closest to the end of the source. Reversing the source order was a
-real, effective hack for exactly this reason, which tells you the bottleneck was the binding constraint.
-215</p></section><section id="page-216"><small>Page 216</small><p>Chapter 8. Sequence Models Before Transformers
-Attention removes it by letting the decoder read all encoder states at every output step, with learned weights.
-At decoder step with previous decoder state and encoder states , score each source position
-with a small MLP — the additive or Bahdanau form:
-Normalise the scores into a distribution over source positions:
-And read out a context vector as the weighted average of encoder states, which is concatenated with produce the next decoder state and output:
-to
-class AdditiveAttention(nn.Module):
-def __init__(self, d_enc: int, d_dec: int, d_attn: int) -&gt; None:
-super().__init__()
-self.w_enc = nn.Linear(d_enc, d_attn, bias=False)
-self.w_dec= nn.Linear(d_dec, d_attn, bias=False)
-self.v = nn.Linear(d_attn, 1, bias=False)
-def forward(self, enc: torch.Tensor, s_prev: torch.Tensor, mask: torch.Tensor):
-# enc: B x T x d_enc, s_prev: B x d_dec, mask: B x T of valid positions
-scores = self.v(torch.tanh(self.w_enc(enc) + self.w_dec(s_prev).unsqueeze(1)))
-scores = scores.squeeze(-1).masked_fill(~mask, float(&quot;-inf&quot;))
-alpha= torch.softmax(scores, dim=-1) # B x T
-context = torch.bmm(alpha.unsqueeze(1), enc).squeeze(1) # B x d_enc
-return context, alpha
-Three observations make this the ancestor of self-attention. The decoder state acts as a query, the encoder
-states act as both keys (what is scored) and values (what is averaged); splitting keys from values and repla‐
-cing the MLP scorer with a scaled dot product gives exactly the transformer&#x27;s attention function. The read is a
-differentiable soft lookup, so the whole thing trains end to end with no alignment supervision. And the path
-from any source position to any output position is now length one: the gradient reaches directly through
-, not through recurrent steps. Once you notice that, the question writes itself — if attention already
-connects everything to everything, what is the recurrence still for?
-216</p></section><section id="page-217"><small>Page 217</small><p>Chapter 8. Sequence Models Before Transformers
-Source token x1
-Source token x2
-Encoder state h1
-Encoder state h2
-Source token x3
-Encoder state h3
-Decoder state s at t
-minus 1
-Additive scorer plus
-softmax
-Context vector c at t
-Decoder cell at step t
-Output token y at t
-Figure 8.1 — Encoder-decoder and the fixed-vector bottleneck
-</p><h3 id="why-transformers-displaced-recurrence-258">Why transformers displaced recurrence</h3><p>
-The decisive advantage is parallelism during training. An RNN&#x27;s step needs , so a sequence of length
-costs sequential kernel launches no matter how many GPUs you own; utilisation on modern accelerators is
-poor because each step is a thin matrix-vector product. Self-attention computes all positions in a handful of
-large matrix multiplications, turning a depth- dependency chain into a depth-1 one. On hardware whose
-peak throughput comes from large dense matmuls, that is worth more than any modelling refinement.
-Second, path length. In an RNN, information between positions and self-attention, one. Short paths mean gradients that neither vanish nor need gating.
-traverses $|i - j|$ nonlinear steps; in
-217</p></section><section id="page-218"><small>Page 218</small><p>Chapter 8. Sequence Models Before Transformers
-Third, scaling. Recurrence forces a fixed-size state, so capacity for long-range detail is capped by ; atten‐
-tion&#x27;s effective memory grows with the sequence. Combined with parallel training, this made it economical to
-grow parameter counts and data by orders of magnitude.
-Property RNN LSTM GRU Transformer
-Sequential steps in training T T T 1
-Path length between two
-positions
-order T order T order T order 1
-Train compute per layer order T times d
-squared
-about 4 times
-RNN
-about 3 times
-RNN
-order T squared times d plus T times
-d squared
-Inference cost per gener‐
-ated token
-order d squared order d squared order d squared order T times d with a KV cache
-Inference state size order d order d order d order T times d per layer
-Long-range gradient beha‐
-viour
-vanishes gated, stable gated, stable direct
-The honest counterpoint is in the last two rows. At inference an RNN is per token in sequence length with
-state; a transformer is per token because each new query attends over a key-value cache that grows
-linearly, so generating tokens costs and the KV cache memory grows without bound. For long-context
-serving, recurrence has the better asymptotics — it simply could not be trained at scale. That tension is what
-modern linear-attention and state-space models exploit: keep a recurrent, constant-size state at inference
-while admitting a parallel-scan formulation for training. Recurrence is not a dead branch; it is a branch that
-had to wait for a training algorithm that maps onto matmul hardware.
-Interview probe. If attention gives constant path length and parallel training, why did seq2seq-with-attention
-models keep the RNN at all? Strong answer. Attention as originally formulated is a set operation and carries no
-order information; the recurrence supplied position and locality for free. Removing it required an explicit substitute
-— positional encodings — plus a way to keep the decoder autoregressive without a sequential state, which is
-causal masking. Attention alone was not sufficient; attention plus positional information plus masking was. Red
-flag. Candidate says the transformer is &quot;just attention with more layers&quot; and cannot name what the recurrence
-was providing that had to be replaced.
-</p><h3 id="interview-questions-259">Interview questions</h3><p>
-Q. Why can a plain RNN not learn dependencies over 100 steps even with a large hidden state?
-Because the gradient to a state 100 steps back is the product of 100 Jacobians , whose norm is bounded
-by . Unless sits almost exactly at 1, the product is numerically zero or infinite. Hidden width changes
-capacity, not the geometric decay.
-Q. Show precisely where the LSTM breaks the product.
-On the cell path, . The recurrent Jacobian is now diagonal and input-dependent, so the
-network can set per dimension and get an approximately identity path over long gaps, instead of
-repeatedly applying one shared matrix.
-Q. Why initialise the forget-gate bias to 1 rather than 0?
-218</p></section><section id="page-219"><small>Page 219</small><p>Chapter 8. Sequence Models Before Transformers
-With bias 0 the gate starts near 0.5, so the cell state halves every step and the effective memory is a few steps
-at initialisation — the model must first learn to remember before it can learn what to remember. Bias 1 puts
-the gate near 0.73 and keeps the highway open early in training.
-Q. When is a bidirectional model disallowed?
-Whenever the output at step is consumed autoregressively, since the backward direction requires tokens not
-yet generated. It is fine over a fully observed input, such as the source side of translation or a document being
-tagged, and impossible over the sequence being produced.
-Q. Sketch the difference between additive and dot-product attention.
-Additive scores with , a one-hidden-layer MLP per pair; dot-product scores with scaled
-by one over the square root of the key dimension. They have similar expressiveness, but the dot product is a
-single batched matmul, which is far faster on accelerators and is why transformers use it.
-Q. What does truncated BPTT actually truncate, and what does it cost you?
-It truncates the gradient, not the forward state: hidden states carry across window boundaries but gradients
-stop at the window edge. The cost is that dependencies longer than the window receive no learning signal, so
-the window is a hard ceiling on learnable range.
-Q. Why is a static embedding insufficient for word-sense disambiguation?
-It assigns one vector per word type, so every sense shares a representation that is a frequency-weighted
-average of senses. Disambiguation requires the representation to be a function of the surrounding tokens,
-which is what a contextual encoder computes.
-Q. Give one axis on which recurrence still beats attention.
-Inference cost in sequence length. An RNN generates each token in constant time with constant-size state;
-attention with a KV cache is linear per token and linear in memory, so long-context generation is quadratic
-overall. That asymmetry is the motivation for linear-attention and state-space architectures.
-•
-•
-•
-</p><h3 id="chapter-8-checklist-260">Chapter 8 checklist</h3><p>
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Sequence tasks differ by output shape: one label, T labels, or U tokens; name the shape before designing.
-One-hot is orthogonal and sparse; static embeddings generalise across words but not across senses.
-Skip-gram with negative sampling replaces an softmax with logistic discriminations against a uni‐
-gram-to-the-three-quarter-power noise distribution.
-GloVe fits a weighted least-squares factorisation of log co-occurrence counts; it and skip-gram factorise
-closely related matrices.
-Analogy arithmetic is a real but uneven geometric regularity, evaluated with the query words excluded.
-The RNN gradient over a gap is a product of Jacobians bounded by : geometric decay or blow-up.
-Clip the global gradient norm for explosion; gating for vanishing. They are different failures.
-The LSTM cell Jacobian is , an additive near-identity highway; initialise the forget bias to 1.
-GRU has two gates and 75 percent of the parameters at equal width, with broadly comparable accuracy.
-Bidirectionality is free accuracy on observed inputs and impossible on generated outputs.
-Fixed-vector encoder-decoder has a length-dependent bottleneck; attention replaces it with a learned
-weighted read, making decoder state the query and encoder states the keys and values.
-Transformers won on training parallelism and path length; recurrence still wins on per-token inference
-cost, which is why linear-attention and state-space models exist.
-219</p></section><footer><a href="../chapter-7-computer-vision/">← Previous chapter</a><a href="../chapter-9-transformers-in-depth/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    def __init__(self, d_in: int, d_hidden: int) -&gt; None:
+        super().__init__()
+        self.d = d_hidden
+        self.proj= nn.Linear(d_in + d_hidden, 4 * d_hidden)
+        nn.init.zeros_(self.proj.bias)</code></pre><p>with torch.no_grad(): self.proj.bias[d_hidden : 2 * d_hidden].fill_(1.0)</p><pre class="fde-code"><code>                                                    # forget-gate bias to 1.0
+
+    def forward(self, x: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor]):
+        h_prev, c_prev = state
+        i, f, g, o = self.proj(torch.cat([x, h_prev], dim=-1)).split(self.d, dim=-1)
+        c = torch.sigmoid(f) * c_prev + torch.sigmoid(i) * torch.tanh(g)</code></pre><p>214</p></section><section id="page-215"><small>Page 215</small><p>Chapter 8. Sequence Models Before Transformers</p><pre class="fde-code"><code>        h = torch.sigmoid(o) * torch.tanh(c)
+        return h, c</code></pre><p>Parameter count is : for that is million per layer. The GRU merges the cell and hidden state and drops to two gates, a reset gate and an update gate : The convex interpolation between carrying the old state and writing a new candidate preserves the additive path, so the gradient argument survives. Parameters drop to , 75 percent of an LSTM at equal width. In practice the two are close enough in accuracy that the choice is usually made on compute: GRU trains faster and is a good default at small scale, LSTM has a small edge on tasks needing precise long-range counting, and no ordering holds across all datasets.</p><p>Interview probe. If gating solves vanishing gradients, why do practitioners still clip gradients when training LSTMs? Strong answer. Gating fixes vanishing, not exploding. The forget gate is bounded by 1 so the cell path cannot blow up, but the input-to-gate weights, the output projection and the path are still unbounded dense matrices, and a rare batch — a long repeated pattern, a degenerate example — can produce a huge gradient. Clipping the global norm is cheap insurance that changes the direction of the update only when the norm exceeds the threshold. Red flag. Candidate claims LSTMs &quot;cannot have exploding gradients&quot; or clips per-parameter rather than by global norm, which distorts the update direction on every step.</p><h2 id="bidirectional-and-stacked-recurrence-256">Bidirectional and stacked recurrence</h2><p>A bidirectional RNN runs one recurrence left to right and an independent one right to left, then concatenates: , doubling the state width. For sequence labelling and classification this is nearly free accuracy, because tagging a token benefits from the words after it. Stacking feeds the state sequence of layer as the input sequence of layer ; two to four layers is the usual range, with residual connections and layer normalisation between layers once you go deeper.</p><p>The hard constraint: bidirectionality is impossible for autoregressive generation. The backward pass requires the whole sequence, and at generation time the suffix does not exist yet — it is what you are producing. Using a bidirectional encoder over the input of a translation model is fine; using one over the output being generated leaks the future and cannot be run at inference. The same asymmetry reappears as encoder-only versus decoder-only transformers.</p><h2 id="encoder-decoder-and-the-fixed-vector-bottleneck-257">Encoder-decoder and the fixed-vector bottleneck</h2><p>For sequence to sequence, the classic design encodes the source with one RNN and decodes with another. The encoder consumes and hands its final state to the decoder as the initial state; the decoder generates autoregressively, conditioned on that single vector. The defect is dimensional. Everything the decoder can ever know about the source must fit in numbers, re‐ gardless of whether the source is 5 tokens or 80. Empirically, translation quality of such models degrades sharply as source length grows past the lengths seen in training, and the degradation is worst at the start of the output, because the final encoder state is closest to the end of the source. Reversing the source order was a real, effective hack for exactly this reason, which tells you the bottleneck was the binding constraint.</p><p>215</p></section><section id="page-216"><small>Page 216</small><p>Chapter 8. Sequence Models Before Transformers</p><p>Attention removes it by letting the decoder read all encoder states at every output step, with learned weights. At decoder step with previous decoder state and encoder states , score each source position with a small MLP — the additive or Bahdanau form:</p><p>Normalise the scores into a distribution over source positions: And read out a context vector as the weighted average of encoder states, which is concatenated with produce the next decoder state and output: to</p><pre class="fde-code"><code>class AdditiveAttention(nn.Module):
+    def __init__(self, d_enc: int, d_dec: int, d_attn: int) -&gt; None:
+        super().__init__()
+        self.w_enc = nn.Linear(d_enc, d_attn, bias=False)
+        self.w_dec= nn.Linear(d_dec, d_attn, bias=False)
+        self.v = nn.Linear(d_attn, 1, bias=False)
+
+    def forward(self, enc: torch.Tensor, s_prev: torch.Tensor, mask: torch.Tensor):
+        # enc: B x T x d_enc, s_prev: B x d_dec, mask: B x T of valid positions
+        scores = self.v(torch.tanh(self.w_enc(enc) + self.w_dec(s_prev).unsqueeze(1)))
+        scores = scores.squeeze(-1).masked_fill(~mask, float(&quot;-inf&quot;))</code></pre><p>alpha= torch.softmax(scores, dim=-1) # B x T</p><pre class="fde-code"><code>        context = torch.bmm(alpha.unsqueeze(1), enc).squeeze(1) # B x d_enc
+        return context, alpha</code></pre><p>Three observations make this the ancestor of self-attention. The decoder state acts as a query, the encoder states act as both keys (what is scored) and values (what is averaged); splitting keys from values and repla‐ cing the MLP scorer with a scaled dot product gives exactly the transformer&#x27;s attention function. The read is a differentiable soft lookup, so the whole thing trains end to end with no alignment supervision. And the path from any source position to any output position is now length one: the gradient reaches directly through , not through recurrent steps. Once you notice that, the question writes itself — if attention already connects everything to everything, what is the recurrence still for?</p><p>216</p></section><section id="page-217"><small>Page 217</small><p>Chapter 8. Sequence Models Before Transformers</p><p>Source token x1</p><p>Source token x2 Encoder state h1</p><p>Encoder state h2 Source token x3</p><p>Encoder state h3 Decoder state s at t minus 1</p><p>Additive scorer plus softmax</p><p>Context vector c at t</p><p>Decoder cell at step t</p><p>Output token y at t</p><p>Figure 8.1 — Encoder-decoder and the fixed-vector bottleneck</p><h2 id="why-transformers-displaced-recurrence-258">Why transformers displaced recurrence</h2><p>The decisive advantage is parallelism during training. An RNN&#x27;s step needs , so a sequence of length costs sequential kernel launches no matter how many GPUs you own; utilisation on modern accelerators is poor because each step is a thin matrix-vector product. Self-attention computes all positions in a handful of large matrix multiplications, turning a depth- dependency chain into a depth-1 one. On hardware whose peak throughput comes from large dense matmuls, that is worth more than any modelling refinement. Second, path length. In an RNN, information between positions and self-attention, one. Short paths mean gradients that neither vanish nor need gating. traverses $|i - j|$ nonlinear steps; in</p><p>217</p></section><section id="page-218"><small>Page 218</small><p>Chapter 8. Sequence Models Before Transformers Third, scaling. Recurrence forces a fixed-size state, so capacity for long-range detail is capped by ; atten‐ tion&#x27;s effective memory grows with the sequence. Combined with parallel training, this made it economical to grow parameter counts and data by orders of magnitude. Property RNN LSTM GRU Transformer Sequential steps in training T T T 1 Path length between two positions order T order T order T order 1 Train compute per layer order T times d squared about 4 times RNN</p><p>about 3 times RNN order T squared times d plus T times d squared</p><p>Inference cost per gener‐ ated token order d squared order d squared order d squared order T times d with a KV cache Inference state size order d order d order d order T times d per layer Long-range gradient beha‐ viour vanishes gated, stable gated, stable direct The honest counterpoint is in the last two rows. At inference an RNN is per token in sequence length with state; a transformer is per token because each new query attends over a key-value cache that grows linearly, so generating tokens costs and the KV cache memory grows without bound. For long-context serving, recurrence has the better asymptotics — it simply could not be trained at scale. That tension is what modern linear-attention and state-space models exploit: keep a recurrent, constant-size state at inference while admitting a parallel-scan formulation for training. Recurrence is not a dead branch; it is a branch that had to wait for a training algorithm that maps onto matmul hardware.</p><p>Interview probe. If attention gives constant path length and parallel training, why did seq2seq-with-attention models keep the RNN at all? Strong answer. Attention as originally formulated is a set operation and carries no order information; the recurrence supplied position and locality for free. Removing it required an explicit substitute — positional encodings — plus a way to keep the decoder autoregressive without a sequential state, which is causal masking. Attention alone was not sufficient; attention plus positional information plus masking was. Red flag. Candidate says the transformer is &quot;just attention with more layers&quot; and cannot name what the recurrence was providing that had to be replaced.</p><h2 id="interview-questions-259">Interview questions</h2><p>Q. Why can a plain RNN not learn dependencies over 100 steps even with a large hidden state? Because the gradient to a state 100 steps back is the product of 100 Jacobians , whose norm is bounded by . Unless sits almost exactly at 1, the product is numerically zero or infinite. Hidden width changes capacity, not the geometric decay.</p><p>Q. Show precisely where the LSTM breaks the product. On the cell path, . The recurrent Jacobian is now diagonal and input-dependent, so the network can set per dimension and get an approximately identity path over long gaps, instead of repeatedly applying one shared matrix.</p><p>Q. Why initialise the forget-gate bias to 1 rather than 0?</p><p>218</p></section><section id="page-219"><small>Page 219</small><p>Chapter 8. Sequence Models Before Transformers</p><p>With bias 0 the gate starts near 0.5, so the cell state halves every step and the effective memory is a few steps at initialisation — the model must first learn to remember before it can learn what to remember. Bias 1 puts the gate near 0.73 and keeps the highway open early in training.</p><p>Q. When is a bidirectional model disallowed? Whenever the output at step is consumed autoregressively, since the backward direction requires tokens not yet generated. It is fine over a fully observed input, such as the source side of translation or a document being tagged, and impossible over the sequence being produced.</p><p>Q. Sketch the difference between additive and dot-product attention. Additive scores with , a one-hidden-layer MLP per pair; dot-product scores with scaled by one over the square root of the key dimension. They have similar expressiveness, but the dot product is a single batched matmul, which is far faster on accelerators and is why transformers use it.</p><p>Q. What does truncated BPTT actually truncate, and what does it cost you?</p><p>It truncates the gradient, not the forward state: hidden states carry across window boundaries but gradients stop at the window edge. The cost is that dependencies longer than the window receive no learning signal, so the window is a hard ceiling on learnable range.</p><p>Q. Why is a static embedding insufficient for word-sense disambiguation?</p><p>It assigns one vector per word type, so every sense shares a representation that is a frequency-weighted average of senses. Disambiguation requires the representation to be a function of the surrounding tokens, which is what a contextual encoder computes.</p><p>Q. Give one axis on which recurrence still beats attention.</p><p>Inference cost in sequence length. An RNN generates each token in constant time with constant-size state; attention with a KV cache is linear per token and linear in memory, so long-context generation is quadratic overall. That asymmetry is the motivation for linear-attention and state-space architectures.</p><p>• • •</p><h2 id="chapter-8-checklist-260">Chapter 8 checklist</h2><p>•</p><p>• • • • • • •</p><p>• Sequence tasks differ by output shape: one label, T labels, or U tokens; name the shape before designing. One-hot is orthogonal and sparse; static embeddings generalise across words but not across senses. Skip-gram with negative sampling replaces an softmax with logistic discriminations against a uni‐ gram-to-the-three-quarter-power noise distribution. GloVe fits a weighted least-squares factorisation of log co-occurrence counts; it and skip-gram factorise closely related matrices. Analogy arithmetic is a real but uneven geometric regularity, evaluated with the query words excluded. The RNN gradient over a gap is a product of Jacobians bounded by : geometric decay or blow-up. Clip the global gradient norm for explosion; gating for vanishing. They are different failures. The LSTM cell Jacobian is , an additive near-identity highway; initialise the forget bias to 1. GRU has two gates and 75 percent of the parameters at equal width, with broadly comparable accuracy. Bidirectionality is free accuracy on observed inputs and impossible on generated outputs. Fixed-vector encoder-decoder has a length-dependent bottleneck; attention replaces it with a learned weighted read, making decoder state the query and encoder states the keys and values. Transformers won on training parallelism and path length; recurrence still wins on per-token inference cost, which is why linear-attention and state-space models exist.</p><p>219</p></section><footer><a href="../chapter-7-computer-vision/">← Previous chapter</a><a href="../chapter-9-transformers-in-depth/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

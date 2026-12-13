@@ -1,1026 +1,161 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 6. Training Deep Models in Practice</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 6. Training Deep Models in Practice</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=167">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-training-loop-line-by-line-198">The training loop, line by line</a><a href="#losses-beyond-cross-entropy-199">Losses beyond cross-entropy</a><a href="#focal-loss-200">Focal loss</a><a href="#contrastive-triplet-and-infonce-201">Contrastive, triplet and InfoNCE</a><a href="#robust-and-asymmetric-regression-202">Robust and asymmetric regression</a><a href="#multi-task-learning-and-loss-weighting-203">Multi-task learning and loss weighting</a><a href="#numerical-precision-204">Numerical precision</a><a href="#memory-accounting-for-a-training-run-205">Memory accounting for a training run</a><a href="#data-loading-and-knowing-which-side-you-are-bound-by-206">Data loading, and knowing which side you are bound by</a><a href="#two-reasons-to-distribute-and-why-they-are-not-the-same-207">Two reasons to distribute, and why they are not the same</a><a href="#data-parallelism-208">Data parallelism</a><a href="#effective-batch-size-and-the-learning-rate-209">Effective batch size and the learning rate</a><a href="#all-reduce-and-the-ring-algorithm-210">All-reduce and the ring algorithm</a><a href="#dataparallel-versus-distributeddataparallel-211">DataParallel versus DistributedDataParallel</a><a href="#sharded-data-parallelism-zero-and-fsdp-212">Sharded data parallelism: ZeRO and FSDP</a><a href="#model-parallelism-tensor-and-pipeline-213">Model parallelism: tensor and pipeline</a><a href="#3d-parallelism-and-expert-parallelism-214">3D parallelism and expert parallelism</a><a href="#interconnect-and-topology-215">Interconnect and topology</a><a href="#practical-operation-216">Practical operation</a><a href="#estimating-cost-and-time-217">Estimating cost and time</a><a href="#a-protocol-for-a-model-that-will-not-train-218">A protocol for a model that will not train</a><a href="#step-1-overfit-a-single-batch-219">Step 1. Overfit a single batch</a><a href="#step-2-is-the-initial-loss-what-theory-predicts-220">Step 2. Is the initial loss what theory predicts?</a><a href="#step-3-are-the-gradients-finite-non-zero-and-reaching-every-parameter-221">Step 3. Are the gradients finite, non-zero and reaching every parameter?</a><a href="#step-4-look-at-the-data-with-your-own-eyes-222">Step 4. Look at the data with your own eyes</a><a href="#the-failure-catalogue-223">The failure catalogue</a><a href="#reading-the-curves-224">Reading the curves</a><a href="#overfitting-on-purpose-and-the-shuffled-label-control-225">Overfitting on purpose, and the shuffled-label control</a><a href="#reproducibility-what-you-can-honestly-promise-226">Reproducibility: what you can honestly promise</a><a href="#experiment-management-227">Experiment management</a><a href="#hyperparameter-search-in-practice-228">Hyperparameter search in practice</a><a href="#ten-training-interview-questions-229">Ten training interview questions</a><a href="#chapter-6-checklist-230">Chapter 6 checklist</a></nav></details></aside><article><section id="page-167"><small>Page 167</small><p>Chapter 6. Training Deep Models in Practice
-Chapter 6. Training Deep Models in Practice
-This chapter is about the part of the job that separates people who have read papers from people who have
-run jobs: the loop, the loss, the bits, and the bytes. This first part gives you a training loop with every line
-justified and the bugs that hide in it, the loss functions you reach for when cross-entropy is the wrong
-objective, the arithmetic of numerical precision and mixed-precision training, a memory budget you can
-compute at a whiteboard, and the input pipeline that silently caps your throughput. Interviewers grade this
-material because it is unfakeable: either you have watched a loss scaler blow up and a data loader starve a
-GPU, or you have not. Every number here is derived so you can reproduce it under pressure.
-</p><h3 id="the-training-loop-line-by-line-198">The training loop, line by line</h3><p>
-Write it out and defend every statement.
-import torch
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 6. Training Deep Models in Practice</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 6. Training Deep Models in Practice</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=167">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#the-training-loop-line-by-line-198">The training loop, line by line</a><a data-depth="1" href="#losses-beyond-cross-entropy-199">Losses beyond cross-entropy</a><a data-depth="2" href="#focal-loss-200">Focal loss</a><a data-depth="2" href="#contrastive-triplet-and-infonce-201">Contrastive, triplet and InfoNCE</a><a data-depth="2" href="#robust-and-asymmetric-regression-202">Robust and asymmetric regression</a><a data-depth="1" href="#multi-task-learning-and-loss-weighting-203">Multi-task learning and loss weighting</a><a data-depth="1" href="#numerical-precision-204">Numerical precision</a><a data-depth="1" href="#memory-accounting-for-a-training-run-205">Memory accounting for a training run</a><a data-depth="1" href="#data-loading-and-knowing-which-side-you-are-bound-by-206">Data loading, and knowing which side you are bound by</a><a data-depth="1" href="#two-reasons-to-distribute-and-why-they-are-not-the-same-207">Two reasons to distribute, and why they are not the same</a><a data-depth="1" href="#data-parallelism-208">Data parallelism</a><a data-depth="2" href="#effective-batch-size-and-the-learning-rate-209">Effective batch size and the learning rate</a><a data-depth="2" href="#all-reduce-and-the-ring-algorithm-210">All-reduce and the ring algorithm</a><a data-depth="2" href="#dataparallel-versus-distributeddataparallel-211">DataParallel versus DistributedDataParallel</a><a data-depth="1" href="#sharded-data-parallelism-zero-and-fsdp-212">Sharded data parallelism: ZeRO and FSDP</a><a data-depth="1" href="#model-parallelism-tensor-and-pipeline-213">Model parallelism: tensor and pipeline</a><a data-depth="1" href="#3d-parallelism-and-expert-parallelism-214">3D parallelism and expert parallelism</a><a data-depth="1" href="#interconnect-and-topology-215">Interconnect and topology</a><a data-depth="1" href="#practical-operation-216">Practical operation</a><a data-depth="1" href="#estimating-cost-and-time-217">Estimating cost and time</a><a data-depth="1" href="#a-protocol-for-a-model-that-will-not-train-218">A protocol for a model that will not train</a><a data-depth="2" href="#step-1-overfit-a-single-batch-219">Step 1. Overfit a single batch</a><a data-depth="2" href="#step-2-is-the-initial-loss-what-theory-predicts-220">Step 2. Is the initial loss what theory predicts?</a><a data-depth="2" href="#step-3-are-the-gradients-finite-non-zero-and-reaching-every-parameter-221">Step 3. Are the gradients finite, non-zero and reaching every parameter?</a><a data-depth="2" href="#step-4-look-at-the-data-with-your-own-eyes-222">Step 4. Look at the data with your own eyes</a><a data-depth="1" href="#the-failure-catalogue-223">The failure catalogue</a><a data-depth="1" href="#reading-the-curves-224">Reading the curves</a><a data-depth="1" href="#overfitting-on-purpose-and-the-shuffled-label-control-225">Overfitting on purpose, and the shuffled-label control</a><a data-depth="1" href="#reproducibility-what-you-can-honestly-promise-226">Reproducibility: what you can honestly promise</a><a data-depth="1" href="#experiment-management-227">Experiment management</a><a data-depth="1" href="#hyperparameter-search-in-practice-228">Hyperparameter search in practice</a><a data-depth="1" href="#ten-training-interview-questions-229">Ten training interview questions</a><a data-depth="1" href="#chapter-6-checklist-230">Chapter 6 checklist</a></nav></details></aside><article><section id="page-167"><small>Page 167</small><p>Chapter 6. Training Deep Models in Practice</p><p>Chapter 6. Training Deep Models in Practice</p><p>This chapter is about the part of the job that separates people who have read papers from people who have run jobs: the loop, the loss, the bits, and the bytes. This first part gives you a training loop with every line justified and the bugs that hide in it, the loss functions you reach for when cross-entropy is the wrong objective, the arithmetic of numerical precision and mixed-precision training, a memory budget you can compute at a whiteboard, and the input pipeline that silently caps your throughput. Interviewers grade this material because it is unfakeable: either you have watched a loss scaler blow up and a data loader starve a GPU, or you have not. Every number here is derived so you can reproduce it under pressure.</p><h2 id="the-training-loop-line-by-line-198">The training loop, line by line</h2><p>Write it out and defend every statement.</p><pre class="fde-code"><code>import torch
 from torch import nn
 from torch.utils.data import DataLoader
+
 def train_one_epoch(
-model: nn.Module,
-loader: DataLoader,
-optimiser: torch.optim.Optimizer,
-scheduler: torch.optim.lr_scheduler.LRScheduler,
-scaler: torch.amp.GradScaler,
-device: torch.device,
-accum_steps: int = 1,
-max_norm: float = 1.0,
-) -&gt; float:
-model.train() loss_sum= torch.zeros((), device=device) optimiser.zero_grad(set_to_none=True)
-# enables dropout, batch-norm running-stat updates
-# stay on device: .item() forces a host sync
-for step, (x, y) in enumerate(loader):
-x = x.to(device, non_blocking=True)
-y = y.to(device, non_blocking=True)
-with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
-logits= model(x)
-loss = nn.functional.cross_entropy(logits, y)
-scaler.scale(loss / accum_steps).backward() loss_sum += loss.detach()
-# gradients accumulate into .grad
-if (step + 1) % accum_steps== 0:
-scaler.unscale_(optimiser) # grads back to true scale
-torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm)
-scaler.step(optimiser) # skipped if grads contain inf or nan
-scaler.update() # adapt the scale factor
-optimiser.zero_grad(set_to_none=True)
-scheduler.step() # per optimiser step, not per epoch
-return (loss_sum / max(len(loader), 1)).item()
+    model: nn.Module,
+    loader: DataLoader,
+    optimiser: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    scaler: torch.amp.GradScaler,
+    device: torch.device,
+    accum_steps: int = 1,
+    max_norm: float = 1.0,
+) -&gt; float:</code></pre><p>model.train() loss_sum= torch.zeros((), device=device) optimiser.zero_grad(set_to_none=True)</p><pre class="fde-code"><code>                                        # enables dropout, batch-norm running-stat updates
+                                                # stay on device: .item() forces a host sync
+
+    for step, (x, y) in enumerate(loader):
+        x = x.to(device, non_blocking=True)
+        y = y.to(device, non_blocking=True)
+
+        with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
+            logits= model(x)
+            loss = nn.functional.cross_entropy(logits, y)</code></pre><p>scaler.scale(loss / accum_steps).backward() loss_sum += loss.detach()</p><pre class="fde-code"><code>                                                      # gradients accumulate into .grad
+
+        if (step + 1) % accum_steps== 0:</code></pre><p>scaler.unscale_(optimiser) # grads back to true scale</p><pre class="fde-code"><code>            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm)</code></pre><p>scaler.step(optimiser) # skipped if grads contain inf or nan scaler.update() # adapt the scale factor</p><pre class="fde-code"><code>    optimiser.zero_grad(set_to_none=True)</code></pre><p>scheduler.step() # per optimiser step, not per epoch</p><pre class="fde-code"><code>    return (loss_sum / max(len(loader), 1)).item()
+
 @torch.inference_mode()
-def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -&gt; float:
-model.eval() # dropout off, batch-norm uses running statistics
-167</p></section><section id="page-168"><small>Page 168</small><p>Chapter 6. Training Deep Models in Practice
-correct = torch.zeros((), device=device)
-seen = 0
-for x, y in loader:
-x = x.to(device, non_blocking=True)
-y = y.to(device, non_blocking=True)
-with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
-pred= model(x).argmax(dim=-1)
-correct += (pred== y).sum()
-seen += y.numel()
-return (correct / seen).item()
-The ordering constraints are the interesting part. zero_grad must run after the optimiser step and before the
-next backward pass that starts a fresh accumulation window; PyTorch accumulates into .grad by design, pre‐
-cisely so gradient accumulation works. Putting zero_grad immediately before backward inside the loop is
-also correct for accum_steps = 1 and silently destroys accumulation for anything larger. set_to_none=True
-frees the gradient buffers instead of writing zeros, which saves a pass over parameter memory and, for
-parameters that receive no gradient, keeps them out of the optimiser update entirely.
-Clipping must happen after unscale_, otherwise you are clipping a scaled gradient and the effective threshold
-moves with the loss scale. Dividing the loss by accum_steps before backward keeps the accumulated gradient
-equal to the mean over the large batch rather than the sum, so the learning rate does not implicitly change
-with the accumulation factor.
-The bugs that make it past review:
-•
-•
-•
-•
-•
-Stepping the scheduler once per epoch when it was constructed with per-step semantics. A cosine schedule
-with T_max set to the number of optimiser steps, stepped per epoch, decays essentially not at all; the same
-schedule stepped per micro-batch under accumulation decays accum_steps times too fast and your run
-ends at learning rate zero a third of the way through.
-Computing metrics without torch.no_grad or inference_mode. The graph is retained for every eval
-batch, memory climbs, and you may OOM on validation after a clean epoch of training.
-Forgetting model.eval(). Dropout stays active, and batch normalisation keeps updating running statistics
-from validation data, which is a quiet form of leakage as well as noisy metrics.
-Calling .item() on the loss every step. Each call synchronises the host with the device and serialises the
-pipeline; accumulate on device and read once.
-Calling scheduler.step() before optimiser.step(), which shifts the whole schedule by one and, more
-importantly, means a skipped step from the loss scaler still advances the schedule.
-Interview probe. Your validation accuracy is worse than training by a wide margin only in the first epoch, then the
-gap becomes normal. What would you check first? Strong answer. Batch-norm running statistics. At the first
-evaluation the running mean and variance have been updated by only a few hundred batches with a momentum
-of 0.1, so they are far from the true activation statistics while the training forward pass uses exact batch statistics.
-Confirm it by evaluating with model.train() on the validation set as a diagnostic only, or by lowering batch-norm
-momentum and re-checking. If the gap persists, look for a train/eval preprocessing mismatch instead. Red flag.
-Candidate says the model is overfitting after one epoch and reaches for weight decay.
-</p><h3 id="losses-beyond-cross-entropy-199">Losses beyond cross-entropy</h3><p>
-</p><h3 id="focal-loss-200">Focal loss</h3><p>
-Let be the model probability assigned to the true class. Cross-entropy is
-168</p></section><section id="page-169"><small>Page 169</small><p>Chapter 6. Training Deep Models in Practice
-Focal loss multiplies it by a modulating factor with focusing parameter :
-The gradient tells you what it does. For the binary case with logit and , differentiate and use
-:
-At this collapses to , the familiar cross-entropy gradient. For and a well-classified example with
-, the leading factor is , so that example contributes roughly one hundredth of the gradient it
-would under cross-entropy, while a hard example at is scaled by $0.49$. That ratio is the whole mech‐
-anism: with a background-to-object ratio of a thousand to one, the easy negatives dominate the summed
-gradient under cross-entropy, and focal loss reweights by difficulty rather than by class. The class-balancing
-coefficient is a separate, orthogonal knob.
-</p><h3 id="contrastive-triplet-and-infonce-201">Contrastive, triplet and InfoNCE</h3><p>
-Metric learning trains an embedding so that distance encodes semantics. The pairwise contrastive loss on a
-pair with label for similar and for dissimilar, distance and margin , is
-. Triplet loss uses an anchor , positive and negative :
-The gradient is exactly zero whenever the triplet already satisfies the margin, which is the central practical
-problem: after a few thousand steps, random triplets are almost all satisfied and the average gradient goes to
-zero while the loss looks respectably small. You must mine. Hardest-negative mining within the batch
-maximises signal but collapses the embedding when a mislabelled or genuinely ambiguous negative dominates
-every batch; semi-hard mining, which picks negatives that are further than the positive but still inside the
-margin, is the standard compromise.
-InfoNCE replaces mining with a softmax over many negatives at once. With query similarity , temperature and in-batch negatives:
-, positive key , cosine
-This is cross-entropy over an -way classification whose classes are the batch. The gradient with respect to
-each similarity is , so negatives are weighted by their softmax probability: hard negatives,
-being the ones with high similarity, automatically receive most of the gradient, and the temperature controls
-how sharply. Small concentrates on the hardest negatives and increases gradient magnitude; large ap‐
-proaches uniform weighting. This is why two-tower retrieval systems care so much about batch size: the batch
-is the negative sampler.
-import torch
+def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -&gt; float:</code></pre><p>model.eval() # dropout off, batch-norm uses running statistics 167</p></section><section id="page-168"><small>Page 168</small><p>Chapter 6. Training Deep Models in Practice</p><pre class="fde-code"><code>    correct = torch.zeros((), device=device)
+    seen = 0
+    for x, y in loader:
+        x = x.to(device, non_blocking=True)
+        y = y.to(device, non_blocking=True)
+        with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
+            pred= model(x).argmax(dim=-1)
+        correct += (pred== y).sum()
+        seen += y.numel()
+    return (correct / seen).item()</code></pre><p>The ordering constraints are the interesting part. zero_grad must run after the optimiser step and before the next backward pass that starts a fresh accumulation window; PyTorch accumulates into .grad by design, pre‐ cisely so gradient accumulation works. Putting zero_grad immediately before backward inside the loop is also correct for accum_steps = 1 and silently destroys accumulation for anything larger. set_to_none=True frees the gradient buffers instead of writing zeros, which saves a pass over parameter memory and, for parameters that receive no gradient, keeps them out of the optimiser update entirely.</p><p>Clipping must happen after unscale_, otherwise you are clipping a scaled gradient and the effective threshold moves with the loss scale. Dividing the loss by accum_steps before backward keeps the accumulated gradient equal to the mean over the large batch rather than the sum, so the learning rate does not implicitly change with the accumulation factor.</p><p>The bugs that make it past review:</p><p>•</p><p>•</p><p>•</p><p>•</p><p>• Stepping the scheduler once per epoch when it was constructed with per-step semantics. A cosine schedule with T_max set to the number of optimiser steps, stepped per epoch, decays essentially not at all; the same schedule stepped per micro-batch under accumulation decays accum_steps times too fast and your run ends at learning rate zero a third of the way through. Computing metrics without torch.no_grad or inference_mode. The graph is retained for every eval batch, memory climbs, and you may OOM on validation after a clean epoch of training. Forgetting model.eval(). Dropout stays active, and batch normalisation keeps updating running statistics from validation data, which is a quiet form of leakage as well as noisy metrics. Calling .item() on the loss every step. Each call synchronises the host with the device and serialises the pipeline; accumulate on device and read once. Calling scheduler.step() before optimiser.step(), which shifts the whole schedule by one and, more importantly, means a skipped step from the loss scaler still advances the schedule.</p><p>Interview probe. Your validation accuracy is worse than training by a wide margin only in the first epoch, then the gap becomes normal. What would you check first? Strong answer. Batch-norm running statistics. At the first evaluation the running mean and variance have been updated by only a few hundred batches with a momentum of 0.1, so they are far from the true activation statistics while the training forward pass uses exact batch statistics. Confirm it by evaluating with model.train() on the validation set as a diagnostic only, or by lowering batch-norm momentum and re-checking. If the gap persists, look for a train/eval preprocessing mismatch instead. Red flag. Candidate says the model is overfitting after one epoch and reaches for weight decay.</p><h2 id="losses-beyond-cross-entropy-199">Losses beyond cross-entropy</h2><h3 id="focal-loss-200">Focal loss</h3><p>Let be the model probability assigned to the true class. Cross-entropy is 168</p></section><section id="page-169"><small>Page 169</small><p>Chapter 6. Training Deep Models in Practice</p><p>Focal loss multiplies it by a modulating factor with focusing parameter : The gradient tells you what it does. For the binary case with logit and , differentiate and use : At this collapses to , the familiar cross-entropy gradient. For and a well-classified example with , the leading factor is , so that example contributes roughly one hundredth of the gradient it would under cross-entropy, while a hard example at is scaled by $0.49$. That ratio is the whole mech‐ anism: with a background-to-object ratio of a thousand to one, the easy negatives dominate the summed gradient under cross-entropy, and focal loss reweights by difficulty rather than by class. The class-balancing coefficient is a separate, orthogonal knob.</p><h3 id="contrastive-triplet-and-infonce-201">Contrastive, triplet and InfoNCE</h3><p>Metric learning trains an embedding so that distance encodes semantics. The pairwise contrastive loss on a pair with label for similar and for dissimilar, distance and margin , is . Triplet loss uses an anchor , positive and negative :</p><p>The gradient is exactly zero whenever the triplet already satisfies the margin, which is the central practical problem: after a few thousand steps, random triplets are almost all satisfied and the average gradient goes to zero while the loss looks respectably small. You must mine. Hardest-negative mining within the batch maximises signal but collapses the embedding when a mislabelled or genuinely ambiguous negative dominates every batch; semi-hard mining, which picks negatives that are further than the positive but still inside the margin, is the standard compromise. InfoNCE replaces mining with a softmax over many negatives at once. With query similarity , temperature and in-batch negatives: , positive key , cosine This is cross-entropy over an -way classification whose classes are the batch. The gradient with respect to each similarity is , so negatives are weighted by their softmax probability: hard negatives, being the ones with high similarity, automatically receive most of the gradient, and the temperature controls how sharply. Small concentrates on the hardest negatives and increases gradient magnitude; large ap‐ proaches uniform weighting. This is why two-tower retrieval systems care so much about batch size: the batch is the negative sampler.</p><pre class="fde-code"><code>import torch
 import torch.nn.functional as F
+
 def focal_loss(logits: torch.Tensor, target: torch.Tensor,
-gamma: float = 2.0, alpha: float = 0.25) -&gt; torch.Tensor:
-169</p></section><section id="page-170"><small>Page 170</small><p>Chapter 6. Training Deep Models in Practice
-# stable: never softmax then log
-logp= torch.log_softmax(logits, dim=-1) logpt= logp.gather(-1, target[:, None]).squeeze(-1)
-pt= logpt.exp()
-return (-alpha * (1.0 - pt).pow(gamma) * logpt).mean()
+               gamma: float = 2.0, alpha: float = 0.25) -&gt; torch.Tensor:</code></pre><p>169</p></section><section id="page-170"><small>Page 170</small><p>Chapter 6. Training Deep Models in Practice</p><pre class="fde-code"><code>                                                          # stable: never softmax then log</code></pre><p>logp= torch.log_softmax(logits, dim=-1) logpt= logp.gather(-1, target[:, None]).squeeze(-1)</p><pre class="fde-code"><code>    pt= logpt.exp()
+    return (-alpha * (1.0 - pt).pow(gamma) * logpt).mean()
+
 def info_nce(q: torch.Tensor, k: torch.Tensor, tau: float = 0.07) -&gt; torch.Tensor:
-q = F.normalize(q, dim=-1)
-k = F.normalize(k, dim=-1) # k[i] is the positive for q[i]
-logits= (q @ k.t()) / tau
-labels = torch.arange(q.size(0), device=q.device)
-return F.cross_entropy(logits, labels)
-</p><h3 id="robust-and-asymmetric-regression-202">Robust and asymmetric regression</h3><p>
-Squared error has gradient in the residual , so a single outlier with contributes as much
-gradient as a hundred ordinary examples. Huber loss is quadratic for and linear beyond, giving a
-gradient of inside the transition and a constant outside; the bound on the per-example gradient is the
-entire point. Pseudo-Huber is the smooth single-expression version:
-Quantile (pinball) loss handles asymmetric cost. For target quantile :
-Its gradient is a constant for over-prediction and for under-prediction. Setting the expected derivative
-to zero gives , whose solution is the -quantile of the conditional distribution. Train
-three heads at and you get a calibrated interval for free; use when under-forecasting
-demand costs nine times what over-forecasting costs.
-Ranking losses optimise order, not value. The pairwise logistic form on scores for a correctly ordered pair
-is , which is cross-entropy on the score difference; its gradient vanishes for confidently
-correct pairs and saturates at 1 for badly inverted ones. Because swapping two documents changes NDCG by
-different amounts depending on position, the practical variant scales each pair&#x27;s gradient by the metric delta
-the swap would cause, which is what makes a ranking loss agree with the metric you report.
-Loss Use when Gradient behaviour
-Cross-entropy Balanced multi-class classification Proportional to probability error, never saturates for wrong
-confident predictions
-Focal Extreme foreground-background imbalance Easy examples suppressed by a factor of one minus probability,
-raised to gamma
-Triplet Metric learning with clear anchor structure Exactly zero once the margin is met, so mining is mandatory
-InfoNCE Self-supervised pretraining, two-tower re‐
-trieval
-Softmax-weighted towards hard negatives, sharpened by tem‐
-perature
-Huber Regression with heavy-tailed noise or label
-errors
-Bounded per-example gradient beyond the transition point
-Quantile Asymmetric over-prediction and under-
-prediction cost
-Constant magnitude, sign-asymmetric, converges to a quantile
-Pairwise rank‐
-ing
-Search, recommendation, learning to rank Vanishes for confident correct orderings, weighted by metric
-delta
-170</p></section><section id="page-171"><small>Page 171</small><p>Chapter 6. Training Deep Models in Practice
-</p><h3 id="multi-task-learning-and-loss-weighting-203">Multi-task learning and loss weighting</h3><p>
-The naive objective is with hand-tuned . It fails because the quantity that matters is not the loss
-value but the gradient norm it induces on shared parameters. A cross-entropy head on 10 classes starts near
-; a mean-squared-error head on unnormalised dollar amounts can start at . Their gradients into
-the shared trunk differ by five or six orders of magnitude, so the regression task owns the trunk and the
-classification head trains on whatever representation is left over. Diagnose this by logging, per task, the norm
-of the gradient of with respect to the last shared layer, not the loss.
-Uncertainty weighting derives the weights instead of tuning them. Model each regression task as Gaussian
-with learned observation noise . The negative log-likelihood of a Gaussian with variance contributes a
-term proportional to plus , giving
-The first term downweights noisy tasks; the sending every to infinity. Parametrise for stability and optimise term is the regulariser that stops the trivial solution of
-, which is uncon‐
-strained and cannot divide by zero.
-In production the boring approach usually wins: normalise each loss by a running estimate of its own initial
-value so every task enters at scale 1, then apply a small number of interpretable business weights on top. It is
-one line, it is debuggable, and it removes the five-orders-of-magnitude failure without adding learned
-parameters that interact with your learning-rate schedule.
-</p><h3 id="numerical-precision-204">Numerical precision</h3><p>
-A floating-point format splits its bits into sign, exponent and mantissa. The exponent bits set the dynamic
-range; the mantissa bits set the relative precision.
-Format Exponent
-bits
-Mantissa
-bits
-Max finite magnitude Where it is used
-float32 8 23 about 3.4 times ten to
-the 38
-Master weights, optimiser state, reductions
-float16 5 10 65504 Mixed-precision training with loss scaling
-bfloat16 8 7 about 3.4 times ten to
-the 38
-Default mixed-precision training on modern accelerat‐
-ors
-float8
-e4m3
-4 3 448 Forward-pass matmuls and inference on supporting
-hardware
-int8 not applic‐
-able
-8-bit integer 127 Post-training quantised inference with per-channel
-scales
-The critical comparison is float16 versus bfloat16. float16 has ten mantissa bits, so its relative precision is
-better, but only five exponent bits, so anything above 65504 overflows to infinity and anything below roughly
-falls into subnormals and loses precision fast. Gradients in a large transformer routinely live at
-and below, so they underflow to zero. bfloat16 keeps float32&#x27;s eight exponent bits and pays with mantissa: it
-has about three decimal digits of precision but the same range as float32, so it neither overflows nor
-171</p></section><section id="page-172"><small>Page 172</small><p>Chapter 6. Training Deep Models in Practice
-underflows where float32 would not, and needs no loss scaling. That is why bf16 is the default where
-hardware supports it, and why fp16 pipelines carry a gradient scaler.
-Mixed-precision training works as follows. Weights are held in float32 as the master copy. At each step they are
-cast to the low-precision type, the forward pass runs its matmuls and convolutions in low precision on tensor
-cores while reductions such as softmax, layer norm and the loss stay in float32, the loss is multiplied by a scale
-factor , and the backward pass produces gradients that are times too large by linearity of differentiation.
-Before the optimiser touches anything, the gradients are divided by , converted to float32, and applied to the
-master weights. If any gradient is inf or NaN the step is skipped and is halved; after a few hundred clean
-steps is doubled again. Loss scaling exists solely to shift small gradients up into the representable band of
-fp16 before they underflow.
-172</p></section><section id="page-173"><small>Page 173</small><p>Chapter 6. Training Deep Models in Practice
-fp32 master weights
-cast to low precision
-copy
-forward matmuls in low
-precision
-loss computed in fp32
-multiply loss by scale
-factor S
-backward gives gradients
-scaled by S
-divide gradients by S in
-fp32
-test for inf or nan
-skip step and halve S clip norm then optimiser
-step
-update fp32 master
-weights
-scheduler step
-Figure 6.1 — Numerical precision
-The payoff is arithmetic. Halving the bytes per element halves the bandwidth needed to stream activations and
-weights, and most training kernels are bandwidth-bound, so you gain even before tensor cores are considered.
-Tensor-core matmul throughput at 16 bits is typically several times the float32 rate on the same silicon.
-Together, a well-implemented mixed-precision step commonly runs two to three times faster than a pure
-float32 step at equal batch size, with activation memory halved.
-173</p></section><section id="page-174"><small>Page 174</small><p>Chapter 6. Training Deep Models in Practice
-Interview probe. Your fp16 run produces NaN loss after 400 steps. What is your diagnostic sequence? Strong
-answer. First check whether the gradient scaler is skipping steps repeatedly and driving the scale towards zero,
-which means real overflow rather than a scaler artefact. Then locate the first NaN with backward hooks or by
-running the same batch in fp32; the usual sources are an unstable reduction that escaped autocast, an exponen‐
-tial or division without a clamp, and attention logits overflowing before the softmax. The structural fix is to switch
-to bf16, whose exponent range matches fp32 and which removes the failure mode instead of tuning around it; if
-the hardware is fp16-only, keep the loss and softmax in fp32 and clamp logits. Red flag. Candidate lowers the
-learning rate and calls it fixed without identifying which tensor overflowed.
-</p><h3 id="memory-accounting-for-a-training-run-205">Memory accounting for a training run</h3><p>
-Count bytes per parameter. For AdamW in bf16 mixed precision, with parameters:
-Component Bytes per parameter For a 7 billion parameter model
-bf16 weight copy 2 14 GB
-bf16 gradients 2 14 GB
-fp32 master weights 4 28 GB
-Adam first moment 4 28 GB
-Adam second moment 4 28 GB
-Total static state 16 112 GB
-Pure float32 training is for weights, for gradients and for the two Adam moments, so again; the
-mixed-precision saving is in activations, not in optimiser state. That single fact, that Adam costs roughly four
-times the parameter memory before you have run a forward pass, is the one interviewers most often check.
-Activations are the batch-dependent term. For a transformer block of hidden width , sequence length , mi‐
-cro-batch , stored in 2 bytes, count the tensors that must be kept for the backward pass: the two layer-norm
-outputs, the query, key and value projections, the attention output, the output projection, and the two tensors
-of the four-times-expanded MLP. That is roughly 17 tensors of shape , or about bytes per
-layer, assuming a fused attention kernel so the score matrix is never materialised. Without such a kernel,
-add bytes per layer for heads, which is what makes long sequences explode.
-Take a 7B model with , layers, , micro-batch :
-That is about 73 GB of activations on top of 112 GB of static state, so 185 GB against an 80 GB device, before
-fragmentation. Allocator fragmentation and workspace typically add another 5 to 10 percent, so budget to
-about 90 percent of device memory.
-Now apply the levers in order of cost.
-•
-•
-Gradient accumulation. Drop the micro-batch to 1 and accumulate 8 times. The effective batch is un‐
-changed, activations fall by eight to about 9 GB, and step time rises slightly because kernels run at lower
-occupancy. Total is now 121 GB: still short.
-Gradient checkpointing. Store only each block&#x27;s input and recompute the block&#x27;s internals during
-backward. Stored activations become bytes, which is GB, plus
-174</p></section><section id="page-175"><small>Page 175</small><p>•
-•
-Chapter 6. Training Deep Models in Practice
-one block&#x27;s worth of live recompute. The cost is one extra forward pass; since forward is roughly a third of
-the total forward-plus-backward FLOPs, expect about 30 percent longer steps.
-Optimiser state compression. Eight-bit Adam moments take the state from 8 bytes per parameter to 2,
-dropping the static total from 112 GB to 70 GB.
-Sharding the parameters, gradients and optimiser state across devices, which Chapter 6 part b covers.
-Interview probe. A 7 billion parameter model will not fit on an 80 GB accelerator for training even though it fits
-easily for inference. Why, and by how much? Strong answer. Inference needs weights plus a KV cache, about 14
-GB in bf16 plus cache. Training needs weights, gradients, fp32 master weights and two Adam moments, which is
-16 bytes per parameter or 112 GB, plus activations that scale with batch and sequence length. The gap is roughly
-eight times the weight memory before activations. Fixes in order: checkpointing and accumulation for activations,
-8-bit optimiser states, then sharding across devices. Red flag. Candidate quotes only the weight memory and
-concludes it fits.
-</p><h3 id="data-loading-and-knowing-which-side-you-are-bound-by-206">Data loading, and knowing which side you are bound by</h3><p>
-A GPU stalled on input is the most common and most embarrassing waste in a training job. The pipeline has
-three stages: worker processes decode and augment samples on CPU, batches are collated and copied into
-pinned host memory, and the copy to device is issued asynchronously.
-Set num_workers to roughly the number of physical CPU cores available to the process, not the total on the
-machine. Use pin_memory=True so the host buffer is page-locked and the DMA engine can copy without an
-intermediate staging copy, and pair it with non_blocking=True on the .to(device) call, which only actually
-overlaps when the source is pinned. Set persistent_workers=True so workers are not torn down and re-
-forked every epoch, which otherwise costs seconds of dead time per epoch and re-imports your dataset object.
-prefetch_factor controls how many batches each worker keeps queued ahead; two is a reasonable default,
-and raising it trades host RAM for tolerance of jitter.
-The diagnostic is a two-line experiment. Time a fixed number of steps with the real loader, then time the same
-steps feeding one cached batch repeatedly from device memory. If the second is much faster, you are data-
-bound; if the times match, you are compute-bound and the loader is not your problem. Cross-check with
-device utilisation sampled at high frequency: a sawtooth between 100 percent and 0 percent is a starved GPU,
-while a flat high number is a saturated one. Under the profiler, look for long gaps between kernel launches
-attributable to the host thread.
-When you are data-bound the fixes are ordered by leverage: move decoding off the critical path by pre-
-decoding to a compact binary or shard format, move augmentation to the device where it is cheap tensor
-work, raise worker count until CPU is saturated, and only then consider a lower-resolution input. When you
-are compute-bound, none of these help and you should be reading the previous section instead.
-</p><h3 id="two-reasons-to-distribute-and-why-they-are-not-the-same-207">Two reasons to distribute, and why they are not the same</h3><p>
-The memory arithmetic gives the first reason directly. Mixed-precision training with Adam costs roughly 16
-bytes per parameter of persistent state: 2 bytes for the bf16 weight, 2 for the bf16 gradient, 4 for the fp32
-master weight, and 4 each for the first and second moment estimates. A 7-billion-parameter model therefore
-needs
-175</p></section><section id="page-176"><small>Page 176</small><p>Chapter 6. Training Deep Models in Practice
-of optimiser and parameter state before a single activation is stored. No single accelerator on the market holds
-that. The model does not fit.
-The second reason is unrelated to memory. A 1-billion-parameter model fits comfortably on one device, but
-training it on 300 billion tokens at effective FLOP/s takes seconds,
-or 52 days. The data is too large for an acceptable wall-clock time.
-These two problems have different solutions. Too-slow is solved by replicating the model and splitting the
-data; too-big is solved by splitting the model. Candidates who answer &quot;the model is too large, so I would use
-data parallelism&quot; have conflated them, and interviewers listen for exactly that.
-Does model plus
-optimiser state fit on
-one device
-yes
-no
-Data parallel with DDP
-Shard the redundant
-replicated state
-step time dominated
-by all-reduce
-ZeRO stage 2 or 3 or
-FSDP
-still does not fit
-Split the model itself
-Tensor parallel inside a
-node
-Pipeline parallel across
-nodes
-Compose into 3D
-parallelism
-Figure 6.2 — Two reasons to distribute, and why they are not the same
-</p><h3 id="data-parallelism-208">Data parallelism</h3><p>
-Every device holds a full replica of the model. The global batch is split into disjoint per-device batches of
-size . Each device runs forward and backward on its own shard, producing a local gradient .
-The devices then average the gradients with an all-reduce and each applies the identical update, so all replicas
-stay bitwise in step.
-176</p></section><section id="page-177"><small>Page 177</small><p>Chapter 6. Training Deep Models in Practice
-Averaging is the whole point. Since over the global batch is the mean of the per-example losses,
-exactly, provided every shard has the same number of examples. The effective batch size is the number that governs optimisation, not . Doubling the device count while holding the batch, which is why a job that converged on 8 devices can diverge on 64 with no code change.
-, and this is
-fixed silently doubles
-</p><h3 id="effective-batch-size-and-the-learning-rate-209">Effective batch size and the learning rate</h3><p>
-Take sequential SGD steps at batch gradient can be evaluated at the same point :
-and learning rate . If the weights barely move over those steps, each
-One step at batch with learning rate gives
-The two agree when . That is the linear scaling rule, and its derivation exposes its failure mode: it
-assumed the gradient does not change over steps. Early in training curvature changes fast, the assumption
-breaks, and the large-batch run blows up. The standard repair is a linear warmup over a few hundred to a few
-thousand steps, which lets the scaled learning rate arrive only once the loss surface is locally stable. For Adam,
-whose update is approximately sign-like and normalised by the second moment, practitioners often find
-scaling more stable than ; the noise in the update is already partly normalised away. Beyond a critical batch
-size the gradient estimate is already nearly noiseless, extra examples buy almost nothing per step, and you are
-burning FLOPs for no convergence gain.
-Interview probe. You moved a job from 8 devices to 64 and left the learning rate alone. Loss is worse at the same
-number of steps. What happened? Strong answer. The effective batch went from to averages eight times more examples and you take eight times fewer steps per epoch. At a fixed learning rate the
-total distance travelled in parameter space collapses. Scale the learning rate up towards , so each step now
-with warmup, and
-compare curves against tokens consumed rather than steps taken. Red flag. Candidate compares the two runs at
-equal step counts and concludes distributed training &quot;hurts accuracy&quot;.
-</p><h3 id="all-reduce-and-the-ring-algorithm-210">All-reduce and the ring algorithm</h3><p>
-All-reduce takes one vector per rank and leaves the elementwise sum of all of them on every rank. The naive
-implementation sends everything to rank 0 and broadcasts back, which puts $(N-1) P b$ bytes through one
-link. Ring all-reduce instead arranges ranks in a logical ring and runs two phases. In reduce-scatter, over
-steps each rank sends one -element chunk to its neighbour and accumulates the chunk it receives; after‐
-wards each rank owns one fully reduced chunk. In all-gather, another steps circulate those completed
-chunks. Bytes sent per rank:
-For large this tends to — independent of . Ring all-reduce is bandwidth-optimal, and this is the
-single most important fact about data-parallel scaling: the volume each device must move does not grow with
-177</p></section><section id="page-178"><small>Page 178</small><p>Chapter 6. Training Deep Models in Practice
-sequential hops, which is why small tensors are
-the cluster. Latency does, since the algorithm has bucketed together before being reduced.
-import numpy as np
+    q = F.normalize(q, dim=-1)</code></pre><p>k = F.normalize(k, dim=-1) # k[i] is the positive for q[i]</p><pre class="fde-code"><code>    logits= (q @ k.t()) / tau
+    labels = torch.arange(q.size(0), device=q.device)
+    return F.cross_entropy(logits, labels)</code></pre><h3 id="robust-and-asymmetric-regression-202">Robust and asymmetric regression</h3><p>Squared error has gradient in the residual , so a single outlier with contributes as much gradient as a hundred ordinary examples. Huber loss is quadratic for and linear beyond, giving a gradient of inside the transition and a constant outside; the bound on the per-example gradient is the entire point. Pseudo-Huber is the smooth single-expression version:</p><p>Quantile (pinball) loss handles asymmetric cost. For target quantile : Its gradient is a constant for over-prediction and for under-prediction. Setting the expected derivative to zero gives , whose solution is the -quantile of the conditional distribution. Train three heads at and you get a calibrated interval for free; use when under-forecasting demand costs nine times what over-forecasting costs. Ranking losses optimise order, not value. The pairwise logistic form on scores for a correctly ordered pair is , which is cross-entropy on the score difference; its gradient vanishes for confidently correct pairs and saturates at 1 for badly inverted ones. Because swapping two documents changes NDCG by different amounts depending on position, the practical variant scales each pair&#x27;s gradient by the metric delta the swap would cause, which is what makes a ranking loss agree with the metric you report. Loss Use when Gradient behaviour Cross-entropy Balanced multi-class classification Proportional to probability error, never saturates for wrong confident predictions Focal Extreme foreground-background imbalance Easy examples suppressed by a factor of one minus probability, raised to gamma Triplet Metric learning with clear anchor structure Exactly zero once the margin is met, so mining is mandatory InfoNCE Self-supervised pretraining, two-tower re‐ trieval Softmax-weighted towards hard negatives, sharpened by tem‐ perature Huber Regression with heavy-tailed noise or label errors Bounded per-example gradient beyond the transition point Quantile Asymmetric over-prediction and under- prediction cost Constant magnitude, sign-asymmetric, converges to a quantile</p><p>Pairwise rank‐ ing Search, recommendation, learning to rank Vanishes for confident correct orderings, weighted by metric delta</p><p>170</p></section><section id="page-171"><small>Page 171</small><p>Chapter 6. Training Deep Models in Practice</p><h2 id="multi-task-learning-and-loss-weighting-203">Multi-task learning and loss weighting</h2><p>The naive objective is with hand-tuned . It fails because the quantity that matters is not the loss value but the gradient norm it induces on shared parameters. A cross-entropy head on 10 classes starts near ; a mean-squared-error head on unnormalised dollar amounts can start at . Their gradients into the shared trunk differ by five or six orders of magnitude, so the regression task owns the trunk and the classification head trains on whatever representation is left over. Diagnose this by logging, per task, the norm of the gradient of with respect to the last shared layer, not the loss. Uncertainty weighting derives the weights instead of tuning them. Model each regression task as Gaussian with learned observation noise . The negative log-likelihood of a Gaussian with variance contributes a term proportional to plus , giving The first term downweights noisy tasks; the sending every to infinity. Parametrise for stability and optimise term is the regulariser that stops the trivial solution of , which is uncon‐</p><p>strained and cannot divide by zero.</p><p>In production the boring approach usually wins: normalise each loss by a running estimate of its own initial value so every task enters at scale 1, then apply a small number of interpretable business weights on top. It is one line, it is debuggable, and it removes the five-orders-of-magnitude failure without adding learned parameters that interact with your learning-rate schedule.</p><h2 id="numerical-precision-204">Numerical precision</h2><p>A floating-point format splits its bits into sign, exponent and mantissa. The exponent bits set the dynamic range; the mantissa bits set the relative precision. Format Exponent bits Mantissa bits Max finite magnitude Where it is used float32 8 23 about 3.4 times ten to the 38 Master weights, optimiser state, reductions float16 5 10 65504 Mixed-precision training with loss scaling bfloat16 8 7 about 3.4 times ten to the 38 Default mixed-precision training on modern accelerat‐ ors</p><p>float8 e4m3 4 3 448 Forward-pass matmuls and inference on supporting hardware int8 not applic‐ able 8-bit integer 127 Post-training quantised inference with per-channel scales</p><p>The critical comparison is float16 versus bfloat16. float16 has ten mantissa bits, so its relative precision is better, but only five exponent bits, so anything above 65504 overflows to infinity and anything below roughly falls into subnormals and loses precision fast. Gradients in a large transformer routinely live at and below, so they underflow to zero. bfloat16 keeps float32&#x27;s eight exponent bits and pays with mantissa: it has about three decimal digits of precision but the same range as float32, so it neither overflows nor</p><p>171</p></section><section id="page-172"><small>Page 172</small><p>Chapter 6. Training Deep Models in Practice</p><p>underflows where float32 would not, and needs no loss scaling. That is why bf16 is the default where hardware supports it, and why fp16 pipelines carry a gradient scaler.</p><p>Mixed-precision training works as follows. Weights are held in float32 as the master copy. At each step they are cast to the low-precision type, the forward pass runs its matmuls and convolutions in low precision on tensor cores while reductions such as softmax, layer norm and the loss stay in float32, the loss is multiplied by a scale factor , and the backward pass produces gradients that are times too large by linearity of differentiation. Before the optimiser touches anything, the gradients are divided by , converted to float32, and applied to the master weights. If any gradient is inf or NaN the step is skipped and is halved; after a few hundred clean steps is doubled again. Loss scaling exists solely to shift small gradients up into the representable band of fp16 before they underflow.</p><p>172</p></section><section id="page-173"><small>Page 173</small><p>Chapter 6. Training Deep Models in Practice</p><p>fp32 master weights</p><p>cast to low precision copy</p><p>forward matmuls in low precision</p><p>loss computed in fp32</p><p>multiply loss by scale factor S</p><p>backward gives gradients scaled by S</p><p>divide gradients by S in fp32</p><p>test for inf or nan skip step and halve S clip norm then optimiser step</p><p>update fp32 master weights</p><p>scheduler step</p><p>Figure 6.1 — Numerical precision</p><p>The payoff is arithmetic. Halving the bytes per element halves the bandwidth needed to stream activations and weights, and most training kernels are bandwidth-bound, so you gain even before tensor cores are considered. Tensor-core matmul throughput at 16 bits is typically several times the float32 rate on the same silicon. Together, a well-implemented mixed-precision step commonly runs two to three times faster than a pure float32 step at equal batch size, with activation memory halved.</p><p>173</p></section><section id="page-174"><small>Page 174</small><p>Chapter 6. Training Deep Models in Practice</p><p>Interview probe. Your fp16 run produces NaN loss after 400 steps. What is your diagnostic sequence? Strong answer. First check whether the gradient scaler is skipping steps repeatedly and driving the scale towards zero, which means real overflow rather than a scaler artefact. Then locate the first NaN with backward hooks or by running the same batch in fp32; the usual sources are an unstable reduction that escaped autocast, an exponen‐ tial or division without a clamp, and attention logits overflowing before the softmax. The structural fix is to switch to bf16, whose exponent range matches fp32 and which removes the failure mode instead of tuning around it; if the hardware is fp16-only, keep the loss and softmax in fp32 and clamp logits. Red flag. Candidate lowers the learning rate and calls it fixed without identifying which tensor overflowed.</p><h2 id="memory-accounting-for-a-training-run-205">Memory accounting for a training run</h2><p>Count bytes per parameter. For AdamW in bf16 mixed precision, with parameters: Component Bytes per parameter For a 7 billion parameter model bf16 weight copy 2 14 GB bf16 gradients 2 14 GB fp32 master weights 4 28 GB Adam first moment 4 28 GB Adam second moment 4 28 GB Total static state 16 112 GB Pure float32 training is for weights, for gradients and for the two Adam moments, so again; the mixed-precision saving is in activations, not in optimiser state. That single fact, that Adam costs roughly four times the parameter memory before you have run a forward pass, is the one interviewers most often check. Activations are the batch-dependent term. For a transformer block of hidden width , sequence length , mi‐ cro-batch , stored in 2 bytes, count the tensors that must be kept for the backward pass: the two layer-norm outputs, the query, key and value projections, the attention output, the output projection, and the two tensors of the four-times-expanded MLP. That is roughly 17 tensors of shape , or about bytes per layer, assuming a fused attention kernel so the score matrix is never materialised. Without such a kernel, add bytes per layer for heads, which is what makes long sequences explode. Take a 7B model with , layers, , micro-batch :</p><p>That is about 73 GB of activations on top of 112 GB of static state, so 185 GB against an 80 GB device, before fragmentation. Allocator fragmentation and workspace typically add another 5 to 10 percent, so budget to about 90 percent of device memory.</p><p>Now apply the levers in order of cost.</p><p>•</p><p>• Gradient accumulation. Drop the micro-batch to 1 and accumulate 8 times. The effective batch is un‐ changed, activations fall by eight to about 9 GB, and step time rises slightly because kernels run at lower occupancy. Total is now 121 GB: still short. Gradient checkpointing. Store only each block&#x27;s input and recompute the block&#x27;s internals during backward. Stored activations become bytes, which is GB, plus</p><p>174</p></section><section id="page-175"><small>Page 175</small><p>•</p><p>• Chapter 6. Training Deep Models in Practice</p><p>one block&#x27;s worth of live recompute. The cost is one extra forward pass; since forward is roughly a third of the total forward-plus-backward FLOPs, expect about 30 percent longer steps. Optimiser state compression. Eight-bit Adam moments take the state from 8 bytes per parameter to 2, dropping the static total from 112 GB to 70 GB. Sharding the parameters, gradients and optimiser state across devices, which Chapter 6 part b covers.</p><p>Interview probe. A 7 billion parameter model will not fit on an 80 GB accelerator for training even though it fits easily for inference. Why, and by how much? Strong answer. Inference needs weights plus a KV cache, about 14 GB in bf16 plus cache. Training needs weights, gradients, fp32 master weights and two Adam moments, which is 16 bytes per parameter or 112 GB, plus activations that scale with batch and sequence length. The gap is roughly eight times the weight memory before activations. Fixes in order: checkpointing and accumulation for activations, 8-bit optimiser states, then sharding across devices. Red flag. Candidate quotes only the weight memory and concludes it fits.</p><h2 id="data-loading-and-knowing-which-side-you-are-bound-by-206">Data loading, and knowing which side you are bound by</h2><p>A GPU stalled on input is the most common and most embarrassing waste in a training job. The pipeline has three stages: worker processes decode and augment samples on CPU, batches are collated and copied into pinned host memory, and the copy to device is issued asynchronously.</p><p>Set num_workers to roughly the number of physical CPU cores available to the process, not the total on the machine. Use pin_memory=True so the host buffer is page-locked and the DMA engine can copy without an intermediate staging copy, and pair it with non_blocking=True on the .to(device) call, which only actually overlaps when the source is pinned. Set persistent_workers=True so workers are not torn down and re- forked every epoch, which otherwise costs seconds of dead time per epoch and re-imports your dataset object. prefetch_factor controls how many batches each worker keeps queued ahead; two is a reasonable default, and raising it trades host RAM for tolerance of jitter.</p><p>The diagnostic is a two-line experiment. Time a fixed number of steps with the real loader, then time the same steps feeding one cached batch repeatedly from device memory. If the second is much faster, you are data- bound; if the times match, you are compute-bound and the loader is not your problem. Cross-check with device utilisation sampled at high frequency: a sawtooth between 100 percent and 0 percent is a starved GPU, while a flat high number is a saturated one. Under the profiler, look for long gaps between kernel launches attributable to the host thread.</p><p>When you are data-bound the fixes are ordered by leverage: move decoding off the critical path by pre- decoding to a compact binary or shard format, move augmentation to the device where it is cheap tensor work, raise worker count until CPU is saturated, and only then consider a lower-resolution input. When you are compute-bound, none of these help and you should be reading the previous section instead.</p><h2 id="two-reasons-to-distribute-and-why-they-are-not-the-same-207">Two reasons to distribute, and why they are not the same</h2><p>The memory arithmetic gives the first reason directly. Mixed-precision training with Adam costs roughly 16 bytes per parameter of persistent state: 2 bytes for the bf16 weight, 2 for the bf16 gradient, 4 for the fp32 master weight, and 4 each for the first and second moment estimates. A 7-billion-parameter model therefore needs</p><p>175</p></section><section id="page-176"><small>Page 176</small><p>Chapter 6. Training Deep Models in Practice</p><p>of optimiser and parameter state before a single activation is stored. No single accelerator on the market holds that. The model does not fit.</p><p>The second reason is unrelated to memory. A 1-billion-parameter model fits comfortably on one device, but training it on 300 billion tokens at effective FLOP/s takes seconds, or 52 days. The data is too large for an acceptable wall-clock time.</p><p>These two problems have different solutions. Too-slow is solved by replicating the model and splitting the data; too-big is solved by splitting the model. Candidates who answer &quot;the model is too large, so I would use data parallelism&quot; have conflated them, and interviewers listen for exactly that.</p><p>Does model plus optimiser state fit on one device</p><p>yes no</p><p>Data parallel with DDP Shard the redundant replicated state</p><p>step time dominated by all-reduce</p><p>ZeRO stage 2 or 3 or FSDP</p><p>still does not fit</p><p>Split the model itself</p><p>Tensor parallel inside a node Pipeline parallel across nodes</p><p>Compose into 3D parallelism</p><p>Figure 6.2 — Two reasons to distribute, and why they are not the same</p><h2 id="data-parallelism-208">Data parallelism</h2><p>Every device holds a full replica of the model. The global batch is split into disjoint per-device batches of size . Each device runs forward and backward on its own shard, producing a local gradient . The devices then average the gradients with an all-reduce and each applies the identical update, so all replicas stay bitwise in step.</p><p>176</p></section><section id="page-177"><small>Page 177</small><p>Chapter 6. Training Deep Models in Practice Averaging is the whole point. Since over the global batch is the mean of the per-example losses, exactly, provided every shard has the same number of examples. The effective batch size is the number that governs optimisation, not . Doubling the device count while holding the batch, which is why a job that converged on 8 devices can diverge on 64 with no code change. , and this is fixed silently doubles</p><h3 id="effective-batch-size-and-the-learning-rate-209">Effective batch size and the learning rate</h3><p>Take sequential SGD steps at batch gradient can be evaluated at the same point : and learning rate . If the weights barely move over those steps, each One step at batch with learning rate gives The two agree when . That is the linear scaling rule, and its derivation exposes its failure mode: it assumed the gradient does not change over steps. Early in training curvature changes fast, the assumption breaks, and the large-batch run blows up. The standard repair is a linear warmup over a few hundred to a few thousand steps, which lets the scaled learning rate arrive only once the loss surface is locally stable. For Adam, whose update is approximately sign-like and normalised by the second moment, practitioners often find scaling more stable than ; the noise in the update is already partly normalised away. Beyond a critical batch size the gradient estimate is already nearly noiseless, extra examples buy almost nothing per step, and you are burning FLOPs for no convergence gain.</p><p>Interview probe. You moved a job from 8 devices to 64 and left the learning rate alone. Loss is worse at the same number of steps. What happened? Strong answer. The effective batch went from to averages eight times more examples and you take eight times fewer steps per epoch. At a fixed learning rate the total distance travelled in parameter space collapses. Scale the learning rate up towards , so each step now with warmup, and compare curves against tokens consumed rather than steps taken. Red flag. Candidate compares the two runs at equal step counts and concludes distributed training &quot;hurts accuracy&quot;.</p><h3 id="all-reduce-and-the-ring-algorithm-210">All-reduce and the ring algorithm</h3><p>All-reduce takes one vector per rank and leaves the elementwise sum of all of them on every rank. The naive implementation sends everything to rank 0 and broadcasts back, which puts $(N-1) P b$ bytes through one link. Ring all-reduce instead arranges ranks in a logical ring and runs two phases. In reduce-scatter, over steps each rank sends one -element chunk to its neighbour and accumulates the chunk it receives; after‐ wards each rank owns one fully reduced chunk. In all-gather, another steps circulate those completed chunks. Bytes sent per rank: For large this tends to — independent of . Ring all-reduce is bandwidth-optimal, and this is the single most important fact about data-parallel scaling: the volume each device must move does not grow with</p><p>177</p></section><section id="page-178"><small>Page 178</small><p>Chapter 6. Training Deep Models in Practice</p><p>sequential hops, which is why small tensors are the cluster. Latency does, since the algorithm has bucketed together before being reduced.</p><pre class="fde-code"><code>import numpy as np
+
 def ring_all_reduce(grads: list[np.ndarray]) -&gt; tuple[list[np.ndarray], int]:
-&quot;&quot;&quot;Simulate ring all-reduce over len(grads) ranks. Returns results and bytes sent per rank.&quot;&quot;&quot;
-n = len(grads)
-chunks = [[c.copy() for c in np.array_split(g, n)] for g in grads]
-sent = 0
-for step in range(n- 1): # reduce-scatter
-wire = [((r + 1) % n, (r- step) % n, chunks[r][(r- step) % n].copy()) for r in range(n)]
-for dst, idx, payload in wire:
-chunks[dst][idx] += payload
-sent += payload.nbytes
-for step in range(n- 1): # all-gather
-wire = [((r + 1) % n, (r + 1 - step) % n, chunks[r][(r + 1 - step) % n].copy()) for r in
+    &quot;&quot;&quot;Simulate ring all-reduce over len(grads) ranks. Returns results and bytes sent per rank.&quot;&quot;&quot;
+    n = len(grads)
+    chunks = [[c.copy() for c in np.array_split(g, n)] for g in grads]
+    sent = 0</code></pre><p>for step in range(n- 1): # reduce-scatter</p><pre class="fde-code"><code>        wire = [((r + 1) % n, (r- step) % n, chunks[r][(r- step) % n].copy()) for r in range(n)]
+        for dst, idx, payload in wire:
+            chunks[dst][idx] += payload
+            sent += payload.nbytes</code></pre><p>for step in range(n- 1): # all-gather</p><pre class="fde-code"><code>        wire = [((r + 1) % n, (r + 1 - step) % n, chunks[r][(r + 1 - step) % n].copy()) for r in
 range(n)]
-for dst, idx, payload in wire:
-chunks[dst][idx] = payload
-sent += payload.nbytes
-return [np.concatenate(c) for c in chunks], sent // n
+        for dst, idx, payload in wire:
+            chunks[dst][idx] = payload
+            sent += payload.nbytes
+    return [np.concatenate(c) for c in chunks], sent // n
+
 rng = np.random.default_rng(0)
 local = [rng.standard_normal(4096).astype(np.float32) for
 out, per_rank= ring_all_reduce(local)
 truth = np.sum(local, axis=0)
-assert all(np.allclose(o, truth, atol=1e-4) for o in out)
-print(per_rank, 2 * (8 - 1) / 8 * local[0].nbytes) _
-in range(8)]
-# 28672 28672.0
-Now the scaling limit. Per device, compute time for one step is $6 P t / F$, where per device per step, is parameters, and is achieved FLOP/s. Communication time is bandwidth . With bf16 gradients, the ratio is
-is tokens processed
-for bus
-Parameters cancel. With FLOP/s and bytes/s, the ratio is . At 8192 tokens per
-device the ratio is 0.33 and gradient reduction hides behind backward compute. At 1024 tokens per device it is
-2.6 and you are a communication-bound job pretending to be a training job. Scaling out while holding the
-global batch fixed shrinks , which is exactly how strong scaling dies.
-</p><h3 id="dataparallel-versus-distributeddataparallel-211">DataParallel versus DistributedDataParallel</h3><p>
-torch.nn.DataParallel is single-process, multi-thread. One Python process scatters the batch to devices,
-replicates the module on every forward, gathers outputs to device 0, computes the loss there, and back-
-propagates through the gather. It is deprecated for four reasons: one GIL-bound process feeds all devices, so
-input pipelines starve; the module is re-broadcast every iteration; device 0 holds all outputs and the loss, so its
-memory is the binding constraint and the batch split is effectively asymmetric; and it cannot cross node
-boundaries. DistributedDataParallel runs one process per device, broadcasts parameters exactly once at
-construction, and registers autograd hooks that fire an asynchronous bucketed all-reduce the instant a bucket&#x27;s
-gradients are complete, overlapping communication with the rest of the backward pass. That overlap is why
-DDP scales and DataParallel does not.
-178</p></section><section id="page-179"><small>Page 179</small><p>Chapter 6. Training Deep Models in Practice
-</p><h3 id="sharded-data-parallelism-zero-and-fsdp-212">Sharded data parallelism: ZeRO and FSDP</h3><p>
-Plain data parallelism stores the same 16 bytes per parameter on every device. Across devices that is
-identical copies of state that is only read by the optimiser step. ZeRO removes the redundancy in three stages;
-PyTorch&#x27;s FSDP implements the same idea with a different API.
-Write the per-parameter cost as $2$ bytes of bf16 weight, $2$ of bf16 gradient, and ter weight plus Adam moments.
-bytes of fp32 mas‐
-•
-Stage 1 shards optimiser states: $4 + K/N$ bytes per parameter. The gradient all-reduce becomes a
-reduce-scatter, each rank updates its shard, and an all-gather restores the weights. Same total bytes on the
-wire as DDP.
-•
-•
-Stage 2 additionally shards gradients: $2 + (2 + K)/N$. Still the same communication volume, because
-reduce-scatter already left each rank with only its own slice.
-Stage 3 additionally shards parameters: $(4 + K)/N$. Now each layer&#x27;s weights must be all-gathered just
-before its forward, freed, and all-gathered again in backward. That is roughly the DDP communica‐
-tion volume.
-For the 7B model on devices, per device:
-•
-DDP: GB. Does not fit.
-•
-•
-•
-Stage 1: GB.
-Stage 2: GB.
-Stage 3: GB, leaving most of an 80 GB device for activations.
-At , stage 3 gives 1.75 GB of state per device and the model is effectively free; activations and the
-transient all-gather buffers dominate. Stage 3 turns a memory problem into a bandwidth problem, which is a
-good trade inside a node and a poor one across a slow network.
-Interview probe. If ZeRO-3 shards everything, why does anyone still use tensor or pipeline parallelism? Strong
-answer. ZeRO-3 shards persistent state but must materialise each layer&#x27;s full parameters on every device transi‐
-ently, so the largest single layer still has to fit, and the extra all-gather traffic scales with the data-parallel degree.
-Tensor parallelism never materialises a full weight matrix anywhere and shards activations too; pipeline parallelism
-cuts activation memory by depth and moves only a thin boundary tensor. At trillion-parameter scale you need all
-three. Red flag. Candidate claims ZeRO-3 has &quot;no communication overhead because it is still data parallelism&quot;.
-</p><h3 id="model-parallelism-tensor-and-pipeline-213">Model parallelism: tensor and pipeline</h3><p>
-Tensor parallelism splits individual matrix multiplications. For a transformer MLP with weights then ,
-split column-wise into so device computes with no communication — the nonlin‐
-earity is elementwise, so it commutes with a column split. Split row-wise so device computes , a partial
-sum. One all-reduce recombines them. Attention splits the same way, per head. The cost is two all-reduces of
-the full activation tensor per layer in the forward pass and two in the backward, each moving on the order of
-elements. That traffic sits on the critical path of every layer and cannot be overlapped with much, so
-tensor parallelism demands the fastest link you have and is normally kept inside a single node.
-Pipeline parallelism assigns contiguous layer groups to stages. Stage sends only its boundary activation to
-stage : one tensor of elements per micro-batch, not per layer. Cheap enough for inter-node links.
-The cost is the bubble: with stages processing one batch, stages idle while the first fills and again while
-the last drains. Split the batch into micro-batches and the pipeline overlaps them; the idle fraction becomes
-179</p></section><section id="page-180"><small>Page 180</small><p>Chapter 6. Training Deep Models in Practice
-With thumb is and you waste 47 percent of the cluster. With you waste 10 percent. The rule of
-. Interleaved schedules that give each device several non-contiguous layer chunks cut the
-bubble further at the cost of more boundary sends.
-</p><h3 id="3d-parallelism-and-expert-parallelism-214">3D parallelism and expert parallelism</h3><p>
-Very large runs compose all three. The standard composition, from fastest link outward: tensor parallel degree
-inside a node and never larger than the devices per node; pipeline parallel degree across a small number of
-nodes; data parallel degree (usually ZeRO-1 or ZeRO-2, since stage 3 duplicates work tensor parallelism
-already does) across everything else. The world size is . Choose as the smallest value that makes one
-pipeline stage fit, then as the smallest that makes the whole model fit, then let absorb the remaining
-devices to reach your target global batch.
-Expert parallelism applies to mixture-of-experts layers, where a router sends each token to of experts. Ex‐
-perts are placed on different devices, and the layer needs two all-to-all collectives: dispatch tokens to the
-devices owning their chosen experts, then combine the outputs back. Traffic is proportional to tokens times
-times , and all-to-all is far more sensitive to load imbalance than all-reduce, because a hot expert makes its
-device the straggler for the entire step. This is why MoE training carries an auxiliary load-balancing loss and a
-per-expert capacity factor that drops overflow tokens.
-Strategy Memory saved per device Communication per step Use when
-DDP none one all-reduce of gradients model and optimiser state fit; want max
-throughput
-ZeRO-1 optimiser states divided by
-world size
-same volume as DDP cheapest first step off DDP
-ZeRO-2 plus gradients divided same volume as DDP memory tight but interconnect modest
-ZeRO-3 or
-FSDP
-all state divided about 1.5 times DDP model alone exceeds device memory
-Tensor parallel weights and activations di‐
-vided
-two activation all-reduces per layer
-each way
-single layer too large; fast intra-node
-link
-Pipeline paral‐
-lel
-divided by stage count one boundary tensor per micro-
-batch
-depth is the problem; slower inter-node
-link
-Expert parallel experts divided two all-to-all per MoE layer sparse MoE model
-</p><h3 id="interconnect-and-topology-215">Interconnect and topology</h3><p>
-Intra-node accelerator links run roughly an order of magnitude faster than commodity inter-node fabric, and
-even high-end RDMA networking is typically several times slower per device than the intra-node mesh. Every
-parallelism dimension has a communication intensity, and throughput is decided by whether you mapped the
-intense dimensions onto the fast links. Ranked most to least intense: tensor parallel, expert parallel, ZeRO-3,
-ZeRO-1 or DDP, pipeline parallel. Map that ranking onto the topology ranking and you are close to optimal.
-Invert it — tensor parallelism spanning nodes — and you can lose more than half your throughput without a
-single line of model code changing. This is why rank assignment matters: process ranks should be laid out so
-that consecutive ranks in a tensor-parallel group land on the same node.
-180</p></section><section id="page-181"><small>Page 181</small><p>Chapter 6. Training Deep Models in Practice
-</p><h3 id="practical-operation-216">Practical operation</h3><p>
-A distributed job is launched with a rendezvous. Each process learns its rank (global index), local rank (index
-within the node, used to pick the device), and world size (total processes).
-torchrun --nnodes 4 --nproc_per_node 8 \
---rdzv_backend c10d --rdzv_endpoint &quot;$MASTER_ADDR:29500&quot; \
-train.py --global-batch-tokens 4194304
+assert all(np.allclose(o, truth, atol=1e-4) for o in out)</code></pre><p>print(per_rank, 2 * (8 - 1) / 8 * local[0].nbytes) _</p><pre class="fde-code"><code>                                                            in range(8)]
+
+                                                     # 28672 28672.0</code></pre><p>Now the scaling limit. Per device, compute time for one step is $6 P t / F$, where per device per step, is parameters, and is achieved FLOP/s. Communication time is bandwidth . With bf16 gradients, the ratio is is tokens processed for bus Parameters cancel. With FLOP/s and bytes/s, the ratio is . At 8192 tokens per device the ratio is 0.33 and gradient reduction hides behind backward compute. At 1024 tokens per device it is 2.6 and you are a communication-bound job pretending to be a training job. Scaling out while holding the global batch fixed shrinks , which is exactly how strong scaling dies.</p><h3 id="dataparallel-versus-distributeddataparallel-211">DataParallel versus DistributedDataParallel</h3><p>torch.nn.DataParallel is single-process, multi-thread. One Python process scatters the batch to devices, replicates the module on every forward, gathers outputs to device 0, computes the loss there, and back- propagates through the gather. It is deprecated for four reasons: one GIL-bound process feeds all devices, so input pipelines starve; the module is re-broadcast every iteration; device 0 holds all outputs and the loss, so its memory is the binding constraint and the batch split is effectively asymmetric; and it cannot cross node boundaries. DistributedDataParallel runs one process per device, broadcasts parameters exactly once at construction, and registers autograd hooks that fire an asynchronous bucketed all-reduce the instant a bucket&#x27;s gradients are complete, overlapping communication with the rest of the backward pass. That overlap is why DDP scales and DataParallel does not.</p><p>178</p></section><section id="page-179"><small>Page 179</small><p>Chapter 6. Training Deep Models in Practice</p><h2 id="sharded-data-parallelism-zero-and-fsdp-212">Sharded data parallelism: ZeRO and FSDP</h2><p>Plain data parallelism stores the same 16 bytes per parameter on every device. Across devices that is identical copies of state that is only read by the optimiser step. ZeRO removes the redundancy in three stages; PyTorch&#x27;s FSDP implements the same idea with a different API. Write the per-parameter cost as $2$ bytes of bf16 weight, $2$ of bf16 gradient, and ter weight plus Adam moments. bytes of fp32 mas‐</p><p>• Stage 1 shards optimiser states: $4 + K/N$ bytes per parameter. The gradient all-reduce becomes a reduce-scatter, each rank updates its shard, and an all-gather restores the weights. Same total bytes on the wire as DDP. •</p><p>• Stage 2 additionally shards gradients: $2 + (2 + K)/N$. Still the same communication volume, because reduce-scatter already left each rank with only its own slice. Stage 3 additionally shards parameters: $(4 + K)/N$. Now each layer&#x27;s weights must be all-gathered just before its forward, freed, and all-gathered again in backward. That is roughly the DDP communica‐ tion volume. For the 7B model on devices, per device: • DDP: GB. Does not fit. • • • Stage 1: GB. Stage 2: GB. Stage 3: GB, leaving most of an 80 GB device for activations. At , stage 3 gives 1.75 GB of state per device and the model is effectively free; activations and the transient all-gather buffers dominate. Stage 3 turns a memory problem into a bandwidth problem, which is a good trade inside a node and a poor one across a slow network.</p><p>Interview probe. If ZeRO-3 shards everything, why does anyone still use tensor or pipeline parallelism? Strong answer. ZeRO-3 shards persistent state but must materialise each layer&#x27;s full parameters on every device transi‐ ently, so the largest single layer still has to fit, and the extra all-gather traffic scales with the data-parallel degree. Tensor parallelism never materialises a full weight matrix anywhere and shards activations too; pipeline parallelism cuts activation memory by depth and moves only a thin boundary tensor. At trillion-parameter scale you need all three. Red flag. Candidate claims ZeRO-3 has &quot;no communication overhead because it is still data parallelism&quot;.</p><h2 id="model-parallelism-tensor-and-pipeline-213">Model parallelism: tensor and pipeline</h2><p>Tensor parallelism splits individual matrix multiplications. For a transformer MLP with weights then , split column-wise into so device computes with no communication — the nonlin‐ earity is elementwise, so it commutes with a column split. Split row-wise so device computes , a partial sum. One all-reduce recombines them. Attention splits the same way, per head. The cost is two all-reduces of the full activation tensor per layer in the forward pass and two in the backward, each moving on the order of elements. That traffic sits on the critical path of every layer and cannot be overlapped with much, so tensor parallelism demands the fastest link you have and is normally kept inside a single node. Pipeline parallelism assigns contiguous layer groups to stages. Stage sends only its boundary activation to stage : one tensor of elements per micro-batch, not per layer. Cheap enough for inter-node links. The cost is the bubble: with stages processing one batch, stages idle while the first fills and again while the last drains. Split the batch into micro-batches and the pipeline overlaps them; the idle fraction becomes 179</p></section><section id="page-180"><small>Page 180</small><p>Chapter 6. Training Deep Models in Practice With thumb is and you waste 47 percent of the cluster. With you waste 10 percent. The rule of . Interleaved schedules that give each device several non-contiguous layer chunks cut the bubble further at the cost of more boundary sends.</p><h2 id="3d-parallelism-and-expert-parallelism-214">3D parallelism and expert parallelism</h2><p>Very large runs compose all three. The standard composition, from fastest link outward: tensor parallel degree inside a node and never larger than the devices per node; pipeline parallel degree across a small number of nodes; data parallel degree (usually ZeRO-1 or ZeRO-2, since stage 3 duplicates work tensor parallelism already does) across everything else. The world size is . Choose as the smallest value that makes one pipeline stage fit, then as the smallest that makes the whole model fit, then let absorb the remaining devices to reach your target global batch. Expert parallelism applies to mixture-of-experts layers, where a router sends each token to of experts. Ex‐ perts are placed on different devices, and the layer needs two all-to-all collectives: dispatch tokens to the devices owning their chosen experts, then combine the outputs back. Traffic is proportional to tokens times times , and all-to-all is far more sensitive to load imbalance than all-reduce, because a hot expert makes its device the straggler for the entire step. This is why MoE training carries an auxiliary load-balancing loss and a per-expert capacity factor that drops overflow tokens. Strategy Memory saved per device Communication per step Use when DDP none one all-reduce of gradients model and optimiser state fit; want max throughput ZeRO-1 optimiser states divided by world size same volume as DDP cheapest first step off DDP ZeRO-2 plus gradients divided same volume as DDP memory tight but interconnect modest ZeRO-3 or FSDP all state divided about 1.5 times DDP model alone exceeds device memory Tensor parallel weights and activations di‐ vided two activation all-reduces per layer each way single layer too large; fast intra-node link</p><p>Pipeline paral‐ lel divided by stage count one boundary tensor per micro- batch depth is the problem; slower inter-node link Expert parallel experts divided two all-to-all per MoE layer sparse MoE model</p><h2 id="interconnect-and-topology-215">Interconnect and topology</h2><p>Intra-node accelerator links run roughly an order of magnitude faster than commodity inter-node fabric, and even high-end RDMA networking is typically several times slower per device than the intra-node mesh. Every parallelism dimension has a communication intensity, and throughput is decided by whether you mapped the intense dimensions onto the fast links. Ranked most to least intense: tensor parallel, expert parallel, ZeRO-3, ZeRO-1 or DDP, pipeline parallel. Map that ranking onto the topology ranking and you are close to optimal. Invert it — tensor parallelism spanning nodes — and you can lose more than half your throughput without a single line of model code changing. This is why rank assignment matters: process ranks should be laid out so that consecutive ranks in a tensor-parallel group land on the same node.</p><p>180</p></section><section id="page-181"><small>Page 181</small><p>Chapter 6. Training Deep Models in Practice</p><h2 id="practical-operation-216">Practical operation</h2><p>A distributed job is launched with a rendezvous. Each process learns its rank (global index), local rank (index within the node, used to pick the device), and world size (total processes).</p><pre class="fde-code"><code>torchrun --nnodes 4 --nproc_per_node 8 \
+         --rdzv_backend c10d --rdzv_endpoint &quot;$MASTER_ADDR:29500&quot; \
+         train.py --global-batch-tokens 4194304
+
 import os, torch, torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
+
 def setup() -&gt; tuple[int, int, torch.device]:
-dist.init_process_group(backend=&quot;nccl&quot;)
-rank, world = dist.get_rank(), dist.get_world_size()
-device = torch.device(&quot;cuda&quot;, int(os.environ[&quot;LOCAL_RANK&quot;]))
-torch.cuda.set_device(device)
-torch.manual_seed(1234) # identical init on every rank
-return rank, world, device
+    dist.init_process_group(backend=&quot;nccl&quot;)
+    rank, world = dist.get_rank(), dist.get_world_size()
+    device = torch.device(&quot;cuda&quot;, int(os.environ[&quot;LOCAL_RANK&quot;]))
+    torch.cuda.set_device(device)</code></pre><p>torch.manual_seed(1234) # identical init on every rank</p><pre class="fde-code"><code>    return rank, world, device
+
 rank, world, device = setup()
 model = DDP(build_model().to(device), device_ids=[device.index], gradient_as_bucket_view=True)
 sampler= DistributedSampler(dataset, num_replicas=world, rank=rank, shuffle=True, seed=1234)
 loader = DataLoader(dataset, batch_size=8, sampler=sampler, num_workers=4, pin_memory=True)
-for epoch in range(num_epochs):
-sampler.set_epoch(epoch) # без this every epoch reuses one permutation
-for step, batch in enumerate(loader):
-with model.no_sync() if (step + 1) % accum else contextlib.nullcontext():
-loss = model(batch.to(device, non_blocking=True)).loss / accum
-loss.backward()
-if (step + 1) % accum == 0:
-optimizer.step(); optimizer.zero_grad(set_to_none=True)
-Determinism and seeding. Model initialisation must be identical on every rank, either by seeding identically
-before construction or by broadcasting rank 0&#x27;s state dict; DDP asserts this at construction time, FSDP does not
-always. Data sampling must differ per rank and must be a deterministic function of epoch and seed, which is
-what set_epoch provides. Dropout masks naturally differ per rank and that is correct — each rank sees
-different data anyway. Full bitwise reproducibility additionally requires deterministic kernels and a fixed all-
-reduce order, because floating-point addition is not associative and ring reduction order depends on ranks;
-expect a small throughput cost.
-Checkpointing a sharded model. With ZeRO-3 or FSDP no rank holds a complete parameter tensor. Gather‐
-ing everything to rank 0 produces a portable checkpoint but serialises writes and can exceed host memory. The
-scalable pattern is a distributed checkpoint: every rank writes its own shard plus a metadata index describing
-the global layout, so writes are parallel and resharding to a different world size happens at load. Save
-optimiser state, learning-rate scheduler state, RNG states, and the data loader position with it, or your resume
-silently replays or skips data.
-Stragglers and failures. Collectives are barriers, so step time equals the slowest rank&#x27;s time. Log per-rank step
-duration and look at the maximum, not the mean; a single node with a throttled device or a degraded NIC
-drags the whole job. A rank that dies leaves the others blocked until the collective timeout fires, then the job
-fails. Elastic restart lets the job resume at a smaller world size — but the effective batch changes, so either
-hold the global batch fixed by raising gradient accumulation, or accept that the learning rate schedule is now
-181</p></section><section id="page-182"><small>Page 182</small><p>Chapter 6. Training Deep Models in Practice
-and mean time between failures , the interval
-inconsistent. For checkpoint frequency, with checkpoint cost that minimises expected wasted time is approximately .
-Interview probe. A 512-device run is 20 percent slower than the same code on 256 devices per device. Where do
-you look? Strong answer. Per-rank step time distribution first, to separate a straggler from uniform slowdown.
-Uniform slowdown at doubled scale with fixed global batch means tokens per device halved and the all-reduce no
-longer hides behind the backward pass; check the compute-to-communication ratio and either raise the global
-batch or reduce the data-parallel degree in favour of pipeline stages. A single slow rank means hardware or
-topology — verify the tensor-parallel groups did not get split across nodes. Red flag. Candidate immediately
-blames the data loader without measuring.
-</p><h3 id="estimating-cost-and-time-217">Estimating cost and time</h3><p>
-Forward and backward for a dense transformer cost about $6$ FLOPs per parameter per token: two per para‐
-meter for the forward multiply-accumulate, four for the backward, which computes gradients with respect to
-both inputs and weights. So a run over tokens with parameters costs
-For and tokens:
-Model FLOPs utilisation is the fraction of peak you actually achieve, for wall-clock
-on ive:
-devices. Well-tuned large-model training lands in the 35 to 50 percent range; below 25 percent
-something is wrong. Assume a device with dense bf16 FLOP/s peak at 40 percent MFU, so effect‐
-That is $40{,}800$ device-hours. On 256 devices, $159$ hours, or 6.6 days. At an assumed rented price of two
-dollars per device-hour, about $81{,}600$. Budget 20 to 30 percent on top for restarts, evaluation passes, and
-warmup of a new cluster. The sensitivity worth quoting in an interview: MFU is a linear multiplier on both
-time and money, so raising it from 30 to 45 percent is worth a third of the budget, which is usually a better
-investment than renting more devices.
-</p><h3 id="a-protocol-for-a-model-that-will-not-train-218">A protocol for a model that will not train</h3><p>
-&quot;My model is not training. Walk me through what you do.&quot; This is one of the most reliably asked questions in a
-machine learning engineer loop, because it separates people who have shipped training jobs from people who
-have read about them. The wrong answer is a list of things you might try. The right answer is an ordered
-protocol whose early steps are cheap, and whose branches partition the space of causes.
-The partition that matters is: is the bug in the model, loss or optimiser, or is it in the data, capacity or
-schedule? One experiment separates them, and it takes about a minute.
-182</p></section><section id="page-183"><small>Page 183</small><p>Chapter 6. Training Deep Models in Practice
-Model will not train
-Can it overfit one batch
-to near zero loss
-no
-yes
-Bug in model loss or
-optimiser
-Bug is in data or
-capacity or schedule
-Compare initial loss
-with the theoretical
-value
-Decode and inspect one
-real batch by eye
-Check gradients are
-finite and non zero
-Run the shuffled label
-control
-Check the optimiser owns
-every trainable
-parameter
-Sweep learning rate
-across decades
-Then add data then
-capacity then
-regularisation
-Figure 6.3 — A protocol for a model that will not train
-</p><h3 id="step-1-overfit-a-single-batch-219">Step 1. Overfit a single batch</h3><p>
-Take one batch of 8 to 64 examples, disable shuffling, dropout, weight decay and augmentation, and train on
-that batch alone for a few hundred steps. A correctly wired model with enough capacity must drive the loss on
-those examples to approximately zero. It is memorising; that is the point.
-If it cannot, no amount of data will help, and you have localised the bug to the model, the loss or the
-optimiser. If it can, the forward pass, the backward pass and the parameter update are all functional, and your
-problem lives in the data pipeline, the amount of data, the capacity or the learning-rate schedule.
-from typing import Callable, Tuple
+
+for epoch in range(num_epochs):</code></pre><p>sampler.set_epoch(epoch) # без this every epoch reuses one permutation</p><pre class="fde-code"><code>    for step, batch in enumerate(loader):
+        with model.no_sync() if (step + 1) % accum else contextlib.nullcontext():
+            loss = model(batch.to(device, non_blocking=True)).loss / accum
+            loss.backward()
+        if (step + 1) % accum == 0:
+            optimizer.step(); optimizer.zero_grad(set_to_none=True)</code></pre><p>Determinism and seeding. Model initialisation must be identical on every rank, either by seeding identically before construction or by broadcasting rank 0&#x27;s state dict; DDP asserts this at construction time, FSDP does not always. Data sampling must differ per rank and must be a deterministic function of epoch and seed, which is what set_epoch provides. Dropout masks naturally differ per rank and that is correct — each rank sees different data anyway. Full bitwise reproducibility additionally requires deterministic kernels and a fixed all- reduce order, because floating-point addition is not associative and ring reduction order depends on ranks; expect a small throughput cost.</p><p>Checkpointing a sharded model. With ZeRO-3 or FSDP no rank holds a complete parameter tensor. Gather‐ ing everything to rank 0 produces a portable checkpoint but serialises writes and can exceed host memory. The scalable pattern is a distributed checkpoint: every rank writes its own shard plus a metadata index describing the global layout, so writes are parallel and resharding to a different world size happens at load. Save optimiser state, learning-rate scheduler state, RNG states, and the data loader position with it, or your resume silently replays or skips data.</p><p>Stragglers and failures. Collectives are barriers, so step time equals the slowest rank&#x27;s time. Log per-rank step duration and look at the maximum, not the mean; a single node with a throttled device or a degraded NIC drags the whole job. A rank that dies leaves the others blocked until the collective timeout fires, then the job fails. Elastic restart lets the job resume at a smaller world size — but the effective batch changes, so either hold the global batch fixed by raising gradient accumulation, or accept that the learning rate schedule is now</p><p>181</p></section><section id="page-182"><small>Page 182</small><p>Chapter 6. Training Deep Models in Practice and mean time between failures , the interval inconsistent. For checkpoint frequency, with checkpoint cost that minimises expected wasted time is approximately . Interview probe. A 512-device run is 20 percent slower than the same code on 256 devices per device. Where do you look? Strong answer. Per-rank step time distribution first, to separate a straggler from uniform slowdown. Uniform slowdown at doubled scale with fixed global batch means tokens per device halved and the all-reduce no longer hides behind the backward pass; check the compute-to-communication ratio and either raise the global batch or reduce the data-parallel degree in favour of pipeline stages. A single slow rank means hardware or topology — verify the tensor-parallel groups did not get split across nodes. Red flag. Candidate immediately blames the data loader without measuring.</p><h2 id="estimating-cost-and-time-217">Estimating cost and time</h2><p>Forward and backward for a dense transformer cost about $6$ FLOPs per parameter per token: two per para‐ meter for the forward multiply-accumulate, four for the backward, which computes gradients with respect to both inputs and weights. So a run over tokens with parameters costs For and tokens: Model FLOPs utilisation is the fraction of peak you actually achieve, for wall-clock on ive: devices. Well-tuned large-model training lands in the 35 to 50 percent range; below 25 percent something is wrong. Assume a device with dense bf16 FLOP/s peak at 40 percent MFU, so effect‐ That is $40{,}800$ device-hours. On 256 devices, $159$ hours, or 6.6 days. At an assumed rented price of two dollars per device-hour, about $81{,}600$. Budget 20 to 30 percent on top for restarts, evaluation passes, and warmup of a new cluster. The sensitivity worth quoting in an interview: MFU is a linear multiplier on both time and money, so raising it from 30 to 45 percent is worth a third of the budget, which is usually a better investment than renting more devices.</p><h2 id="a-protocol-for-a-model-that-will-not-train-218">A protocol for a model that will not train</h2><p>&quot;My model is not training. Walk me through what you do.&quot; This is one of the most reliably asked questions in a machine learning engineer loop, because it separates people who have shipped training jobs from people who have read about them. The wrong answer is a list of things you might try. The right answer is an ordered protocol whose early steps are cheap, and whose branches partition the space of causes.</p><p>The partition that matters is: is the bug in the model, loss or optimiser, or is it in the data, capacity or schedule? One experiment separates them, and it takes about a minute.</p><p>182</p></section><section id="page-183"><small>Page 183</small><p>Chapter 6. Training Deep Models in Practice</p><p>Model will not train</p><p>Can it overfit one batch to near zero loss</p><p>no yes</p><p>Bug in model loss or optimiser Bug is in data or capacity or schedule</p><p>Compare initial loss with the theoretical value Decode and inspect one real batch by eye</p><p>Check gradients are finite and non zero Run the shuffled label control</p><p>Check the optimiser owns every trainable parameter Sweep learning rate across decades</p><p>Then add data then capacity then regularisation</p><p>Figure 6.3 — A protocol for a model that will not train</p><h3 id="step-1-overfit-a-single-batch-219">Step 1. Overfit a single batch</h3><p>Take one batch of 8 to 64 examples, disable shuffling, dropout, weight decay and augmentation, and train on that batch alone for a few hundred steps. A correctly wired model with enough capacity must drive the loss on those examples to approximately zero. It is memorising; that is the point.</p><p>If it cannot, no amount of data will help, and you have localised the bug to the model, the loss or the optimiser. If it can, the forward pass, the backward pass and the parameter update are all functional, and your problem lives in the data pipeline, the amount of data, the capacity or the learning-rate schedule.</p><pre class="fde-code"><code>from typing import Callable, Tuple
 import torch
-from torch import nn, Tensor
-183</p></section><section id="page-184"><small>Page 184</small><p>Chapter 6. Training Deep Models in Practice
-def overfit_one_batch(
-model: nn.Module,
-batch: Tuple[Tensor, Tensor],
-loss_fn: Callable[[Tensor, Tensor], Tensor],
-steps: int = 400,
-lr: float = 1e-3,
+from torch import nn, Tensor</code></pre><p>183</p></section><section id="page-184"><small>Page 184</small><p>Chapter 6. Training Deep Models in Practice</p><pre class="fde-code"><code>def overfit_one_batch(
+    model: nn.Module,
+    batch: Tuple[Tensor, Tensor],
+    loss_fn: Callable[[Tensor, Tensor], Tensor],
+    steps: int = 400,
+    lr: float = 1e-3,
 ) -&gt; float:
-x, y = batch
-opt= torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
-model.train()
-for step in range(steps):
-opt.zero_grad(set_to_none=True)
-loss = loss_fn(model(x), y)
-loss.backward()
-# max_norm huge =&gt; no clipping, but returns the total grad norm for free
-gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1e9)
-opt.step()
-if step % 50 == 0:
-print(f&quot;step {step:4d} loss {loss.item():.4f} grad_norm {gnorm:.3e}&quot;)
-return float(loss.item())
-</p><h3 id="step-2-is-the-initial-loss-what-theory-predicts-220">Step 2. Is the initial loss what theory predicts?</h3><p>
-Before the first update, a correctly initialised classifier should be maximally uncertain. If the final layer
-produces near-zero logits, the softmax over classes gives probability to every class, so the mean cross-
-entropy over examples is
-For that is $2.303$; for it is $6.908$; for binary cross-entropy, $\log 2 = 0.693$. For a regres‐
-sion head with mean squared error and standardised targets, the expected initial loss is the target variance,
-namely $1$.
-If your run starts at $6.9$ with 10 classes, your logits are not near zero — you initialised the final layer with
-too large a scale, or you left a pretrained head attached. If it starts far below , you are probably feeding
-the loss something that is already a probability distribution, or you have applied softmax twice, or the labels
-are one-hot where the loss expects indices. If it starts at exactly $0$, your loss reduction is wrong or the labels
-equal the predictions by construction — that is leakage.
-For imbalanced data the right reference is not best constant predictor achieves:
-but the entropy of the label marginal , which is what the
-@torch.no_grad()
+    x, y = batch
+    opt= torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
+    model.train()
+    for step in range(steps):
+        opt.zero_grad(set_to_none=True)
+        loss = loss_fn(model(x), y)
+        loss.backward()
+        # max_norm huge =&gt; no clipping, but returns the total grad norm for free
+        gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1e9)
+        opt.step()
+        if step % 50 == 0:
+            print(f&quot;step {step:4d} loss {loss.item():.4f} grad_norm {gnorm:.3e}&quot;)
+    return float(loss.item())</code></pre><h3 id="step-2-is-the-initial-loss-what-theory-predicts-220">Step 2. Is the initial loss what theory predicts?</h3><p>Before the first update, a correctly initialised classifier should be maximally uncertain. If the final layer produces near-zero logits, the softmax over classes gives probability to every class, so the mean cross- entropy over examples is For that is $2.303$; for it is $6.908$; for binary cross-entropy, $\log 2 = 0.693$. For a regres‐ sion head with mean squared error and standardised targets, the expected initial loss is the target variance, namely $1$.</p><p>If your run starts at $6.9$ with 10 classes, your logits are not near zero — you initialised the final layer with too large a scale, or you left a pretrained head attached. If it starts far below , you are probably feeding the loss something that is already a probability distribution, or you have applied softmax twice, or the labels are one-hot where the loss expects indices. If it starts at exactly $0$, your loss reduction is wrong or the labels equal the predictions by construction — that is leakage. For imbalanced data the right reference is not best constant predictor achieves: but the entropy of the label marginal , which is what the</p><pre class="fde-code"><code>@torch.no_grad()
 def expected_initial_loss(labels: Tensor, num_classes: int) -&gt; float:
-&quot;&quot;&quot;Entropy of the label marginal: the loss of the best constant predictor.&quot;&quot;&quot;
-counts = torch.bincount(labels, minlength=num_classes).float()
-p = counts / counts.sum()
-p = p[p &gt; 0]
-return float(-(p * p.log()).sum())
-184</p></section><section id="page-185"><small>Page 185</small><p>Chapter 6. Training Deep Models in Practice
-</p><h3 id="step-3-are-the-gradients-finite-non-zero-and-reaching-every-parameter-221">Step 3. Are the gradients finite, non-zero and reaching every parameter?</h3><p>
-The three failure modes are a parameter with requires_grad=False that you meant to train, a parameter
-with grad is None because it is not on the path from input to loss, and a gradient that is NaN or identically
-zero.
-def report_parameter_health(model: nn.Module, lr: float) -&gt; None:
-for name, p in model.named_parameters():
-if not p.requires_grad:
-print(f&quot;{name:50s} FROZEN&quot;)
-elif p.grad is None:
-print(f&quot;{name:50s} NO GRAD (detached from the loss)&quot;)
-else:
-g = p.grad
-ratio = (lr * g.norm() / (p.norm() + 1e-12)).item()
-print(f&quot;{name:50s} |g|={g.norm():.3e} finite={bool(g.isfinite().all())} &quot;
-f&quot;update_ratio={ratio:.2e}&quot;)
-The update ratio , where is the learning rate, the gradient and the parameter tensor, is the
-single most informative scalar in this table. A healthy value is around : each step moves a weight tensor
-by about a tenth of a percent of its own magnitude. At you are about to diverge; at that layer is ef‐
-fectively frozen and will contribute nothing in the wall-clock time you have.
-</p><h3 id="step-4-look-at-the-data-with-your-own-eyes-222">Step 4. Look at the data with your own eyes</h3><p>
-Pull one batch out of the actual training loader — not the dataset, the loader, after collation and augmentation
-— and decode it back to human form: render the images, detokenise the text, print the label alongside. More
-real training bugs are found in these thirty seconds than in any other single activity. You are checking that the
-normalisation is applied once and not twice, that augmentation has not destroyed the signal, that padding
-masks line up, that the label at index belongs to the input at index , and that the shift between inputs and
-targets in a language model is by exactly one position.
-Interview probe. Your loss starts at 6.9 on a 10-class problem and barely moves. What do you conclude before
-running anything else? Strong answer. A balanced 10-class softmax should start near . Starting at
-6.9 means the initial logits are not near zero — a large-scale initialisation on the output layer, a leftover pretrained
-head with the wrong class count, or a double softmax so the loss is consuming probabilities as logits. I would
-print the logit statistics at step zero and the shape and dtype of what reaches the loss, before touching the
-learning rate. Red flag. Candidate immediately lowers the learning rate and adds batch normalisation. Both are
-guesses that cannot fix a wiring bug, and both make the next diagnosis harder by changing two things at once.
-185</p></section><section id="page-186"><small>Page 186</small><p>Chapter 6. Training Deep Models in Practice
-</p><h3 id="the-failure-catalogue-223">The failure catalogue</h3><p>
-Symptom Most likely causes Fastest diagnostic
-Loss is NaN or
-Inf
-Learning rate too high; log or division by zero in a custom
-loss; unnormalised or corrupt input; fp16 overflow in
-attention or a softmax over unmasked padding
-Enable anomaly detection for one step; assert in‐
-puts are finite at the loader; print the step index
-of the first NaN and replay that batch
-Loss flat from
-step zero
-Learning rate too small; parameters frozen or not passed
-to the optimiser; loss reduction wrong; labels shuffled
-relative to inputs; output detached from the graph
-Overfit one batch; print update ratios per layer;
-assert the optimiser param count equals the
-trainable param count
-Loss falls then
-diverges
-Learning rate too large for the current phase; no gradient
-clipping; loss-scale overflow; a rare batch with extreme
-values
-Plot gradient norm per step and look for the spike
-preceding the blow-up; clip and rerun from the
-last checkpoint
-Train loss falls,
-validation does
-not
-Overfitting; train and validation drawn from different distri‐
-butions; preprocessing applied to train only
-Compare feature statistics across splits; evaluate
-the training loss in eval mode on held-out training
-data
-Validation bet‐
-ter than training
-Regularisation active only in training; validation set easier
-or leaked into training; averaging window differences
-Evaluate both splits in eval mode with the same
-code path
-Metrics excel‐
-lent, model
-useless
-Label leakage from a feature computed after the label; de‐
-generate majority prediction; metric that ignores the
-minority class
-Shuffled-label control; print the prediction histo‐
-gram; report per-class recall and a confusion
-matrix
-Three notes on this table. First, &quot;loss decreases then diverges&quot; is almost always a gradient-norm event, so log
-the norm every step; it is one scalar and it turns a mystery into a timestamp. Second, &quot;validation better than
-training&quot; is usually benign — dropout and augmentation are on during training and off during evaluation, and
-the reported training loss is an average over a window in which the model was still improving — but it is also
-the classic signature of a split bug, so check before you celebrate. Third, a degenerate majority predictor on a
-99-to-1 problem scores 99 percent accuracy; if the prediction histogram has one bar, the accuracy number is
-meaningless.
-</p><h3 id="reading-the-curves-224">Reading the curves</h3><p>
-A healthy loss curve on a log-scaled y-axis falls steeply for the first few hundred steps, then settles into a long,
-noisy, roughly straight decline, and finally flattens. The noise band is a feature: it reflects gradient noise at
-your batch size and should be roughly constant in relative terms.
-•
-•
-•
-•
-Learning rate too high: loss drops fast for a few dozen steps, then plateaus at a value well above what a
-smaller rate reaches, or oscillates with a widening band. The model is bouncing across the valley instead of
-descending it.
-Learning rate too low: an almost linear, shallow decline with very little noise. It will get there — after a
-budget you do not have.
-Learning rate slightly too high: a good curve with occasional sharp upward spikes that recover over the
-next dozen steps. Clipping usually turns this into a good run.
-Staircase: a flat curve with sudden drops. Common with a step schedule; also a signature of a model
-escaping a bad initialisation.
-Beyond loss, log three leading indicators, because they move before the loss does. Global gradient norm: a
-sustained rise predicts divergence; a collapse to near zero predicts a stall. Per-layer update ratios: they tell you
-which part of the network has stopped learning. Activation statistics — mean, standard deviation and fraction
-186</p></section><section id="page-187"><small>Page 187</small><p>Chapter 6. Training Deep Models in Practice
-of saturated or dead units per layer — which catch a ReLU stack that has died or a normalisation layer whose
-statistics have drifted.
-Interview probe. Loss trains cleanly for 20k steps, then goes to NaN. How do you find the cause? Strong an‐
-swer. Log the global gradient norm and the maximum absolute activation every step, and the batch index. NaNs
-propagate, so the loss is the last thing to show it; the gradient norm typically spikes several steps earlier and
-points at the layer. Then reload the last good checkpoint, replay the exact batch sequence, and either clip the
-norm, fix the numerics in the offending op, or drop the pathological example. In mixed precision I would also
-check whether the loss scaler is repeatedly skipping steps just before the failure, which indicates persistent
-overflow rather than one bad batch. Red flag. Candidate says &quot;restart from the checkpoint with a lower learning
-rate&quot; and stops there. That sometimes works and teaches you nothing, and it will happen again at 40k steps.
-</p><h3 id="overfitting-on-purpose-and-the-shuffled-label-control-225">Overfitting on purpose, and the shuffled-label control</h3><p>
-The two most useful deliberate experiments in training are opposites of each other.
-Overfit deliberately to establish that your model has enough capacity and your pipeline enough fidelity to fit
-the task at all. Scale it up: one batch, then 100 examples, then 1 percent of the data. Each should reach near-
-zero training loss. The first size at which it fails tells you where capacity or optimisation runs out.
-Shuffle the labels to establish the opposite bound. Randomly permute the labels across the training set and
-train with exactly the same code. A model with enough parameters will still memorise the training set — that
-is expected — but validation performance must collapse to chance. If a shuffled-label run still produces good
-validation numbers, information is flowing from labels to features somewhere in your pipeline: a target-
-encoded feature computed before the split, a normalisation fitted on the full dataset, a duplicated row
-spanning train and validation, or an identifier that correlates with the label. This single control catches most
-leakage.
-import numpy as np
+    &quot;&quot;&quot;Entropy of the label marginal: the loss of the best constant predictor.&quot;&quot;&quot;
+    counts = torch.bincount(labels, minlength=num_classes).float()
+    p = counts / counts.sum()
+    p = p[p &gt; 0]
+    return float(-(p * p.log()).sum())</code></pre><p>184</p></section><section id="page-185"><small>Page 185</small><p>Chapter 6. Training Deep Models in Practice</p><h3 id="step-3-are-the-gradients-finite-non-zero-and-reaching-every-parameter-221">Step 3. Are the gradients finite, non-zero and reaching every parameter?</h3><p>The three failure modes are a parameter with requires_grad=False that you meant to train, a parameter with grad is None because it is not on the path from input to loss, and a gradient that is NaN or identically zero.</p><pre class="fde-code"><code>def report_parameter_health(model: nn.Module, lr: float) -&gt; None:
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            print(f&quot;{name:50s} FROZEN&quot;)
+        elif p.grad is None:
+            print(f&quot;{name:50s} NO GRAD (detached from the loss)&quot;)
+        else:
+            g = p.grad
+            ratio = (lr * g.norm() / (p.norm() + 1e-12)).item()
+            print(f&quot;{name:50s} |g|={g.norm():.3e} finite={bool(g.isfinite().all())} &quot;
+                  f&quot;update_ratio={ratio:.2e}&quot;)</code></pre><p>The update ratio , where is the learning rate, the gradient and the parameter tensor, is the single most informative scalar in this table. A healthy value is around : each step moves a weight tensor by about a tenth of a percent of its own magnitude. At you are about to diverge; at that layer is ef‐ fectively frozen and will contribute nothing in the wall-clock time you have.</p><h3 id="step-4-look-at-the-data-with-your-own-eyes-222">Step 4. Look at the data with your own eyes</h3><p>Pull one batch out of the actual training loader — not the dataset, the loader, after collation and augmentation — and decode it back to human form: render the images, detokenise the text, print the label alongside. More real training bugs are found in these thirty seconds than in any other single activity. You are checking that the normalisation is applied once and not twice, that augmentation has not destroyed the signal, that padding masks line up, that the label at index belongs to the input at index , and that the shift between inputs and targets in a language model is by exactly one position.</p><p>Interview probe. Your loss starts at 6.9 on a 10-class problem and barely moves. What do you conclude before running anything else? Strong answer. A balanced 10-class softmax should start near . Starting at 6.9 means the initial logits are not near zero — a large-scale initialisation on the output layer, a leftover pretrained head with the wrong class count, or a double softmax so the loss is consuming probabilities as logits. I would print the logit statistics at step zero and the shape and dtype of what reaches the loss, before touching the learning rate. Red flag. Candidate immediately lowers the learning rate and adds batch normalisation. Both are guesses that cannot fix a wiring bug, and both make the next diagnosis harder by changing two things at once.</p><p>185</p></section><section id="page-186"><small>Page 186</small><p>Chapter 6. Training Deep Models in Practice</p><h2 id="the-failure-catalogue-223">The failure catalogue</h2><p>Symptom Most likely causes Fastest diagnostic Loss is NaN or Inf Learning rate too high; log or division by zero in a custom loss; unnormalised or corrupt input; fp16 overflow in attention or a softmax over unmasked padding Enable anomaly detection for one step; assert in‐ puts are finite at the loader; print the step index of the first NaN and replay that batch</p><p>Loss flat from step zero Learning rate too small; parameters frozen or not passed to the optimiser; loss reduction wrong; labels shuffled relative to inputs; output detached from the graph Overfit one batch; print update ratios per layer; assert the optimiser param count equals the trainable param count</p><p>Loss falls then diverges Learning rate too large for the current phase; no gradient clipping; loss-scale overflow; a rare batch with extreme values Plot gradient norm per step and look for the spike preceding the blow-up; clip and rerun from the last checkpoint</p><p>Train loss falls, validation does not Overfitting; train and validation drawn from different distri‐ butions; preprocessing applied to train only Compare feature statistics across splits; evaluate the training loss in eval mode on held-out training data</p><p>Validation bet‐ ter than training Regularisation active only in training; validation set easier or leaked into training; averaging window differences Evaluate both splits in eval mode with the same code path</p><p>Metrics excel‐ lent, model useless Label leakage from a feature computed after the label; de‐ generate majority prediction; metric that ignores the minority class Shuffled-label control; print the prediction histo‐ gram; report per-class recall and a confusion matrix</p><p>Three notes on this table. First, &quot;loss decreases then diverges&quot; is almost always a gradient-norm event, so log the norm every step; it is one scalar and it turns a mystery into a timestamp. Second, &quot;validation better than training&quot; is usually benign — dropout and augmentation are on during training and off during evaluation, and the reported training loss is an average over a window in which the model was still improving — but it is also the classic signature of a split bug, so check before you celebrate. Third, a degenerate majority predictor on a 99-to-1 problem scores 99 percent accuracy; if the prediction histogram has one bar, the accuracy number is meaningless.</p><h2 id="reading-the-curves-224">Reading the curves</h2><p>A healthy loss curve on a log-scaled y-axis falls steeply for the first few hundred steps, then settles into a long, noisy, roughly straight decline, and finally flattens. The noise band is a feature: it reflects gradient noise at your batch size and should be roughly constant in relative terms.</p><p>•</p><p>•</p><p>•</p><p>• Learning rate too high: loss drops fast for a few dozen steps, then plateaus at a value well above what a smaller rate reaches, or oscillates with a widening band. The model is bouncing across the valley instead of descending it. Learning rate too low: an almost linear, shallow decline with very little noise. It will get there — after a budget you do not have. Learning rate slightly too high: a good curve with occasional sharp upward spikes that recover over the next dozen steps. Clipping usually turns this into a good run. Staircase: a flat curve with sudden drops. Common with a step schedule; also a signature of a model escaping a bad initialisation.</p><p>Beyond loss, log three leading indicators, because they move before the loss does. Global gradient norm: a sustained rise predicts divergence; a collapse to near zero predicts a stall. Per-layer update ratios: they tell you which part of the network has stopped learning. Activation statistics — mean, standard deviation and fraction</p><p>186</p></section><section id="page-187"><small>Page 187</small><p>Chapter 6. Training Deep Models in Practice</p><p>of saturated or dead units per layer — which catch a ReLU stack that has died or a normalisation layer whose statistics have drifted.</p><p>Interview probe. Loss trains cleanly for 20k steps, then goes to NaN. How do you find the cause? Strong an‐ swer. Log the global gradient norm and the maximum absolute activation every step, and the batch index. NaNs propagate, so the loss is the last thing to show it; the gradient norm typically spikes several steps earlier and points at the layer. Then reload the last good checkpoint, replay the exact batch sequence, and either clip the norm, fix the numerics in the offending op, or drop the pathological example. In mixed precision I would also check whether the loss scaler is repeatedly skipping steps just before the failure, which indicates persistent overflow rather than one bad batch. Red flag. Candidate says &quot;restart from the checkpoint with a lower learning rate&quot; and stops there. That sometimes works and teaches you nothing, and it will happen again at 40k steps.</p><h2 id="overfitting-on-purpose-and-the-shuffled-label-control-225">Overfitting on purpose, and the shuffled-label control</h2><p>The two most useful deliberate experiments in training are opposites of each other.</p><p>Overfit deliberately to establish that your model has enough capacity and your pipeline enough fidelity to fit the task at all. Scale it up: one batch, then 100 examples, then 1 percent of the data. Each should reach near- zero training loss. The first size at which it fails tells you where capacity or optimisation runs out.</p><p>Shuffle the labels to establish the opposite bound. Randomly permute the labels across the training set and train with exactly the same code. A model with enough parameters will still memorise the training set — that is expected — but validation performance must collapse to chance. If a shuffled-label run still produces good validation numbers, information is flowing from labels to features somewhere in your pipeline: a target- encoded feature computed before the split, a normalisation fitted on the full dataset, a duplicated row spanning train and validation, or an identifier that correlates with the label. This single control catches most leakage.</p><pre class="fde-code"><code>import numpy as np
+
 def shuffled_label_control(y_train: np.ndarray, seed: int = 0) -&gt; np.ndarray:
-&quot;&quot;&quot;Permute labels within the training split only. Validation labels stay intact.&quot;&quot;&quot;
-rng = np.random.default_rng(seed)
-return y_train[rng.permutation(len(y_train))]
-</p><h3 id="reproducibility-what-you-can-honestly-promise-226">Reproducibility: what you can honestly promise</h3><p>
-Seed every generator, not just PyTorch&#x27;s. Python&#x27;s random, NumPy&#x27;s global state, the framework&#x27;s CPU and
-device generators, and the data loader&#x27;s shuffling generator are independent sources.
-import os, random
+    &quot;&quot;&quot;Permute labels within the training split only. Validation labels stay intact.&quot;&quot;&quot;
+    rng = np.random.default_rng(seed)
+    return y_train[rng.permutation(len(y_train))]</code></pre><h2 id="reproducibility-what-you-can-honestly-promise-226">Reproducibility: what you can honestly promise</h2><p>Seed every generator, not just PyTorch&#x27;s. Python&#x27;s random, NumPy&#x27;s global state, the framework&#x27;s CPU and device generators, and the data loader&#x27;s shuffling generator are independent sources.</p><pre class="fde-code"><code>import os, random
 import numpy as np
 import torch
+
 def set_determinism(seed: int, strict: bool = False) -&gt; None:
-random.seed(seed)
-np.random.seed(seed)
-torch.manual_seed(seed)
-torch.cuda.manual_seed_all(seed)
-if strict:
-# must be set before the CUDA context is created
-os.environ.setdefault(&quot;CUBLAS_WORKSPACE_CONFIG&quot;, &quot;:4096:8&quot;)
-torch.use_deterministic_algorithms(True)
-torch.backends.cudnn.benchmark = False
-187</p></section><section id="page-188"><small>Page 188</small><p>Chapter 6. Training Deep Models in Practice
-def seed_worker(worker_id: int) -&gt; None:
-worker_seed= torch.initial_seed() % 2**32
-np.random.seed(worker_seed)
-random.seed(worker_seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    if strict:
+        # must be set before the CUDA context is created
+        os.environ.setdefault(&quot;CUBLAS_WORKSPACE_CONFIG&quot;, &quot;:4096:8&quot;)
+        torch.use_deterministic_algorithms(True)
+        torch.backends.cudnn.benchmark = False</code></pre><p>187</p></section><section id="page-188"><small>Page 188</small><p>Chapter 6. Training Deep Models in Practice</p><pre class="fde-code"><code>def seed_worker(worker_id: int) -&gt; None:
+    worker_seed= torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
 loader = torch.utils.data.DataLoader(
-dataset, batch_size=64, shuffle=True, num_workers=8,
-worker_init_fn=seed_worker, generator=torch.Generator().manual_seed(0),
-)
-Multi-worker loaders are a distinct hazard: each worker forks with its own random state, and without work‐
-er_init_fn every worker can produce identical augmentations. Determinism of data order also requires that
-shuffling be driven by an explicit generator seeded per epoch, so that a resumed run continues the same
-permutation rather than starting a fresh one.
-Level What it buys What it costs
-Seed everything Same run on the same machine, same library
-versions, same device count
-Nothing
-Deterministic algorithm flags Removes non-deterministic kernel selection
-and atomics
-Often 10 to 30 percent slower; some
-ops raise instead of running
-Deterministic data order and
-resumable sampler
-Identical batch sequence across restarts Bookkeeping in the sampler and check‐
-point
-Pinned container image and
-dependency lock
-Same numerics across machines of the same
-hardware type
-Slower upgrades
-Bitwise equality across GPU genera‐
-tions or library versions
-Not achievable in practice Not worth chasing
-Be honest about the last row in an interview. Floating-point addition is not associative, reduction orders
-change with the number of devices and with the kernel a library autotunes to, and vendor libraries change
-kernels between versions. What you can promise is: the same code, the same data version, the same configura‐
-tion, the same seed and the same hardware type give results whose metric differences are within the seed-to-
-seed noise band you have measured — and you should measure that band and publish it.
-Every run must record, automatically and not by hand: the git commit and whether the tree was dirty, the data
-version or snapshot identifier, the fully resolved configuration, the container image digest and dependency
-lock, the hardware type and count, the seeds, and the command line.
-run_id: 2026-09-01-retrieval-reranker-lr3e4-s1
+    dataset, batch_size=64, shuffle=True, num_workers=8,
+    worker_init_fn=seed_worker, generator=torch.Generator().manual_seed(0),
+)</code></pre><p>Multi-worker loaders are a distinct hazard: each worker forks with its own random state, and without work‐ er_init_fn every worker can produce identical augmentations. Determinism of data order also requires that shuffling be driven by an explicit generator seeded per epoch, so that a resumed run continues the same permutation rather than starting a fresh one. Level What it buys What it costs Seed everything Same run on the same machine, same library versions, same device count Nothing Deterministic algorithm flags Removes non-deterministic kernel selection and atomics Often 10 to 30 percent slower; some ops raise instead of running</p><p>Deterministic data order and resumable sampler Identical batch sequence across restarts Bookkeeping in the sampler and check‐ point</p><p>Pinned container image and dependency lock Same numerics across machines of the same hardware type Slower upgrades</p><p>Bitwise equality across GPU genera‐ tions or library versions Not achievable in practice Not worth chasing Be honest about the last row in an interview. Floating-point addition is not associative, reduction orders change with the number of devices and with the kernel a library autotunes to, and vendor libraries change kernels between versions. What you can promise is: the same code, the same data version, the same configura‐ tion, the same seed and the same hardware type give results whose metric differences are within the seed-to- seed noise band you have measured — and you should measure that band and publish it.</p><p>Every run must record, automatically and not by hand: the git commit and whether the tree was dirty, the data version or snapshot identifier, the fully resolved configuration, the container image digest and dependency lock, the hardware type and count, the seeds, and the command line.</p><pre class="fde-code"><code>run_id: 2026-09-01-retrieval-reranker-lr3e4-s1
 git: {commit: 4f1a9c2, dirty: false}
 data: {snapshot: s3://ds/clicks/2026-08-28, rows: 41283917}
 env: {image: sha256:9b2c..., torch: 2.x, cuda: 12.x, gpus: 8xA100-80GB}
-config: {lr: 3.0e-4, batch_size: 512, warmup_steps: 2000, seed: 1}
-</p><h3 id="experiment-management-227">Experiment management</h3><p>
-Log for every run: the resolved configuration as a flat key-value dict, metrics per step (loss, learning rate,
-gradient norm, throughput, and the evaluation metric at each eval interval), artefacts (checkpoints, the eval
-predictions file, the confusion matrix), and the environment block above. Name runs so that three months
-188</p></section><section id="page-189"><small>Page 189</small><p>Chapter 6. Training Deep Models in Practice
-later a name is a query: date, project, the one thing that changed, and the seed. Tag runs with the experiment
-they belong to so a sweep is one object rather than forty orphans.
-The discipline that makes all of this pay off is change one thing at a time. If you change the learning rate and
-the augmentation together and the result improves, you have learned nothing and you have to run two more
-jobs to find out which mattered. When you must move fast, change one thing per run but launch the runs in
-parallel.
-Keep a baseline run pinned and comparable forever. Most &quot;improvements&quot; in a project are later discovered to
-be noise, and the only defence is a baseline you can re-evaluate with the current evaluation code.
-</p><h3 id="hyperparameter-search-in-practice-228">Hyperparameter search in practice</h3><p>
-Start from the budget, not from the search space. If you can afford 40 GPU-days and a full run costs 2 GPU-
-days, you have 20 full-length trials — that is a random search over three or four dimensions, not a grid over
-eight.
-Prefer random search to grid search for a concrete reason. With dimensions and points per dimension, a
-grid costs trials but explores only distinct values of the one dimension that actually matters. Random
-search with the same total budget explores distinct values of every dimension. Since hyperparameter im‐
-portance is highly uneven — learning rate dominates almost everything else — this is a large practical win.
-The space that matters, roughly in order: learning rate (sample log-uniformly over three or four decades), the
-warmup and decay schedule, batch size (interacting with the learning rate), weight decay (log-uniform), and
-only then dropout, label smoothing and architecture width or depth.
-Kill bad trials early. Successive halving with reduction factor starting from 81 trials runs 81 trials for 1
-unit of budget, keeps the best 27 for 3 units, then 9 for 9, 3 for 27, and 1 for 81. Each rung costs $81$ units,
-so five rungs cost $405$ units against units to train all trials fully: a 16-fold saving. The
-assumption you are making is that early performance ranks trials correctly, which is usually true for learning
-rate and false for regularisation strength, whose benefit appears late.
-Report results honestly. The maximum over trials is a biased estimate of the quality of the configuration you
-picked, because you selected on the same noise you are now reporting. Rerun the chosen configuration and
-the baseline with at least three seeds and report the mean with the standard deviation or the full spread, and
-state the seed-to-seed noise band next to the claimed improvement. A gain of 0.3 points with a seed spread of
-0.8 points is not a gain.
-Interview probe. You ran 60 trials, the best beats your baseline by 0.4 points on validation. Do you ship it?
-Strong answer. Not yet. Selecting the maximum over 60 noisy trials inflates the estimate, so I would rerun the
-winning configuration and the baseline with three to five fresh seeds, compare the means against the seed
-spread, and confirm the gain on a test split that was never used for selection. If the spread is comparable to the
-gain, the honest conclusion is that the sweep found no reliable improvement, and I would report the noise band
-alongside the number. Red flag. Candidate reports the single best validation number as the model&#x27;s performance
-and has no seeds, no test split held back from selection, and no notion of variance.
-</p><h3 id="ten-training-interview-questions-229">Ten training interview questions</h3><p>
-Q. Why is overfitting one batch the first test?
-189</p></section><section id="page-190"><small>Page 190</small><p>Chapter 6. Training Deep Models in Practice
-It partitions the causes. Success proves the forward pass, backward pass, optimiser and loss are wired
-correctly, which leaves data, capacity and schedule. Failure proves the opposite and rules out the data pipeline
-entirely. It costs a minute and no other single experiment splits the space so cleanly.
-Q. Your 1000-class classifier starts at loss 6.91. Is that good?
-Yes. , which is exactly what a maximally uncertain softmax gives. It means the output layer is
-initialised near zero and the loss is consuming logits, not probabilities.
-Q. Training loss is 0.2 and validation loss is 0.15. Is something wrong?
-Probably not. Dropout and augmentation are active during training and off in evaluation, and the training loss
-is a running average over steps where the model was still improving. Verify by evaluating a held-out slice of
-the training data in eval mode; if training loss is then below validation loss, it was an artefact. If it is not,
-suspect a split or leakage bug.
-Q. Distinguish a learning rate that is too high from a model that lacks capacity.
-Too-high learning rate: fast initial drop, then a plateau or widening oscillation, high gradient norm, and it
-cannot overfit a single batch. Insufficient capacity: smooth convergence to a plateau, small stable gradient
-norm, and it also cannot overfit one batch but the loss curve is quiet rather than noisy. Lowering the rate fixes
-the first and does nothing for the second.
-Q. Your gradient norm is 1e-8 in the first three layers and 1e-1 in the last. What is happening?
-Vanishing gradients through depth, typically from saturating activations, a missing residual path, or normalisa‐
-tion placed after rather than before the residual branch in a deep stack. The first layers are effectively frozen;
-check the update ratios and the activation statistics per layer.
-Q. How do you detect label leakage?
-Shuffle the training labels and retrain: validation must fall to chance. Also inspect single-feature predictive
-power — a feature that alone reaches near-perfect validation accuracy is nearly always computed downstream
-of the label — and check for duplicated rows or grouped entities that straddle the split.
-Q. What do you log every step, versus every evaluation?
-Every step: loss, learning rate, global gradient norm, throughput in examples per second, and step time. Every
-evaluation: the task metrics, per-class or per-slice breakdowns, a prediction histogram, and a checkpoint. Step-
-level scalars are cheap and are what you will need when something fails at step 20k.
-Q. Can you guarantee bitwise reproducibility?
-Not across hardware generations, device counts or library versions, because reduction order and kernel
-selection change and floating-point addition is not associative. You can guarantee it on fixed hardware and a
-pinned image with deterministic algorithm flags, at some throughput cost, and otherwise you promise
-reproducibility within a measured seed-to-seed noise band.
-Q. Loss becomes NaN only in mixed precision, never in fp32. Why?
-Activations or gradients exceed the fp16 range near 65504, most often in an attention softmax over unmasked
-padding, in a squared term inside a loss, or in a normalisation with a very small denominator. Fixes: compute
-the loss and the normalisation in fp32, mask padding correctly, use bfloat16 whose range matches fp32, or rely
-on dynamic loss scaling and check whether the scaler is skipping steps.
-Q. Random search or Bayesian optimisation?
-Random search when the budget is under roughly 30 trials, the space is small, and trials run in parallel — it is
-trivially parallel and hard to get wrong. Bayesian or population-based methods when trials are expensive,
-190</p></section><section id="page-191"><small>Page 191</small><p>Chapter 6. Training Deep Models in Practice
-sequential and numerous enough for a surrogate to be informative. Combine either with early stopping of
-trailing trials, which usually buys more than the choice of sampler.
-</p><h3 id="chapter-6-checklist-230">Chapter 6 checklist</h3><p>
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Overfit one batch first: success localises the bug to data, capacity or schedule; failure localises it to the
-model, loss or optimiser.
-Know your theoretical initial loss: for balanced -class cross-entropy, the label entropy when imbal‐
-anced, target variance for standardised regression.
-Log the global gradient norm every step; it is the earliest warning of divergence and the cheapest scalar
-you will ever store.
-Keep per-layer update ratios near ; far below means frozen, far above means about to diverge.
-Decode and look at one real batch from the actual loader before blaming the model.
-Validation better than training is usually dropout and augmentation, but check for a split bug before you
-celebrate.
-Shuffle the labels to detect leakage: validation must collapse to chance.
-Seed Python, NumPy, the framework and the data loader workers; deterministic kernels cost throughput
-and bitwise reproducibility across hardware is not promisable.
-Record commit, data version, resolved config, image digest and seeds automatically with every run.
-Change one thing per run, keep a pinned baseline, and name runs so a query finds them months later.
-Spend hyperparameter budget on learning rate and schedule first, sampled log-uniformly, with early
-stopping of trailing trials.
-Report mean and spread over at least three seeds; a gain smaller than the seed noise band is not a gain.
-191</p></section><footer><a href="../chapter-5-neural-network-fundamentals/">← Previous chapter</a><a href="../chapter-7-computer-vision/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+config: {lr: 3.0e-4, batch_size: 512, warmup_steps: 2000, seed: 1}</code></pre><h2 id="experiment-management-227">Experiment management</h2><p>Log for every run: the resolved configuration as a flat key-value dict, metrics per step (loss, learning rate, gradient norm, throughput, and the evaluation metric at each eval interval), artefacts (checkpoints, the eval predictions file, the confusion matrix), and the environment block above. Name runs so that three months</p><p>188</p></section><section id="page-189"><small>Page 189</small><p>Chapter 6. Training Deep Models in Practice</p><p>later a name is a query: date, project, the one thing that changed, and the seed. Tag runs with the experiment they belong to so a sweep is one object rather than forty orphans.</p><p>The discipline that makes all of this pay off is change one thing at a time. If you change the learning rate and the augmentation together and the result improves, you have learned nothing and you have to run two more jobs to find out which mattered. When you must move fast, change one thing per run but launch the runs in parallel.</p><p>Keep a baseline run pinned and comparable forever. Most &quot;improvements&quot; in a project are later discovered to be noise, and the only defence is a baseline you can re-evaluate with the current evaluation code.</p><h2 id="hyperparameter-search-in-practice-228">Hyperparameter search in practice</h2><p>Start from the budget, not from the search space. If you can afford 40 GPU-days and a full run costs 2 GPU- days, you have 20 full-length trials — that is a random search over three or four dimensions, not a grid over eight. Prefer random search to grid search for a concrete reason. With dimensions and points per dimension, a grid costs trials but explores only distinct values of the one dimension that actually matters. Random search with the same total budget explores distinct values of every dimension. Since hyperparameter im‐ portance is highly uneven — learning rate dominates almost everything else — this is a large practical win.</p><p>The space that matters, roughly in order: learning rate (sample log-uniformly over three or four decades), the warmup and decay schedule, batch size (interacting with the learning rate), weight decay (log-uniform), and only then dropout, label smoothing and architecture width or depth. Kill bad trials early. Successive halving with reduction factor starting from 81 trials runs 81 trials for 1 unit of budget, keeps the best 27 for 3 units, then 9 for 9, 3 for 27, and 1 for 81. Each rung costs $81$ units, so five rungs cost $405$ units against units to train all trials fully: a 16-fold saving. The assumption you are making is that early performance ranks trials correctly, which is usually true for learning rate and false for regularisation strength, whose benefit appears late. Report results honestly. The maximum over trials is a biased estimate of the quality of the configuration you picked, because you selected on the same noise you are now reporting. Rerun the chosen configuration and the baseline with at least three seeds and report the mean with the standard deviation or the full spread, and state the seed-to-seed noise band next to the claimed improvement. A gain of 0.3 points with a seed spread of 0.8 points is not a gain.</p><p>Interview probe. You ran 60 trials, the best beats your baseline by 0.4 points on validation. Do you ship it? Strong answer. Not yet. Selecting the maximum over 60 noisy trials inflates the estimate, so I would rerun the winning configuration and the baseline with three to five fresh seeds, compare the means against the seed spread, and confirm the gain on a test split that was never used for selection. If the spread is comparable to the gain, the honest conclusion is that the sweep found no reliable improvement, and I would report the noise band alongside the number. Red flag. Candidate reports the single best validation number as the model&#x27;s performance and has no seeds, no test split held back from selection, and no notion of variance.</p><h2 id="ten-training-interview-questions-229">Ten training interview questions</h2><p>Q. Why is overfitting one batch the first test?</p><p>189</p></section><section id="page-190"><small>Page 190</small><p>Chapter 6. Training Deep Models in Practice</p><p>It partitions the causes. Success proves the forward pass, backward pass, optimiser and loss are wired correctly, which leaves data, capacity and schedule. Failure proves the opposite and rules out the data pipeline entirely. It costs a minute and no other single experiment splits the space so cleanly.</p><p>Q. Your 1000-class classifier starts at loss 6.91. Is that good? Yes. , which is exactly what a maximally uncertain softmax gives. It means the output layer is initialised near zero and the loss is consuming logits, not probabilities.</p><p>Q. Training loss is 0.2 and validation loss is 0.15. Is something wrong?</p><p>Probably not. Dropout and augmentation are active during training and off in evaluation, and the training loss is a running average over steps where the model was still improving. Verify by evaluating a held-out slice of the training data in eval mode; if training loss is then below validation loss, it was an artefact. If it is not, suspect a split or leakage bug.</p><p>Q. Distinguish a learning rate that is too high from a model that lacks capacity.</p><p>Too-high learning rate: fast initial drop, then a plateau or widening oscillation, high gradient norm, and it cannot overfit a single batch. Insufficient capacity: smooth convergence to a plateau, small stable gradient norm, and it also cannot overfit one batch but the loss curve is quiet rather than noisy. Lowering the rate fixes the first and does nothing for the second.</p><p>Q. Your gradient norm is 1e-8 in the first three layers and 1e-1 in the last. What is happening?</p><p>Vanishing gradients through depth, typically from saturating activations, a missing residual path, or normalisa‐ tion placed after rather than before the residual branch in a deep stack. The first layers are effectively frozen; check the update ratios and the activation statistics per layer.</p><p>Q. How do you detect label leakage?</p><p>Shuffle the training labels and retrain: validation must fall to chance. Also inspect single-feature predictive power — a feature that alone reaches near-perfect validation accuracy is nearly always computed downstream of the label — and check for duplicated rows or grouped entities that straddle the split.</p><p>Q. What do you log every step, versus every evaluation?</p><p>Every step: loss, learning rate, global gradient norm, throughput in examples per second, and step time. Every evaluation: the task metrics, per-class or per-slice breakdowns, a prediction histogram, and a checkpoint. Step- level scalars are cheap and are what you will need when something fails at step 20k.</p><p>Q. Can you guarantee bitwise reproducibility?</p><p>Not across hardware generations, device counts or library versions, because reduction order and kernel selection change and floating-point addition is not associative. You can guarantee it on fixed hardware and a pinned image with deterministic algorithm flags, at some throughput cost, and otherwise you promise reproducibility within a measured seed-to-seed noise band.</p><p>Q. Loss becomes NaN only in mixed precision, never in fp32. Why?</p><p>Activations or gradients exceed the fp16 range near 65504, most often in an attention softmax over unmasked padding, in a squared term inside a loss, or in a normalisation with a very small denominator. Fixes: compute the loss and the normalisation in fp32, mask padding correctly, use bfloat16 whose range matches fp32, or rely on dynamic loss scaling and check whether the scaler is skipping steps.</p><p>Q. Random search or Bayesian optimisation?</p><p>Random search when the budget is under roughly 30 trials, the space is small, and trials run in parallel — it is trivially parallel and hard to get wrong. Bayesian or population-based methods when trials are expensive,</p><p>190</p></section><section id="page-191"><small>Page 191</small><p>Chapter 6. Training Deep Models in Practice</p><p>sequential and numerous enough for a surrogate to be informative. Combine either with early stopping of trailing trials, which usually buys more than the choice of sampler.</p><h2 id="chapter-6-checklist-230">Chapter 6 checklist</h2><p>•</p><p>•</p><p>•</p><p>• • •</p><p>• •</p><p>• • •</p><p>• Overfit one batch first: success localises the bug to data, capacity or schedule; failure localises it to the model, loss or optimiser. Know your theoretical initial loss: for balanced -class cross-entropy, the label entropy when imbal‐ anced, target variance for standardised regression. Log the global gradient norm every step; it is the earliest warning of divergence and the cheapest scalar you will ever store. Keep per-layer update ratios near ; far below means frozen, far above means about to diverge. Decode and look at one real batch from the actual loader before blaming the model. Validation better than training is usually dropout and augmentation, but check for a split bug before you celebrate. Shuffle the labels to detect leakage: validation must collapse to chance. Seed Python, NumPy, the framework and the data loader workers; deterministic kernels cost throughput and bitwise reproducibility across hardware is not promisable. Record commit, data version, resolved config, image digest and seeds automatically with every run. Change one thing per run, keep a pinned baseline, and name runs so a query finds them months later. Spend hyperparameter budget on learning rate and schedule first, sampled log-uniformly, with early stopping of trailing trials. Report mean and spread over at least three seeds; a gain smaller than the seed noise band is not a gain.</p><p>191</p></section><footer><a href="../chapter-5-neural-network-fundamentals/">← Previous chapter</a><a href="../chapter-7-computer-vision/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

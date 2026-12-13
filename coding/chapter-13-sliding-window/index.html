@@ -1,947 +1,267 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 13. Sliding Window</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 13. Sliding Window</h1><a href="../../The-Coding-Interview-Guide.pdf#page=366">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-recognition-signal-546">The recognition signal</a><a href="#the-precondition-the-constraint-must-be-monotonic-in-the-window-547">The precondition: the constraint must be monotonic in the window</a><a href="#the-classic-counterexample-548">The classic counterexample</a><a href="#the-expand-and-shrink-cycle-549">The expand-and-shrink cycle</a><a href="#template-one-the-fixed-size-window-550">Template one: the fixed-size window</a><a href="#template-two-the-variable-window-for-the-longest-valid-window-551">Template two: the variable window for the longest valid window</a><a href="#template-three-the-variable-window-for-the-shortest-valid-window-552">Template three: the variable window for the shortest valid window</a><a href="#template-four-counting-windows-and-the-at-most-trick-553">Template four: counting windows and the at-most trick</a><a href="#why-the-subtraction-is-valid-554">Why the subtraction is valid</a><a href="#the-window-state-and-testing-validity-in-o-1-555">The window state, and testing validity in O(1)</a><a href="#keeping-a-distinct-count-honest-556">Keeping a distinct count honest</a><a href="#why-the-nested-loop-is-still-linear-557">Why the nested loop is still linear</a><a href="#how-to-read-this-problem-set-558">How to read this problem set</a><a href="#p1-maximum-sum-of-a-fixed-size-subarray-easy-559">P1. Maximum sum of a fixed-size subarray — Easy</a><a href="#p2-maximum-average-subarray-of-size-k-easy-560">P2. Maximum average subarray of size k — Easy</a><a href="#p3-minimum-size-subarray-with-sum-at-least-a-target-medium-561">P3. Minimum size subarray with sum at least a target — Medium</a><a href="#p4-longest-substring-without-repeating-characters-medium-562">P4. Longest substring without repeating characters — Medium</a><a href="#p5-longest-substring-with-at-most-k-distinct-characters-medium-563">P5. Longest substring with at most k distinct characters — Medium</a><a href="#p6-fruit-into-baskets-medium-564">P6. Fruit into baskets — Medium</a><a href="#p7-permutation-of-a-pattern-in-a-string-and-all-anagram-start-indices-medium-565">P7. Permutation of a pattern in a string, and all anagram start indices — Medium</a><a href="#p8-longest-repeating-character-replacement-medium-566">P8. Longest repeating character replacement — Medium</a><a href="#p9-longest-subarray-of-ones-after-deleting-one-element-medium-567">P9. Longest subarray of ones after deleting one element — Medium</a><a href="#p10-maximum-points-from-cards-taken-from-either-end-medium-568">P10. Maximum points from cards taken from either end — Medium</a><a href="#p11-count-of-subarrays-with-product-less-than-k-medium-569">P11. Count of subarrays with product less than k — Medium</a><a href="#p12-subarrays-with-exactly-k-distinct-integers-hard-570">P12. Subarrays with exactly k distinct integers — Hard</a><a href="#p13-number-of-substrings-containing-all-three-characters-medium-571">P13. Number of substrings containing all three characters — Medium</a><a href="#p14-minimum-window-substring-containing-all-characters-of-a-pattern-hard-572">P14. Minimum window substring containing all characters of a pattern — Hard</a><a href="#questions-interviewers-actually-ask-573">Questions interviewers actually ask</a><a href="#chapter-13-checklist-574">Chapter 13 checklist</a></nav></details></aside><article><section id="page-366"><small>Page 366</small><p>Chapter 13. Sliding Window
-Chapter 13. Sliding Window
-This chapter gives you four templates — fixed window, longest valid window, shortest valid window, and
-counting windows — plus the precondition that decides whether any of them is legal on a given problem.
-Sliding window is one of the three or four highest-frequency patterns in coding rounds; expect it in at least
-one round of most on-site loops, and expect the interviewer to probe the linear-time argument rather than the
-code. The four templates below cover essentially every sliding window question asked in industry interviews,
-which is why the emphasis here is on recognition and on the two bugs that lose offers. Deliberately excluded:
-sliding window over trees or graphs, which is not a real pattern; window aggregates that need a segment tree,
-which interviewers do not ask; and the monotonic deque for window minima and maxima, which Chapter 7
-owns and which this chapter only names as a state option.
-</p><h3 id="the-recognition-signal-546">The recognition signal</h3><p>
-Apply this in ten seconds, before writing anything:
-1.
-Does the answer consist of a contiguous stretch of the input — a subarray, a substring, a run of
-2.
-consecutive days?
-k?
-Is the question asking for the longest, the shortest, a count, or an aggregate over every window of size
-3.
-Is there a constraint the stretch must satisfy — at most k distinct characters, sum at least target, no
-repeated character, at most one flip?
-Three yes answers means sliding window. The load-bearing word is contiguous. If the elements may be picked
-from anywhere in the array, you are in subsequence territory: that is sorting, hashing, or dynamic program‐
-ming, and Chapter 19 handles it. &quot;Longest subsequence with property P&quot; and &quot;longest subarray with property
-P&quot; look one word apart and are unrelated problems.
-Two near-misses worth naming. A problem about a contiguous stretch with no constraint, such as maximum
-subarray sum, is not a window problem — it is Kadane&#x27;s algorithm or prefix sums, because there is nothing to
-shrink for. And a problem about counting contiguous stretches where the constraint involves a hash of the
-whole prefix, such as subarrays summing to exactly k with negative numbers allowed, is a prefix-sum-plus-
-hash-map problem, covered in Chapter 11.
-Interview probe. The problem says &quot;longest subsequence of at most two distinct characters&quot;. You reached for a
-sliding window. Why is that wrong? Strong answer. A subsequence is not contiguous, so shrinking from the left
-does not correspond to any legal candidate. For subsequences the positions are irrelevant and the answer is just
-the sum of the two largest character frequencies, computable in one pass with a counter. The window machinery
-only makes sense when the candidate set is intervals.
-</p><h3 id="the-precondition-the-constraint-must-be-monotonic-in-the-window-547">The precondition: the constraint must be monotonic in the window</h3><p>
-This is the part candidates skip and interviewers ask about. A sliding window is legal only when the validity
-predicate is monotonic with respect to containment:
-•
-•
-If a window is valid, every sub-window of it is valid; equivalently,
-if a window is invalid, every super-window of it is invalid.
-366</p></section><section id="page-367"><small>Page 367</small><p>Chapter 13. Sliding Window
-Predicates like &quot;at most k distinct characters&quot;, &quot;no repeated character&quot;, &quot;at most k zeros&quot;, and, when all values
-are non-negative, &quot;sum at most T&quot; all have this shape. Removing an element can only relax them; adding an
-element can only strain them.
-Why does this license the left pointer never moving backwards? Suppose the right pointer sits at index r and
-we found the smallest left = L such that [L, r] is valid. Now move right to r + 1. Every window [i, r +
-1] with i &lt; L contains [i, r], which is invalid because i &lt; L and L was minimal; by monotonicity a su‐
-per-window of an invalid window is invalid. So no start position before L can ever be valid again, for this or
-any later r. The left pointer is therefore free to move only forward — that is not an optimisation, it is a
-theorem about the predicate. The moment the predicate is not monotonic, the theorem evaporates and the
-algorithm silently returns wrong answers.
-</p><h3 id="the-classic-counterexample-548">The classic counterexample</h3><p>
-Shortest subarray with sum at least target, where the array may contain negative numbers. With non-negat‐
-ive values the predicate &quot;sum at least target&quot; is upward-closed and the window works. Add a negative and it
-collapses:
-nums = [84, -37, 32, 40, 95], target = 167.
-The window scan reaches right = 4 with a running total of 214, records length 5, then tries to shrink: drop‐
-ping 84 gives 130, which is below target, so the loop stops and the answer stands at 5. The true answer is
-[32, 40, 95] = 167, length 3. The window never considered it because it had already committed to left =
-0 and had no way to discover that skipping past the -37 helps. The prefix 84 - 37 = 47 is smaller than the
-prefix 84, so a later start can beat an earlier one — exactly what monotonicity forbids.
-The correct tool there is prefix sums plus a monotonic deque of prefix indices, which is a genuinely hard
-problem and worth memorising rather than deriving. Say this out loud in an interview: &quot;sums with negatives
-break window monotonicity, so this needs a deque over prefix sums.&quot; That single sentence is worth more than
-a page of code.
-Interview probe. Your two-pointer solution passes the samples. What input class breaks it? Strong answer. Neg‐
-ative numbers. The window relies on the running sum being non-decreasing as the right pointer advances and
-non-increasing as the left pointer advances. With negatives neither holds, an earlier start can be dominated by a
-later one, and the left pointer would need to move backwards. Red flag. Candidate says &quot;I would just take abso‐
-lute values&quot; or &quot;I would sort the array first&quot;. Sorting destroys contiguity, which is the one property the problem is
-about.
-</p><h3 id="the-expand-and-shrink-cycle-549">The expand-and-shrink cycle</h3><p>
-Every variable window is this loop. The only choices are what the state is, what &quot;valid&quot; means, and where the
-answer is recorded.
-367</p></section><section id="page-368"><small>Page 368</small><p>Chapter 13. Sliding Window
-advance right and fold
-the entering element
-into state
-window valid
-no
-yes
-yes
-unfold element at left
-and advance left
-record answer using
-right minus left plus
-one
-more input
-no
-return best
-Figure 13.1 — The expand-and-shrink cycle
-For the shortest-window template the record step moves onto the C branch instead; that swap is the subject of
-the section after next.
-</p><h3 id="template-one-the-fixed-size-window-550">Template one: the fixed-size window</h3><p>
-The window size is given. Build the first window, then for each subsequent step add the entering element and
-remove the leaving element. There is no shrink loop and no validity test, because the size is the invariant.
-def max_sum_fixed_window(nums: list[int], k: int) -&gt; int:
-&quot;&quot;&quot;Maximum sum over every contiguous window of exactly k elements.&quot;&quot;&quot;
-n = len(nums)
-if k &lt;= 0 or k &gt; n:
-raise ValueError(&quot;k must satisfy 1 &lt;= k &lt;= len(nums)&quot;)
-window_sum= sum(nums[:k])
-best = window_sum
-for right in range(k, n):
-window_sum += nums[right] - nums[right- k]
-best = max(best, window_sum)
-return best
-Five lines of loop. The entire fixed-window family differs only in the aggregate you maintain and how you fold
-an element in and out:
-368</p></section><section id="page-369"><small>Page 369</small><p>Chapter 13. Sliding Window
-Question about every window of
-size k
-State Fold in and out Cost per step
-Maximum or average sum running integer sum add entering, subtract leav‐
-ing
-O(1)
-Number of vowels or of elements
-matching a predicate
-running counter increment or decrement by
-the indicator
-O(1)
-Contains a duplicate frequency map plus distinct
-count
-bump and drop counts O(1)
-Is a permutation of a target string frequency map plus a count of
-matched letters
-adjust two counters O(1) over a fixed
-alphabet
-Maximum or minimum element monotonic deque of indices,
-Chapter 7
-push with pop-back, evict
-expired front
-amortised O(1)
-Median two heaps with lazy deletion push and lazily evict O(log k)
-Only the last two are not O(1) per step, and only the deque one is commonly asked. When a candidate recom‐
-putes sum(nums[i:i+k]) inside the loop the solution is O(n * k); the fix is one line and interviewers expect
-you to write the O(n) version first.
-</p><h3 id="template-two-the-variable-window-for-the-longest-valid-window-551">Template two: the variable window for the longest valid window</h3><p>
-Expand right unconditionally. While the window is invalid, shrink from the left. Record the answer after the
-shrink loop, when validity has been restored.
-from collections import defaultdict
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 13. Sliding Window</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 13. Sliding Window</h1><a href="../../The-Coding-Interview-Guide.pdf#page=366">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#the-recognition-signal-546">The recognition signal</a><a data-depth="1" href="#the-precondition-the-constraint-must-be-monotonic-in-the-window-547">The precondition: the constraint must be monotonic in the window</a><a data-depth="2" href="#the-classic-counterexample-548">The classic counterexample</a><a data-depth="1" href="#the-expand-and-shrink-cycle-549">The expand-and-shrink cycle</a><a data-depth="1" href="#template-one-the-fixed-size-window-550">Template one: the fixed-size window</a><a data-depth="1" href="#template-two-the-variable-window-for-the-longest-valid-window-551">Template two: the variable window for the longest valid window</a><a data-depth="1" href="#template-three-the-variable-window-for-the-shortest-valid-window-552">Template three: the variable window for the shortest valid window</a><a data-depth="1" href="#template-four-counting-windows-and-the-at-most-trick-553">Template four: counting windows and the at-most trick</a><a data-depth="2" href="#why-the-subtraction-is-valid-554">Why the subtraction is valid</a><a data-depth="1" href="#the-window-state-and-testing-validity-in-o-1-555">The window state, and testing validity in O(1)</a><a data-depth="2" href="#keeping-a-distinct-count-honest-556">Keeping a distinct count honest</a><a data-depth="1" href="#why-the-nested-loop-is-still-linear-557">Why the nested loop is still linear</a><a data-depth="1" href="#how-to-read-this-problem-set-558">How to read this problem set</a><a data-depth="2" href="#p1-maximum-sum-of-a-fixed-size-subarray-easy-559">P1. Maximum sum of a fixed-size subarray — Easy</a><a data-depth="2" href="#p2-maximum-average-subarray-of-size-k-easy-560">P2. Maximum average subarray of size k — Easy</a><a data-depth="2" href="#p3-minimum-size-subarray-with-sum-at-least-a-target-medium-561">P3. Minimum size subarray with sum at least a target — Medium</a><a data-depth="2" href="#p4-longest-substring-without-repeating-characters-medium-562">P4. Longest substring without repeating characters — Medium</a><a data-depth="2" href="#p5-longest-substring-with-at-most-k-distinct-characters-medium-563">P5. Longest substring with at most k distinct characters — Medium</a><a data-depth="2" href="#p6-fruit-into-baskets-medium-564">P6. Fruit into baskets — Medium</a><a data-depth="2" href="#p7-permutation-of-a-pattern-in-a-string-and-all-anagram-start-indices-medium-565">P7. Permutation of a pattern in a string, and all anagram start indices — Medium</a><a data-depth="2" href="#p8-longest-repeating-character-replacement-medium-566">P8. Longest repeating character replacement — Medium</a><a data-depth="2" href="#p9-longest-subarray-of-ones-after-deleting-one-element-medium-567">P9. Longest subarray of ones after deleting one element — Medium</a><a data-depth="2" href="#p10-maximum-points-from-cards-taken-from-either-end-medium-568">P10. Maximum points from cards taken from either end — Medium</a><a data-depth="2" href="#p11-count-of-subarrays-with-product-less-than-k-medium-569">P11. Count of subarrays with product less than k — Medium</a><a data-depth="2" href="#p12-subarrays-with-exactly-k-distinct-integers-hard-570">P12. Subarrays with exactly k distinct integers — Hard</a><a data-depth="2" href="#p13-number-of-substrings-containing-all-three-characters-medium-571">P13. Number of substrings containing all three characters — Medium</a><a data-depth="2" href="#p14-minimum-window-substring-containing-all-characters-of-a-pattern-hard-572">P14. Minimum window substring containing all characters of a pattern — Hard</a><a data-depth="1" href="#questions-interviewers-actually-ask-573">Questions interviewers actually ask</a><a data-depth="1" href="#chapter-13-checklist-574">Chapter 13 checklist</a></nav></details></aside><article><section id="page-366"><small>Page 366</small><p>Chapter 13. Sliding Window</p><p>Chapter 13. Sliding Window</p><p>This chapter gives you four templates — fixed window, longest valid window, shortest valid window, and counting windows — plus the precondition that decides whether any of them is legal on a given problem. Sliding window is one of the three or four highest-frequency patterns in coding rounds; expect it in at least one round of most on-site loops, and expect the interviewer to probe the linear-time argument rather than the code. The four templates below cover essentially every sliding window question asked in industry interviews, which is why the emphasis here is on recognition and on the two bugs that lose offers. Deliberately excluded: sliding window over trees or graphs, which is not a real pattern; window aggregates that need a segment tree, which interviewers do not ask; and the monotonic deque for window minima and maxima, which Chapter 7 owns and which this chapter only names as a state option.</p><h2 id="the-recognition-signal-546">The recognition signal</h2><p>Apply this in ten seconds, before writing anything:</p><p>1. Does the answer consist of a contiguous stretch of the input — a subarray, a substring, a run of</p><p>2. consecutive days?</p><p>k? Is the question asking for the longest, the shortest, a count, or an aggregate over every window of size</p><p>3. Is there a constraint the stretch must satisfy — at most k distinct characters, sum at least target, no repeated character, at most one flip?</p><p>Three yes answers means sliding window. The load-bearing word is contiguous. If the elements may be picked from anywhere in the array, you are in subsequence territory: that is sorting, hashing, or dynamic program‐ ming, and Chapter 19 handles it. &quot;Longest subsequence with property P&quot; and &quot;longest subarray with property P&quot; look one word apart and are unrelated problems.</p><p>Two near-misses worth naming. A problem about a contiguous stretch with no constraint, such as maximum subarray sum, is not a window problem — it is Kadane&#x27;s algorithm or prefix sums, because there is nothing to shrink for. And a problem about counting contiguous stretches where the constraint involves a hash of the whole prefix, such as subarrays summing to exactly k with negative numbers allowed, is a prefix-sum-plus- hash-map problem, covered in Chapter 11.</p><p>Interview probe. The problem says &quot;longest subsequence of at most two distinct characters&quot;. You reached for a sliding window. Why is that wrong? Strong answer. A subsequence is not contiguous, so shrinking from the left does not correspond to any legal candidate. For subsequences the positions are irrelevant and the answer is just the sum of the two largest character frequencies, computable in one pass with a counter. The window machinery only makes sense when the candidate set is intervals.</p><h2 id="the-precondition-the-constraint-must-be-monotonic-in-the-window-547">The precondition: the constraint must be monotonic in the window</h2><p>This is the part candidates skip and interviewers ask about. A sliding window is legal only when the validity predicate is monotonic with respect to containment:</p><p>• • If a window is valid, every sub-window of it is valid; equivalently, if a window is invalid, every super-window of it is invalid.</p><p>366</p></section><section id="page-367"><small>Page 367</small><p>Chapter 13. Sliding Window</p><p>Predicates like &quot;at most k distinct characters&quot;, &quot;no repeated character&quot;, &quot;at most k zeros&quot;, and, when all values are non-negative, &quot;sum at most T&quot; all have this shape. Removing an element can only relax them; adding an element can only strain them.</p><p>Why does this license the left pointer never moving backwards? Suppose the right pointer sits at index r and we found the smallest left = L such that [L, r] is valid. Now move right to r + 1. Every window [i, r + 1] with i &lt; L contains [i, r], which is invalid because i &lt; L and L was minimal; by monotonicity a su‐ per-window of an invalid window is invalid. So no start position before L can ever be valid again, for this or any later r. The left pointer is therefore free to move only forward — that is not an optimisation, it is a theorem about the predicate. The moment the predicate is not monotonic, the theorem evaporates and the algorithm silently returns wrong answers.</p><h3 id="the-classic-counterexample-548">The classic counterexample</h3><p>Shortest subarray with sum at least target, where the array may contain negative numbers. With non-negat‐ ive values the predicate &quot;sum at least target&quot; is upward-closed and the window works. Add a negative and it collapses:</p><p>nums = [84, -37, 32, 40, 95], target = 167.</p><p>The window scan reaches right = 4 with a running total of 214, records length 5, then tries to shrink: drop‐ ping 84 gives 130, which is below target, so the loop stops and the answer stands at 5. The true answer is [32, 40, 95] = 167, length 3. The window never considered it because it had already committed to left = 0 and had no way to discover that skipping past the -37 helps. The prefix 84 - 37 = 47 is smaller than the prefix 84, so a later start can beat an earlier one — exactly what monotonicity forbids.</p><p>The correct tool there is prefix sums plus a monotonic deque of prefix indices, which is a genuinely hard problem and worth memorising rather than deriving. Say this out loud in an interview: &quot;sums with negatives break window monotonicity, so this needs a deque over prefix sums.&quot; That single sentence is worth more than a page of code.</p><p>Interview probe. Your two-pointer solution passes the samples. What input class breaks it? Strong answer. Neg‐ ative numbers. The window relies on the running sum being non-decreasing as the right pointer advances and non-increasing as the left pointer advances. With negatives neither holds, an earlier start can be dominated by a later one, and the left pointer would need to move backwards. Red flag. Candidate says &quot;I would just take abso‐ lute values&quot; or &quot;I would sort the array first&quot;. Sorting destroys contiguity, which is the one property the problem is about.</p><h2 id="the-expand-and-shrink-cycle-549">The expand-and-shrink cycle</h2><p>Every variable window is this loop. The only choices are what the state is, what &quot;valid&quot; means, and where the answer is recorded.</p><p>367</p></section><section id="page-368"><small>Page 368</small><p>Chapter 13. Sliding Window</p><p>advance right and fold the entering element into state</p><p>window valid</p><p>no yes yes</p><p>unfold element at left and advance left record answer using right minus left plus one</p><p>more input</p><p>no</p><p>return best</p><p>Figure 13.1 — The expand-and-shrink cycle</p><p>For the shortest-window template the record step moves onto the C branch instead; that swap is the subject of the section after next.</p><h2 id="template-one-the-fixed-size-window-550">Template one: the fixed-size window</h2><p>The window size is given. Build the first window, then for each subsequent step add the entering element and remove the leaving element. There is no shrink loop and no validity test, because the size is the invariant.</p><pre class="fde-code"><code>def max_sum_fixed_window(nums: list[int], k: int) -&gt; int:
+    &quot;&quot;&quot;Maximum sum over every contiguous window of exactly k elements.&quot;&quot;&quot;
+    n = len(nums)
+    if k &lt;= 0 or k &gt; n:
+        raise ValueError(&quot;k must satisfy 1 &lt;= k &lt;= len(nums)&quot;)
+    window_sum= sum(nums[:k])
+    best = window_sum
+    for right in range(k, n):
+        window_sum += nums[right] - nums[right- k]
+        best = max(best, window_sum)
+    return best</code></pre><p>Five lines of loop. The entire fixed-window family differs only in the aggregate you maintain and how you fold an element in and out:</p><p>368</p></section><section id="page-369"><small>Page 369</small><p>Chapter 13. Sliding Window</p><p>Question about every window of size k State Fold in and out Cost per step Maximum or average sum running integer sum add entering, subtract leav‐ ing O(1)</p><p>Number of vowels or of elements matching a predicate running counter increment or decrement by the indicator O(1) Contains a duplicate frequency map plus distinct count bump and drop counts O(1) Is a permutation of a target string frequency map plus a count of matched letters adjust two counters O(1) over a fixed alphabet Maximum or minimum element monotonic deque of indices, Chapter 7 push with pop-back, evict expired front amortised O(1) Median two heaps with lazy deletion push and lazily evict O(log k) Only the last two are not O(1) per step, and only the deque one is commonly asked. When a candidate recom‐ putes sum(nums[i:i+k]) inside the loop the solution is O(n * k); the fix is one line and interviewers expect you to write the O(n) version first.</p><h2 id="template-two-the-variable-window-for-the-longest-valid-window-551">Template two: the variable window for the longest valid window</h2><p>Expand right unconditionally. While the window is invalid, shrink from the left. Record the answer after the shrink loop, when validity has been restored.</p><pre class="fde-code"><code>from collections import defaultdict
+
 def longest_with_at_most_k_distinct(s: str, k: int) -&gt; int:
-&quot;&quot;&quot;Length of the longest substring containing at most k distinct characters.&quot;&quot;&quot;
-if k &lt;= 0 or not s:
-return 0
-freq: dict[str, int] = defaultdict(int)
-left = 0
-best = 0
-for right, char in enumerate(s):
-freq[char] += 1
-while len(freq) &gt; k:
-leaving= s[left]
-freq[leaving] -= 1
-if freq[leaving] == 0:
-del freq[leaving]
-left += 1
-best = max(best, right- left + 1)
-return best
-Two details carry the correctness. First, best is updated outside the while, because inside the loop the win‐
-dow is by definition still invalid and its length is not a legal candidate. Second, the shrink loop is a while, not
-an if. With a single-element addition and a predicate that degrades by at most one unit per step, if happens
-to work; with predicates that can be violated by more than one unit — say a window sum over a large
-entering value, or a problem where the right pointer advances by a run — if under-shrinks and the window
-stays invalid. Always write while. It is never wrong and the interviewer will not have to ask.
-369</p></section><section id="page-370"><small>Page 370</small><p>Chapter 13. Sliding Window
-A variant worth knowing, because it is what senior candidates write: instead of shrinking to full validity, shrink
-by exactly one step whenever the window is invalid, so the window length is non-decreasing and best is
-simply the final right - left + 1. It is clever and it produces windows that are not always valid mid-run,
-which makes it hard to explain under pressure. Prefer the while form in an interview and mention the other
-as an aside.
-</p><h3 id="template-three-the-variable-window-for-the-shortest-valid-window-552">Template three: the variable window for the shortest valid window</h3><p>
-Expand right. While the window is valid, record the answer and then shrink from the left. That is the whole
-difference from template two: in the longest template you shrink to escape invalidity and record after; in the
-shortest template you shrink to escape validity and record before.
-def shortest_subarray_with_sum_at_least(nums: list[int], target: int) -&gt; int:
-&quot;&quot;&quot;Length of the shortest subarray with sum &gt;= target. Requires non-negative values.
-Returns 0 when no such subarray exists.&quot;&quot;&quot;
-n = len(nums)
-if n == 0:
-return 0
-left = 0
-total = 0
-best = n + 1
-for right, value in enumerate(nums):
-total += value
-while total &gt;= target:
-best = min(best, right- left + 1)
-total -= nums[left]
-left += 1
-return 0 if best == n + 1 else best
-Swapping the order of record and shrink is the single most common bug in this chapter. Record-after-shrink in
-the shortest template reports a window that has already lost its leftmost element and may no longer satisfy the
-constraint, giving an answer one too short. Record-inside-shrink in the longest template reports an invalid
-window, giving an answer too long. Both bugs pass the sample input surprisingly often.
-Trace, with nums = [2, 3, 1, 2, 4, 3] and target = 7:
-right value total after add shrink steps left after best
-0 2 2 none 0 7
-1 3 5 none 0 7
-2 1 6 none 0 7
-3 2 8 record 4, drop 2 1 4
-4 4 10 record 4, drop 3; record 3, drop 1 3 3
-5 3 9 record 3, drop 2; record 2, drop 4 5 2
-Note the sentinel n + 1 rather than float(&quot;inf&quot;): it keeps the return type an int and makes the &quot;not
-found&quot; branch explicit, which interviewers read as care about the contract.
-370</p></section><section id="page-371"><small>Page 371</small><p>Chapter 13. Sliding Window
-Interview probe. Why is the answer recorded outside the shrink loop for the longest variant but inside it for the
-shortest variant? Strong answer. The candidate windows are the maximal valid ones in the first case and the
-minimal valid ones in the second. In the longest template the loop exits precisely when validity is restored, so the
-window immediately after the loop is the largest valid window ending at right. In the shortest template every iter‐
-ation of the loop is standing on a valid window that is one element smaller than the last, so each is a candidate
-and the last one before validity breaks is the smallest valid window ending at right.
-</p><h3 id="template-four-counting-windows-and-the-at-most-trick-553">Template four: counting windows and the at-most trick</h3><p>
-When the question is &quot;how many subarrays satisfy P&quot;, the two templates above do not apply directly, because
-you must count intervals, not measure one. Run the at-most-k window and use the counting identity: when
-the window [left, right] is the longest valid window ending at right, the number of valid subarrays end‐
-ing at right is exactly right - left + 1, because every start position in [left, right] yields a valid win‐
-dow by monotonicity, and every start before left yields an invalid one.
-def count_subarrays_with_at_most_k_distinct(nums: list[int], k: int) -&gt; int:
-if k &lt; 0:
-return 0
-freq: dict[int, int] = defaultdict(int)
-left = 0
-total = 0
-for right, value in enumerate(nums):
-freq[value] += 1
-while len(freq) &gt; k:
-leaving= nums[left]
-freq[leaving] -= 1
-if freq[leaving] == 0:
-del freq[leaving]
-left += 1
-total += right- left + 1
-return total
+    &quot;&quot;&quot;Length of the longest substring containing at most k distinct characters.&quot;&quot;&quot;
+    if k &lt;= 0 or not s:
+        return 0
+    freq: dict[str, int] = defaultdict(int)
+    left = 0
+    best = 0
+    for right, char in enumerate(s):
+        freq[char] += 1
+        while len(freq) &gt; k:
+            leaving= s[left]
+            freq[leaving] -= 1
+            if freq[leaving] == 0:
+                del freq[leaving]
+            left += 1
+        best = max(best, right- left + 1)
+    return best</code></pre><p>Two details carry the correctness. First, best is updated outside the while, because inside the loop the win‐ dow is by definition still invalid and its length is not a legal candidate. Second, the shrink loop is a while, not an if. With a single-element addition and a predicate that degrades by at most one unit per step, if happens to work; with predicates that can be violated by more than one unit — say a window sum over a large entering value, or a problem where the right pointer advances by a run — if under-shrinks and the window stays invalid. Always write while. It is never wrong and the interviewer will not have to ask.</p><p>369</p></section><section id="page-370"><small>Page 370</small><p>Chapter 13. Sliding Window</p><p>A variant worth knowing, because it is what senior candidates write: instead of shrinking to full validity, shrink by exactly one step whenever the window is invalid, so the window length is non-decreasing and best is simply the final right - left + 1. It is clever and it produces windows that are not always valid mid-run, which makes it hard to explain under pressure. Prefer the while form in an interview and mention the other as an aside.</p><h2 id="template-three-the-variable-window-for-the-shortest-valid-window-552">Template three: the variable window for the shortest valid window</h2><p>Expand right. While the window is valid, record the answer and then shrink from the left. That is the whole difference from template two: in the longest template you shrink to escape invalidity and record after; in the shortest template you shrink to escape validity and record before.</p><pre class="fde-code"><code>def shortest_subarray_with_sum_at_least(nums: list[int], target: int) -&gt; int:
+    &quot;&quot;&quot;Length of the shortest subarray with sum &gt;= target. Requires non-negative values.
+    Returns 0 when no such subarray exists.&quot;&quot;&quot;
+    n = len(nums)
+    if n == 0:
+        return 0
+    left = 0
+    total = 0
+    best = n + 1
+    for right, value in enumerate(nums):
+        total += value
+        while total &gt;= target:
+            best = min(best, right- left + 1)
+            total -= nums[left]
+            left += 1
+    return 0 if best == n + 1 else best</code></pre><p>Swapping the order of record and shrink is the single most common bug in this chapter. Record-after-shrink in the shortest template reports a window that has already lost its leftmost element and may no longer satisfy the constraint, giving an answer one too short. Record-inside-shrink in the longest template reports an invalid window, giving an answer too long. Both bugs pass the sample input surprisingly often.</p><p>Trace, with nums = [2, 3, 1, 2, 4, 3] and target = 7: right value total after add shrink steps left after best 0 2 2 none 0 7 1 3 5 none 0 7 2 1 6 none 0 7 3 2 8 record 4, drop 2 1 4 4 4 10 record 4, drop 3; record 3, drop 1 3 3 5 3 9 record 3, drop 2; record 2, drop 4 5 2 Note the sentinel n + 1 rather than float(&quot;inf&quot;): it keeps the return type an int and makes the &quot;not found&quot; branch explicit, which interviewers read as care about the contract.</p><p>370</p></section><section id="page-371"><small>Page 371</small><p>Chapter 13. Sliding Window</p><p>Interview probe. Why is the answer recorded outside the shrink loop for the longest variant but inside it for the shortest variant? Strong answer. The candidate windows are the maximal valid ones in the first case and the minimal valid ones in the second. In the longest template the loop exits precisely when validity is restored, so the window immediately after the loop is the largest valid window ending at right. In the shortest template every iter‐ ation of the loop is standing on a valid window that is one element smaller than the last, so each is a candidate and the last one before validity breaks is the smallest valid window ending at right.</p><h2 id="template-four-counting-windows-and-the-at-most-trick-553">Template four: counting windows and the at-most trick</h2><p>When the question is &quot;how many subarrays satisfy P&quot;, the two templates above do not apply directly, because you must count intervals, not measure one. Run the at-most-k window and use the counting identity: when the window [left, right] is the longest valid window ending at right, the number of valid subarrays end‐ ing at right is exactly right - left + 1, because every start position in [left, right] yields a valid win‐ dow by monotonicity, and every start before left yields an invalid one.</p><pre class="fde-code"><code>def count_subarrays_with_at_most_k_distinct(nums: list[int], k: int) -&gt; int:
+    if k &lt; 0:
+        return 0
+    freq: dict[int, int] = defaultdict(int)
+    left = 0
+    total = 0
+    for right, value in enumerate(nums):
+        freq[value] += 1
+        while len(freq) &gt; k:
+            leaving= nums[left]
+            freq[leaving] -= 1
+            if freq[leaving] == 0:
+                del freq[leaving]
+            left += 1
+        total += right- left + 1
+    return total
+
 def count_subarrays_with_exactly_k_distinct(nums: list[int], k: int) -&gt; int:
-return (count_subarrays_with_at_most_k_distinct(nums, k)
-- count_subarrays_with_at_most_k_distinct(nums, k- 1))
-</p><h3 id="why-the-subtraction-is-valid-554">Why the subtraction is valid</h3><p>
-Let E(j) be the number of subarrays with exactly j distinct values. Every subarray has some exact count, so
-and likewise A(k-1) sums E(j) for j up to k-1. Subtracting leaves E(k) and nothing else. The identity
-needs only that &quot;exactly j&quot; partitions the subarrays and that &quot;at most k&quot; is the union of the classes up to k —
-no property of distinctness in particular. That is why it generalises: exactly k odd numbers, exactly k ones, sum
-exactly T with non-negative values. &quot;Exactly&quot; is almost never directly windowable, because it is not monotonic
-— a sub-window of a window with exactly k distinct values may have fewer — while &quot;at most&quot; always is. The
-trick converts one non-monotonic problem into two monotonic ones.
-371</p></section><section id="page-372"><small>Page 372</small><p>Chapter 13. Sliding Window
-Interview probe. Why can you not slide a window directly on &quot;exactly k distinct&quot;? Strong answer. The predicate
-is not monotonic under containment. Shrinking a window with exactly k distinct values can drop to k-1, and ex‐
-panding can jump to k+1, so there is no single frontier left for each right and the left pointer would have to
-move both ways. Wrapping it as atMost(k) - atMost(k-1) restores monotonicity in each half. Red flag. Candid‐
-ate maintains two windows simultaneously and tries to keep them in sync in one pass. It can be made to work but
-it is fiddly and almost always buggy under time pressure; two calls to one helper is the answer interviewers want.
-</p><h3 id="the-window-state-and-testing-validity-in-o-1-555">The window state, and testing validity in O(1)</h3><p>
-Everything above is scaffolding. What actually varies between problems is the state you fold elements into and
-how you test validity without scanning the window.
-Constraint State to maintain O(1) validity test
-Sum at least or at most T, values
-non-negative
-running integer sum compare total to T
-At most k distinct elements frequency map len(freq) &lt;= k
-No repeated element frequency map, or last-seen index map freq[entering] &lt;= 1 after
-the bump
-At most k zeros, or at most k flips count of zeros in the window zeros &lt;= k
-Contains all characters of a target frequency deficit map plus missing, a count of charac‐
-ters still short
-missing == 0
-Window is an anagram of a target frequency map plus matched, a count of letters at the
-exact required count
-matched == alphabet_size
-Max minus min at most limit two monotonic deques, Chapter 7 compare deque fronts
-Product at most T, values at least 1 running product compare product to T
-Two entries deserve emphasis because they are what separates a O(n) solution from an O(n * 26) one. For
-the minimum window substring family, maintain a single integer missing counting how many required char‐
-acters are still unmet, and adjust it only when a count crosses the required threshold; do not re-scan the map
-to check coverage. For the anagram family, maintain matched the same way. Both turn the validity test into an
-integer comparison.
-</p><h3 id="keeping-a-distinct-count-honest-556">Keeping a distinct count honest</h3><p>
-The second most common bug in this chapter is a distinct count that drifts. When you decrement a frequency
-during the shrink step you must delete the key, or decrement a separate distinct counter, exactly when the
-count reaches zero — not before, not on every decrement:
-freq[leaving] -= 1
+    return (count_subarrays_with_at_most_k_distinct(nums, k)
+            - count_subarrays_with_at_most_k_distinct(nums, k- 1))</code></pre><h3 id="why-the-subtraction-is-valid-554">Why the subtraction is valid</h3><p>Let E(j) be the number of subarrays with exactly j distinct values. Every subarray has some exact count, so</p><p>and likewise A(k-1) sums E(j) for j up to k-1. Subtracting leaves E(k) and nothing else. The identity needs only that &quot;exactly j&quot; partitions the subarrays and that &quot;at most k&quot; is the union of the classes up to k — no property of distinctness in particular. That is why it generalises: exactly k odd numbers, exactly k ones, sum exactly T with non-negative values. &quot;Exactly&quot; is almost never directly windowable, because it is not monotonic — a sub-window of a window with exactly k distinct values may have fewer — while &quot;at most&quot; always is. The trick converts one non-monotonic problem into two monotonic ones.</p><p>371</p></section><section id="page-372"><small>Page 372</small><p>Chapter 13. Sliding Window</p><p>Interview probe. Why can you not slide a window directly on &quot;exactly k distinct&quot;? Strong answer. The predicate is not monotonic under containment. Shrinking a window with exactly k distinct values can drop to k-1, and ex‐ panding can jump to k+1, so there is no single frontier left for each right and the left pointer would have to move both ways. Wrapping it as atMost(k) - atMost(k-1) restores monotonicity in each half. Red flag. Candid‐ ate maintains two windows simultaneously and tries to keep them in sync in one pass. It can be made to work but it is fiddly and almost always buggy under time pressure; two calls to one helper is the answer interviewers want.</p><h2 id="the-window-state-and-testing-validity-in-o-1-555">The window state, and testing validity in O(1)</h2><p>Everything above is scaffolding. What actually varies between problems is the state you fold elements into and how you test validity without scanning the window. Constraint State to maintain O(1) validity test Sum at least or at most T, values non-negative running integer sum compare total to T At most k distinct elements frequency map len(freq) &lt;= k No repeated element frequency map, or last-seen index map freq[entering] &lt;= 1 after the bump At most k zeros, or at most k flips count of zeros in the window zeros &lt;= k Contains all characters of a target frequency deficit map plus missing, a count of charac‐ ters still short missing == 0 Window is an anagram of a target frequency map plus matched, a count of letters at the exact required count matched == alphabet_size Max minus min at most limit two monotonic deques, Chapter 7 compare deque fronts Product at most T, values at least 1 running product compare product to T Two entries deserve emphasis because they are what separates a O(n) solution from an O(n * 26) one. For the minimum window substring family, maintain a single integer missing counting how many required char‐ acters are still unmet, and adjust it only when a count crosses the required threshold; do not re-scan the map to check coverage. For the anagram family, maintain matched the same way. Both turn the validity test into an integer comparison.</p><h3 id="keeping-a-distinct-count-honest-556">Keeping a distinct count honest</h3><p>The second most common bug in this chapter is a distinct count that drifts. When you decrement a frequency during the shrink step you must delete the key, or decrement a separate distinct counter, exactly when the count reaches zero — not before, not on every decrement:</p><pre class="fde-code"><code>freq[leaving] -= 1
 if freq[leaving] == 0:
-del freq[leaving]
-With a defaultdict the failure is invisible in the data and loud in the answer: keys with value 0 linger,
-len(freq) overcounts, the while loop shrinks too aggressively, and the reported longest window is too short.
-If you prefer a fixed-size array over a dictionary — a 26-slot list for lowercase letters, say — you must keep the
-explicit counter and update it symmetrically:
-372</p></section><section id="page-373"><small>Page 373</small><p>Chapter 13. Sliding Window
-counts[entering] += 1
+    del freq[leaving]</code></pre><p>With a defaultdict the failure is invisible in the data and loud in the answer: keys with value 0 linger, len(freq) overcounts, the while loop shrinks too aggressively, and the reported longest window is too short. If you prefer a fixed-size array over a dictionary — a 26-slot list for lowercase letters, say — you must keep the explicit counter and update it symmetrically:</p><p>372</p></section><section id="page-373"><small>Page 373</small><p>Chapter 13. Sliding Window</p><pre class="fde-code"><code>counts[entering] += 1
 if counts[entering] == 1:
-distinct += 1
+    distinct += 1
 counts[leaving] -= 1
 if counts[leaving] == 0:
-distinct -= 1
-Both directions, both guarded by a comparison against the boundary value. Write them adjacent to each other
-so the symmetry is visible to the interviewer reading your screen.
-</p><h3 id="why-the-nested-loop-is-still-linear-557">Why the nested loop is still linear</h3><p>
-The code has a for containing a while, which reads as O(n^2). It is not, and you should be ready to defend
-that in one breath.
-The argument is amortised, in the aggregate form. left and right each start at 0, never decrease, and never
-exceed n. right advances exactly n times, once per outer iteration. left advances once per iteration of the
-inner while, across the entire run, so the total number of inner iterations over the whole algorithm is at most
-n — not per outer iteration, but in total. Total pointer movement is at most 2n, each move costs O(1) given
-the state table above, so the algorithm is O(n). Equivalently: every element enters the window exactly once
-and leaves at most once, and the work is O(1) per entry and per exit.
-Space is O(1) for sum and counter states, O(k) for a frequency map bounded by the constraint, O(min(n,
-sigma)) for a frequency map over an alphabet of size sigma, and O(k) for a deque in a fixed window of size
-k. For the counting template, note that total can reach roughly n^2 / 2 for n around 10^5, which
-overflows 32-bit integers — Python is safe, Java and C++ need long. Mention it; it is a cheap signal of
-production instincts.
-Interview probe. Your loop is nested. Convince me it is not quadratic. Strong answer. The inner loop is not
-bounded per outer iteration, it is bounded in total. left only ever increases and stops at n, so summed over the
-whole run the inner loop body executes at most n times regardless of how it is distributed. One outer step can
-trigger many shrinks, but then later steps trigger none. The bound is on total pointer movement, 2n moves at
-O(1) each. Red flag. Candidate says &quot;the inner loop is usually short&quot; or &quot;on average it is small&quot;. That is a hand-
-wave about inputs, not a bound. The correct argument is a potential or aggregate argument about monotone
-pointers and holds on every input.
-</p><h3 id="how-to-read-this-problem-set-558">How to read this problem set</h3><p>
-Every problem below is labelled with the template it instantiates and with its window state — the few vari‐
-ables that summarise everything inside [left, right]. Under interview pressure you are not inventing an al‐
-gorithm, you are choosing a template and then deciding what the state is. Get those two right and the code
-writes itself.
-373</p></section><section id="page-374"><small>Page 374</small><p>Chapter 13. Sliding Window
-Template Loop shape Answer taken Window state is
-Fixed window add right, drop right - k, no inner
-loop
-after each full window a sum, or a frequency table plus a
-match counter
-Longest valid
-window
-grow right, while invalid shrink left after the shrink, right -
-left + 1
-whatever makes &quot;valid&quot; checkable in
-O(1)
-Shortest valid
-window
-grow right, while valid shrink left inside the shrink loop a have-and-need counter
-At most k, count‐
-ing
-longest-window loop, but add right
-- left + 1
-accumulated every step same as longest, plus a running
-count
-window problem
-is the window
-length given
-yes
-no
-asked for longest
-or shortest
-fixed window
-longest valid
-shortest valid
-count subarrays
-grow then shrink while
-invalid
-grow then shrink while
-valid
-at most k then subtract
-state is sum or
-frequency map
-Figure 13.2 — How to read this problem set
-</p><h3 id="p1-maximum-sum-of-a-fixed-size-subarray-easy-559">P1. Maximum sum of a fixed-size subarray — Easy</h3><p>
-Pattern. Fixed sliding window
-Template. Fixed window. Window state. one integer, the running sum.
-Frequency. Very common · phone screens everywhere, warm-up at large product and cloud companies
-374</p></section><section id="page-375"><small>Page 375</small><p>Chapter 13. Sliding Window
-Problem. Given nums of length n and an integer k with 1 &lt;= k &lt;= n, return the largest sum of any contigu‐
-ous subarray of exactly k elements.
-Brute force. Sum every window from scratch: O(n k) time, O(1) space.
-Insight. Consecutive windows share k - 1 elements, so a window is obtained from its predecessor by one
-addition and one subtraction.
-Solution.
-def max_fixed_window_sum(nums: list[int], k: int) -&gt; int:
-if k &lt;= 0 or k &gt; len(nums):
-raise ValueError(&quot;k must be between 1 and len(nums)&quot;)
-window = sum(nums[:k])
-best = window
-for right in range(k, len(nums)):
-window += nums[right] - nums[right- k]
-best = max(best, window)
-return best
-Complexity. Time O(n), space O(1). One pass dominates; the prefix sum of the first window is the only
-setup.
-Edge cases. k == n gives one window; all negatives means the answer is negative, so never initialise best to
-zero.
-Follow-ups.
-•
-•
-Return the starting index too, not just the sum.
-Streaming input where n is unknown: same code, the state is already O(1).
-</p><h3 id="p2-maximum-average-subarray-of-size-k-easy-560">P2. Maximum average subarray of size k — Easy</h3><p>
-Pattern. Fixed sliding window
-Template. Fixed window. Window state. running sum.
-Frequency. Very common · phone screens, data engineering rounds
-Problem. Return the maximum average value of any contiguous subarray of length exactly k, as a float.
-Brute force. Average every window: O(n k).
-Insight. The divisor k is constant, so maximising the average is maximising the sum. Divide once at the end
-— dividing inside the loop invites floating-point drift and buys nothing.
-Solution.
-def max_average_subarray(nums: list[int], k: int) -&gt; float:
-window = sum(nums[:k])
-best = window
-for right in range(k, len(nums)):
-window += nums[right] - nums[right- k]
-best = max(best, window)
-return best / k
-Complexity. Time O(n), space O(1).
-Edge cases. k == len(nums); negative values, where the answer is a negative average.
-375</p></section><section id="page-376"><small>Page 376</small><p>Chapter 13. Sliding Window
-Follow-ups.
-•
-Maximum average of any subarray of length at least k — that is binary search on the answer, not a win‐
-dow; say so rather than forcing a window onto it.
-Interview probe. Why not keep a prefix-sum array instead of a rolling sum? Strong answer. It works and is also
-O(n) time, but it costs O(n) extra space for no benefit when the window length is fixed. Prefix sums earn their
-space when you need arbitrary range queries or when negatives break the window monotonicity, as in P3&#x27;s follow-
-up.
-</p><h3 id="p3-minimum-size-subarray-with-sum-at-least-a-target-medium-561">P3. Minimum size subarray with sum at least a target — Medium</h3><p>
-Pattern. Shortest valid window
-Template. Shortest window. Window state. running sum.
-Frequency. Very common · large product companies, cloud infrastructure, quant-adjacent screens
-Problem. Given target &gt; 0 and an array of positive integers, return the length of the shortest contiguous
-subarray whose sum is &gt;= target, or 0 if none exists.
-Brute force. Try every start, extend until the sum reaches the target: O(n^2).
-Insight. With all elements positive, extending right only increases the sum and moving left only decreases it.
-So once a window is valid, shrinking from the left is the only way to improve, and the left pointer never needs
-to go backwards.
-Solution.
-def min_subarray_len(target: int, nums: list[int]) -&gt; int:
-left = 0
-window = 0
-best = len(nums) + 1
-for right, value in enumerate(nums):
-window += value
-while window &gt;= target:
-best = min(best, right- left + 1)
-window -= nums[left]
-left += 1
-return 0 if best == len(nums) + 1 else best
-Complexity. Time O(n) — each index is added once and removed once — space O(1).
-Edge cases. Empty array; no subarray reaches the target; a single element already &gt;= target.
-Follow-ups.
-•
-•
-Negatives allowed. The window breaks: adding an element can decrease the sum, so shrinking is no
-longer guaranteed to help. The expected answer is prefix sums plus a monotonic deque, O(n), or prefix
-sums in a sorted structure, O(n log n). Say the precondition out loud before you code.
-Shortest subarray with sum exactly target: prefix sums in a hash map.
-</p><h3 id="p4-longest-substring-without-repeating-characters-medium-562">P4. Longest substring without repeating characters — Medium</h3><p>
-Pattern. Longest valid window
-Template. Longest window. Window state. last-seen index per character.
-Frequency. Very common · essentially every large technology company
-376</p></section><section id="page-377"><small>Page 377</small><p>Chapter 13. Sliding Window
-Problem. Return the length of the longest substring of s containing no repeated character.
-Brute force. Check every substring for uniqueness with a set: O(n^2) at best, O(n^3) naively.
-Insight. When you meet a duplicate of a character last seen at index j, every window starting at or before j
-is dead. Jump left straight to j + 1 instead of removing characters one at a time.
-Solution.
-def longest_unique_substring(s: str) -&gt; int:
-last_seen: dict[str, int] = {}
-left = 0
-best = 0
-for right, ch in enumerate(s):
-previous= last_seen.get(ch,
--1)
-if previous &gt;= left:
-left = previous + 1
-last_seen[ch] = right
-best = max(best, right- left + 1)
-return best
-Complexity. Time O(n), space O(min(n, alphabet)).
-Edge cases. Empty string returns 0; all characters identical returns 1; the guard previous &gt;= left is essen‐
-tial, otherwise a stale index drags left backwards.
-Follow-ups.
-•
-•
-Return the substring itself: track the best left index.
-The counter version — shrink one character at a time while the count of s[right] exceeds one — is
-equally accepted and easier to get right. Use it if the jump version feels risky.
-Red flag. Candidate writes left = last_seen[ch] + 1 without the &gt;= left guard, then cannot explain why
-&quot;abba&quot; returns 3 instead of 2. The left pointer moving backwards is the single most common sliding-window bug.
-</p><h3 id="p5-longest-substring-with-at-most-k-distinct-characters-medium-563">P5. Longest substring with at most k distinct characters — Medium</h3><p>
-Pattern. Longest valid window
-Template. Longest window. Window state. character to count map; len(map) is the distinct count.
-Frequency. Very common · large product companies, search and ads teams
-Problem. Return the length of the longest substring of s containing at most k distinct characters. k may be
-0.
-Brute force. Every substring, count distinct: O(n^2).
-Insight. &quot;At most&quot; is monotone: if a window is valid, every sub-window is valid. That is exactly the precondi‐
-tion the longest-window template needs, so the invalidity test is one comparison, len(counts) &gt; k.
-Solution.
-from collections import defaultdict
+    distinct -= 1</code></pre><p>Both directions, both guarded by a comparison against the boundary value. Write them adjacent to each other so the symmetry is visible to the interviewer reading your screen.</p><h2 id="why-the-nested-loop-is-still-linear-557">Why the nested loop is still linear</h2><p>The code has a for containing a while, which reads as O(n^2). It is not, and you should be ready to defend that in one breath.</p><p>The argument is amortised, in the aggregate form. left and right each start at 0, never decrease, and never exceed n. right advances exactly n times, once per outer iteration. left advances once per iteration of the inner while, across the entire run, so the total number of inner iterations over the whole algorithm is at most n — not per outer iteration, but in total. Total pointer movement is at most 2n, each move costs O(1) given the state table above, so the algorithm is O(n). Equivalently: every element enters the window exactly once and leaves at most once, and the work is O(1) per entry and per exit.</p><p>Space is O(1) for sum and counter states, O(k) for a frequency map bounded by the constraint, O(min(n, sigma)) for a frequency map over an alphabet of size sigma, and O(k) for a deque in a fixed window of size k. For the counting template, note that total can reach roughly n^2 / 2 for n around 10^5, which overflows 32-bit integers — Python is safe, Java and C++ need long. Mention it; it is a cheap signal of production instincts.</p><p>Interview probe. Your loop is nested. Convince me it is not quadratic. Strong answer. The inner loop is not bounded per outer iteration, it is bounded in total. left only ever increases and stops at n, so summed over the whole run the inner loop body executes at most n times regardless of how it is distributed. One outer step can trigger many shrinks, but then later steps trigger none. The bound is on total pointer movement, 2n moves at O(1) each. Red flag. Candidate says &quot;the inner loop is usually short&quot; or &quot;on average it is small&quot;. That is a hand- wave about inputs, not a bound. The correct argument is a potential or aggregate argument about monotone pointers and holds on every input.</p><h2 id="how-to-read-this-problem-set-558">How to read this problem set</h2><p>Every problem below is labelled with the template it instantiates and with its window state — the few vari‐ ables that summarise everything inside [left, right]. Under interview pressure you are not inventing an al‐ gorithm, you are choosing a template and then deciding what the state is. Get those two right and the code writes itself.</p><p>373</p></section><section id="page-374"><small>Page 374</small><p>Chapter 13. Sliding Window Template Loop shape Answer taken Window state is Fixed window add right, drop right - k, no inner loop after each full window a sum, or a frequency table plus a match counter</p><p>Longest valid window grow right, while invalid shrink left after the shrink, right - left + 1 whatever makes &quot;valid&quot; checkable in O(1)</p><p>Shortest valid window grow right, while valid shrink left inside the shrink loop a have-and-need counter At most k, count‐ ing longest-window loop, but add right - left + 1 accumulated every step same as longest, plus a running count</p><p>window problem</p><p>is the window length given</p><p>yes no</p><p>asked for longest or shortest</p><p>fixed window longest valid shortest valid count subarrays</p><p>grow then shrink while invalid grow then shrink while valid at most k then subtract</p><p>state is sum or frequency map</p><p>Figure 13.2 — How to read this problem set</p><h3 id="p1-maximum-sum-of-a-fixed-size-subarray-easy-559">P1. Maximum sum of a fixed-size subarray — Easy</h3><p>Pattern. Fixed sliding window</p><p>Template. Fixed window. Window state. one integer, the running sum.</p><p>Frequency. Very common · phone screens everywhere, warm-up at large product and cloud companies</p><p>374</p></section><section id="page-375"><small>Page 375</small><p>Chapter 13. Sliding Window</p><p>Problem. Given nums of length n and an integer k with 1 &lt;= k &lt;= n, return the largest sum of any contigu‐ ous subarray of exactly k elements.</p><p>Brute force. Sum every window from scratch: O(n k) time, O(1) space.</p><p>Insight. Consecutive windows share k - 1 elements, so a window is obtained from its predecessor by one addition and one subtraction.</p><p>Solution.</p><pre class="fde-code"><code>def max_fixed_window_sum(nums: list[int], k: int) -&gt; int:
+    if k &lt;= 0 or k &gt; len(nums):
+        raise ValueError(&quot;k must be between 1 and len(nums)&quot;)
+    window = sum(nums[:k])
+    best = window
+    for right in range(k, len(nums)):
+        window += nums[right] - nums[right- k]
+        best = max(best, window)
+    return best</code></pre><p>Complexity. Time O(n), space O(1). One pass dominates; the prefix sum of the first window is the only setup.</p><p>Edge cases. k == n gives one window; all negatives means the answer is negative, so never initialise best to zero.</p><p>Follow-ups.</p><p>• • Return the starting index too, not just the sum. Streaming input where n is unknown: same code, the state is already O(1).</p><h3 id="p2-maximum-average-subarray-of-size-k-easy-560">P2. Maximum average subarray of size k — Easy</h3><p>Pattern. Fixed sliding window</p><p>Template. Fixed window. Window state. running sum.</p><p>Frequency. Very common · phone screens, data engineering rounds</p><p>Problem. Return the maximum average value of any contiguous subarray of length exactly k, as a float.</p><p>Brute force. Average every window: O(n k).</p><p>Insight. The divisor k is constant, so maximising the average is maximising the sum. Divide once at the end — dividing inside the loop invites floating-point drift and buys nothing.</p><p>Solution.</p><pre class="fde-code"><code>def max_average_subarray(nums: list[int], k: int) -&gt; float:
+    window = sum(nums[:k])
+    best = window
+    for right in range(k, len(nums)):
+        window += nums[right] - nums[right- k]
+        best = max(best, window)
+    return best / k</code></pre><p>Complexity. Time O(n), space O(1).</p><p>Edge cases. k == len(nums); negative values, where the answer is a negative average.</p><p>375</p></section><section id="page-376"><small>Page 376</small><p>Chapter 13. Sliding Window</p><p>Follow-ups.</p><p>• Maximum average of any subarray of length at least k — that is binary search on the answer, not a win‐ dow; say so rather than forcing a window onto it.</p><p>Interview probe. Why not keep a prefix-sum array instead of a rolling sum? Strong answer. It works and is also O(n) time, but it costs O(n) extra space for no benefit when the window length is fixed. Prefix sums earn their space when you need arbitrary range queries or when negatives break the window monotonicity, as in P3&#x27;s follow- up.</p><h3 id="p3-minimum-size-subarray-with-sum-at-least-a-target-medium-561">P3. Minimum size subarray with sum at least a target — Medium</h3><p>Pattern. Shortest valid window</p><p>Template. Shortest window. Window state. running sum.</p><p>Frequency. Very common · large product companies, cloud infrastructure, quant-adjacent screens</p><p>Problem. Given target &gt; 0 and an array of positive integers, return the length of the shortest contiguous subarray whose sum is &gt;= target, or 0 if none exists.</p><p>Brute force. Try every start, extend until the sum reaches the target: O(n^2).</p><p>Insight. With all elements positive, extending right only increases the sum and moving left only decreases it. So once a window is valid, shrinking from the left is the only way to improve, and the left pointer never needs to go backwards.</p><p>Solution.</p><pre class="fde-code"><code>def min_subarray_len(target: int, nums: list[int]) -&gt; int:
+    left = 0
+    window = 0
+    best = len(nums) + 1
+    for right, value in enumerate(nums):
+        window += value
+        while window &gt;= target:
+            best = min(best, right- left + 1)
+            window -= nums[left]
+            left += 1
+    return 0 if best == len(nums) + 1 else best</code></pre><p>Complexity. Time O(n) — each index is added once and removed once — space O(1).</p><p>Edge cases. Empty array; no subarray reaches the target; a single element already &gt;= target.</p><p>Follow-ups.</p><p>•</p><p>• Negatives allowed. The window breaks: adding an element can decrease the sum, so shrinking is no longer guaranteed to help. The expected answer is prefix sums plus a monotonic deque, O(n), or prefix sums in a sorted structure, O(n log n). Say the precondition out loud before you code. Shortest subarray with sum exactly target: prefix sums in a hash map.</p><h3 id="p4-longest-substring-without-repeating-characters-medium-562">P4. Longest substring without repeating characters — Medium</h3><p>Pattern. Longest valid window</p><p>Template. Longest window. Window state. last-seen index per character.</p><p>Frequency. Very common · essentially every large technology company</p><p>376</p></section><section id="page-377"><small>Page 377</small><p>Chapter 13. Sliding Window</p><p>Problem. Return the length of the longest substring of s containing no repeated character.</p><p>Brute force. Check every substring for uniqueness with a set: O(n^2) at best, O(n^3) naively.</p><p>Insight. When you meet a duplicate of a character last seen at index j, every window starting at or before j is dead. Jump left straight to j + 1 instead of removing characters one at a time.</p><p>Solution.</p><pre class="fde-code"><code>def longest_unique_substring(s: str) -&gt; int:
+    last_seen: dict[str, int] = {}
+    left = 0
+    best = 0
+    for right, ch in enumerate(s):
+        previous= last_seen.get(ch,
+                                     -1)
+        if previous &gt;= left:
+            left = previous + 1
+        last_seen[ch] = right
+        best = max(best, right- left + 1)
+    return best</code></pre><p>Complexity. Time O(n), space O(min(n, alphabet)).</p><p>Edge cases. Empty string returns 0; all characters identical returns 1; the guard previous &gt;= left is essen‐ tial, otherwise a stale index drags left backwards.</p><p>Follow-ups.</p><p>• • Return the substring itself: track the best left index. The counter version — shrink one character at a time while the count of s[right] exceeds one — is equally accepted and easier to get right. Use it if the jump version feels risky.</p><p>Red flag. Candidate writes left = last_seen[ch] + 1 without the &gt;= left guard, then cannot explain why &quot;abba&quot; returns 3 instead of 2. The left pointer moving backwards is the single most common sliding-window bug.</p><h3 id="p5-longest-substring-with-at-most-k-distinct-characters-medium-563">P5. Longest substring with at most k distinct characters — Medium</h3><p>Pattern. Longest valid window</p><p>Template. Longest window. Window state. character to count map; len(map) is the distinct count.</p><p>Frequency. Very common · large product companies, search and ads teams</p><p>Problem. Return the length of the longest substring of s containing at most k distinct characters. k may be 0.</p><p>Brute force. Every substring, count distinct: O(n^2).</p><p>Insight. &quot;At most&quot; is monotone: if a window is valid, every sub-window is valid. That is exactly the precondi‐ tion the longest-window template needs, so the invalidity test is one comparison, len(counts) &gt; k.</p><p>Solution.</p><pre class="fde-code"><code>from collections import defaultdict
+
 def longest_k_distinct(s: str, k: int) -&gt; int:
-if k &lt;= 0 or not s:
-return 0
-counts: dict[str, int] = defaultdict(int)
-left = 0
-best = 0
-377</p></section><section id="page-378"><small>Page 378</small><p>Chapter 13. Sliding Window
-for right, ch in enumerate(s):
-counts[ch] += 1
-while len(counts) &gt; k:
-leaving= s[left]
-counts[leaving] -= 1
-if counts[leaving] == 0:
-del counts[leaving]
-left += 1
-best = max(best, right- left + 1)
-return best
-Complexity. Time O(n), space O(k).
-Edge cases. k == 0; k &gt;= len(set(s)) returns len(s); deleting the key at count zero is what keeps
-len(counts) truthful.
-Follow-ups.
-•
-•
-At most two distinct is the same function with k = 2, asked as a standalone question. Do not write a
-special-cased two-variable version; the interviewer wants the general one.
-Exactly k distinct: see P12.
-</p><h3 id="p6-fruit-into-baskets-medium-564">P6. Fruit into baskets — Medium</h3><p>
-Pattern. Longest valid window
-Template. Longest window. Window state. fruit type to count map, capped at two keys.
-Frequency. Common · large product companies, often as a &quot;can you see through the story&quot; test
-Problem. Trees in a row, fruits[i] is the type on tree i. You carry two baskets, each holding one type, and
-must pick from a contiguous run of trees. Return the maximum number of fruits.
-Brute force. Every start, extend while at most two types appear: O(n^2).
-Insight. Two baskets means at most two distinct values in a contiguous window — this is P5 with k = 2 and a
-story wrapped around it. Recognising the disguise is the whole question.
-Solution.
-def total_fruit(fruits: list[int]) -&gt; int:
-counts: dict[int, int] = {}
-left = 0
-best = 0
-for right, kind in enumerate(fruits):
-counts[kind] = counts.get(kind, 0) + 1
-while len(counts) &gt; 2:
-leaving= fruits[left]
-counts[leaving] -= 1
-if counts[leaving] == 0:
-del counts[leaving]
-left += 1
-best = max(best, right- left + 1)
-return best
-Complexity. Time O(n), space O(1) — the map holds at most three keys mid-shrink.
-Edge cases. One or two trees; all trees the same type.
-Follow-ups.
-•
-m baskets — change the constant to k and you have P5 verbatim.
-378</p></section><section id="page-379"><small>Page 379</small><p>Chapter 13. Sliding Window
-•
-Report the two chosen types as well as the count.
-</p><h3 id="p7-permutation-of-a-pattern-in-a-string-and-all-anagram-start-indices-medium-565">P7. Permutation of a pattern in a string, and all anagram start indices — Medium</h3><p>
-Pattern. Fixed window over a frequency map
-Template. Fixed window. Window state. a 26-slot count array plus a matches counter of slots that already
-equal the target.
-Frequency. Very common · large product companies, systems teams
-Problem. Given pattern and text over lowercase letters, (a) decide whether any substring of text is a per‐
-mutation of pattern, and (b) return the start indices of all such substrings. Both are the same problem; only
-the return differs.
-Brute force. Sort or count every window of length len(pattern): O(n m log m) or O(n m).
-Insight. The window length is fixed, so the frequency table changes by one increment and one decrement per
-step. Comparing two 26-slot arrays each step is O(26) and passes, but keeping a matches counter makes the
-validity check O(1).
-Solution. One template, both answers.
-def anagram_start_indices(text: str, pattern: str) -&gt; list[int]:
-m, n = len(pattern), len(text)
-if m == 0 or m &gt; n:
-return []
-need = [0] * 26
-window = [0] * 26
-for ch in pattern:
-need[ord(ch) - 97] += 1
-matches = sum(1 for i in range(26) if need[i] == 0)
-result: list[int] = []
-for right, ch in enumerate(text):
-index = ord(ch) - 97
-window[index] += 1
-if window[index] == need[index]:
-matches += 1
-elif window[index] == need[index] + 1:
-matches -= 1
-if right &gt;= m:
-out = ord(text[right- m]) - 97
-window[out] -= 1
-if window[out] == need[out]:
-matches += 1
-elif window[out] == need[out] - 1:
-matches -= 1
-if right &gt;= m- 1 and matches == 26:
-result.append(right- m + 1)
-return result
+    if k &lt;= 0 or not s:
+        return 0
+    counts: dict[str, int] = defaultdict(int)
+    left = 0
+    best = 0</code></pre><p>377</p></section><section id="page-378"><small>Page 378</small><p>Chapter 13. Sliding Window</p><pre class="fde-code"><code>    for right, ch in enumerate(s):
+        counts[ch] += 1
+        while len(counts) &gt; k:
+            leaving= s[left]
+            counts[leaving] -= 1
+            if counts[leaving] == 0:
+                del counts[leaving]
+            left += 1
+        best = max(best, right- left + 1)
+    return best</code></pre><p>Complexity. Time O(n), space O(k).</p><p>Edge cases. k == 0; k &gt;= len(set(s)) returns len(s); deleting the key at count zero is what keeps len(counts) truthful.</p><p>Follow-ups.</p><p>•</p><p>• At most two distinct is the same function with k = 2, asked as a standalone question. Do not write a special-cased two-variable version; the interviewer wants the general one. Exactly k distinct: see P12.</p><h3 id="p6-fruit-into-baskets-medium-564">P6. Fruit into baskets — Medium</h3><p>Pattern. Longest valid window</p><p>Template. Longest window. Window state. fruit type to count map, capped at two keys.</p><p>Frequency. Common · large product companies, often as a &quot;can you see through the story&quot; test</p><p>Problem. Trees in a row, fruits[i] is the type on tree i. You carry two baskets, each holding one type, and must pick from a contiguous run of trees. Return the maximum number of fruits.</p><p>Brute force. Every start, extend while at most two types appear: O(n^2).</p><p>Insight. Two baskets means at most two distinct values in a contiguous window — this is P5 with k = 2 and a story wrapped around it. Recognising the disguise is the whole question.</p><p>Solution.</p><pre class="fde-code"><code>def total_fruit(fruits: list[int]) -&gt; int:
+    counts: dict[int, int] = {}
+    left = 0
+    best = 0
+    for right, kind in enumerate(fruits):
+        counts[kind] = counts.get(kind, 0) + 1
+        while len(counts) &gt; 2:
+            leaving= fruits[left]
+            counts[leaving] -= 1
+            if counts[leaving] == 0:
+                del counts[leaving]
+            left += 1
+        best = max(best, right- left + 1)
+    return best</code></pre><p>Complexity. Time O(n), space O(1) — the map holds at most three keys mid-shrink.</p><p>Edge cases. One or two trees; all trees the same type.</p><p>Follow-ups.</p><p>• m baskets — change the constant to k and you have P5 verbatim.</p><p>378</p></section><section id="page-379"><small>Page 379</small><p>Chapter 13. Sliding Window</p><p>• Report the two chosen types as well as the count.</p><h3 id="p7-permutation-of-a-pattern-in-a-string-and-all-anagram-start-indices-medium-565">P7. Permutation of a pattern in a string, and all anagram start indices — Medium</h3><p>Pattern. Fixed window over a frequency map</p><p>Template. Fixed window. Window state. a 26-slot count array plus a matches counter of slots that already equal the target.</p><p>Frequency. Very common · large product companies, systems teams</p><p>Problem. Given pattern and text over lowercase letters, (a) decide whether any substring of text is a per‐ mutation of pattern, and (b) return the start indices of all such substrings. Both are the same problem; only the return differs.</p><p>Brute force. Sort or count every window of length len(pattern): O(n m log m) or O(n m).</p><p>Insight. The window length is fixed, so the frequency table changes by one increment and one decrement per step. Comparing two 26-slot arrays each step is O(26) and passes, but keeping a matches counter makes the validity check O(1).</p><p>Solution. One template, both answers.</p><pre class="fde-code"><code>def anagram_start_indices(text: str, pattern: str) -&gt; list[int]:
+    m, n = len(pattern), len(text)
+    if m == 0 or m &gt; n:
+        return []
+    need = [0] * 26
+    window = [0] * 26
+    for ch in pattern:
+        need[ord(ch) - 97] += 1
+    matches = sum(1 for i in range(26) if need[i] == 0)
+    result: list[int] = []
+    for right, ch in enumerate(text):
+        index = ord(ch) - 97
+        window[index] += 1
+        if window[index] == need[index]:
+            matches += 1
+        elif window[index] == need[index] + 1:
+            matches -= 1
+        if right &gt;= m:
+            out = ord(text[right- m]) - 97
+            window[out] -= 1
+            if window[out] == need[out]:
+                matches += 1
+            elif window[out] == need[out] - 1:
+                matches -= 1
+        if right &gt;= m- 1 and matches == 26:
+            result.append(right- m + 1)
+    return result
+
 def contains_permutation(text: str, pattern: str) -&gt; bool:
-return len(anagram_start_indices(text, pattern)) &gt; 0
-Complexity. Time O(n), space O(1). For the boolean version, return early at the first match so it is O(n) time
-and no output space.
-Edge cases. len(pattern) &gt; len(text); repeated letters in the pattern; a Unicode alphabet, where you swap
-the array for a dict and compare matches against len(need).
-379</p></section><section id="page-380"><small>Page 380</small><p>Chapter 13. Sliding Window
-Follow-ups.
-•
-•
-Unicode or arbitrary tokens: dict-based counts, same structure.
-Count of anagram substrings rather than their positions.
-</p><h3 id="p8-longest-repeating-character-replacement-medium-566">P8. Longest repeating character replacement — Medium</h3><p>
-Pattern. Longest valid window
-Template. Longest window. Window state. count map plus max_count, the frequency of the most common
-character seen in any window so far.
-Frequency. Very common · large product companies, and a favourite follow-up question
-Problem. You may change at most k characters of s to any letter. Return the length of the longest substring
-of a single repeated character achievable.
-Brute force. For every substring, cost equals length minus the top frequency; check all: O(n^2) with rolling
-counts.
-Insight. A window is feasible when length - max_count &lt;= k. The replacements needed are exactly the non-
-majority characters.
-Solution.
-from collections import defaultdict
+    return len(anagram_start_indices(text, pattern)) &gt; 0</code></pre><p>Complexity. Time O(n), space O(1). For the boolean version, return early at the first match so it is O(n) time and no output space.</p><p>Edge cases. len(pattern) &gt; len(text); repeated letters in the pattern; a Unicode alphabet, where you swap the array for a dict and compare matches against len(need).</p><p>379</p></section><section id="page-380"><small>Page 380</small><p>Chapter 13. Sliding Window</p><p>Follow-ups.</p><p>• • Unicode or arbitrary tokens: dict-based counts, same structure. Count of anagram substrings rather than their positions.</p><h3 id="p8-longest-repeating-character-replacement-medium-566">P8. Longest repeating character replacement — Medium</h3><p>Pattern. Longest valid window</p><p>Template. Longest window. Window state. count map plus max_count, the frequency of the most common character seen in any window so far.</p><p>Frequency. Very common · large product companies, and a favourite follow-up question</p><p>Problem. You may change at most k characters of s to any letter. Return the length of the longest substring of a single repeated character achievable.</p><p>Brute force. For every substring, cost equals length minus the top frequency; check all: O(n^2) with rolling counts.</p><p>Insight. A window is feasible when length - max_count &lt;= k. The replacements needed are exactly the non- majority characters.</p><p>Solution.</p><pre class="fde-code"><code>from collections import defaultdict
+
 def character_replacement(s: str, k: int) -&gt; int:
-counts: dict[str, int] = defaultdict(int)
-left = 0
-max_count= 0
-best = 0
-for right, ch in enumerate(s):
-counts[ch] += 1
-max_count= max(max_count, counts[ch])
-while (right- left + 1) - max_count &gt; k:
-counts[s[left]] -= 1
-left += 1
-max_count= max(counts.values())
-best = max(best, right- left + 1)
-return best
-Complexity. Time O(26 n) as written, O(n) if you drop the recompute. Space O(26).
-The subtle point. max_count is never decreased in the popular version of this solution, and the answer is still
-correct: best can only grow when a window genuinely beats the previous record, and a stale-high max_count
-only ever makes the code shrink less, never report a window it has not justified. Dropping the recompute turns
-the while into a single if and the window never shrinks. Both pass. Under interview conditions, write the
-recompute — it is obviously correct in O(26) per shrink — then offer the stale- max_count optimisation and
-explain why it is safe. That answer separates people.
-Edge cases. k &gt;= len(s) returns len(s); k == 0 degenerates to the longest run.
-Follow-ups.
-•
-•
-Binary strings with at most k flips of zeros — the same template with a zero counter.
-Return the actual substring.
-380</p></section><section id="page-381"><small>Page 381</small><p>Chapter 13. Sliding Window
-</p><h3 id="p9-longest-subarray-of-ones-after-deleting-one-element-medium-567">P9. Longest subarray of ones after deleting one element — Medium</h3><p>
-Pattern. Longest valid window
-Template. Longest window. Window state. count of zeros inside the window.
-Frequency. Common · large product companies, embedded and systems screens
-Problem. Given a binary array, you must delete exactly one element. Return the length of the longest run of
-ones in the resulting array.
-Brute force. Delete each index and scan: O(n^2).
-Insight. Deleting one element is the same as allowing at most one zero inside the window and then not
-counting it. So the answer is the largest right - left — window size minus one — over all windows con‐
-taining at most one zero. The forced deletion is handled for free: the all-ones case returns n - 1 because you
-still subtract one.
-Solution.
-def longest_ones_after_one_deletion(nums: list[int]) -&gt; int:
-left = 0
-zeros = 0
-best = 0
-for right, value in enumerate(nums):
-if value == 0:
-zeros += 1
-while zeros &gt; 1:
-if nums[left] == 0:
-zeros -= 1
-left += 1
-best = max(best, right- left)
-return best
-Complexity. Time O(n), space O(1).
-Edge cases. All ones returns n - 1; all zeros returns 0; single element returns 0.
-Follow-ups.
-•
-Delete at most k elements: allow k zeros and subtract min(zeros, k), or return right - left + 1 - k
-•
-guarded at zero.
-Circular array: run the window over the doubled array with a length cap.
-</p><h3 id="p10-maximum-points-from-cards-taken-from-either-end-medium-568">P10. Maximum points from cards taken from either end — Medium</h3><p>
-Pattern. Fixed window on the complement
-Template. Fixed window. Window state. sum of the untaken middle block.
-Frequency. Common · large product companies, game and ads teams
-Problem. Given cards and an integer k &lt;= len(cards), take exactly k cards, each from the front or the
-back. Maximise the total taken.
-Brute force. Recursion over front-or-back choices: 2^k branches, or O(k^2) with memoisation across the
-split.
-Insight. Whatever you take, the cards you leave behind are one contiguous block of length n - k. Maximising
-what you take is minimising that block. A choose-from-both-ends problem becomes a fixed window — this
-reframing is the entire question and is hard to see cold, so memorise it.
-381</p></section><section id="page-382"><small>Page 382</small><p>Chapter 13. Sliding Window
-Solution.
-def max_points_from_cards(cards: list[int], k: int) -&gt; int:
-n = len(cards)
-total = sum(cards)
-remaining= n- k
-if remaining== 0:
-return total
-window = sum(cards[:remaining])
-min_middle= window
-for right in range(remaining, n):
-window += cards[right] - cards[right- remaining]
-min_middle= min(min_middle, window)
-return total- min_middle
-Complexity. Time O(n), space O(1). The two-prefix-sums solution is also accepted and also O(n); the com‐
-plement window uses less code and no extra array.
-Edge cases. k == n takes everything; k == 0 returns 0; all values positive is given, but the code does not
-rely on it.
-Follow-ups.
-•
-•
-You may take at most k, not exactly k, and values may be negative.
-Both players alternate and play optimally — that is interval DP, not a window. Say so.
-</p><h3 id="p11-count-of-subarrays-with-product-less-than-k-medium-569">P11. Count of subarrays with product less than k — Medium</h3><p>
-Pattern. At most k, counting
-Template. Counting window. Window state. running product.
-Frequency. Common · large product companies, quantitative screens
-Problem. Given an array of positive integers and an integer k, count the contiguous subarrays whose product
-is strictly less than k.
-Brute force. Every subarray&#x27;s product: O(n^2).
-Insight. With positive values the product is monotone in the window: growing right multiplies up, shrinking
-left divides down. When [left, right] is the longest valid window ending at right, every subarray ending
-at right and starting inside it is valid — that is exactly right - left + 1 new subarrays, so counting is
-O(1) per step.
-Solution.
-def count_subarrays_with_product_below(nums: list[int], k: int) -&gt; int:
-if k &lt;= 1:
-return 0
-product= 1
-left = 0
-count = 0
-for right, value in enumerate(nums):
-product *= value
-while product &gt;= k:
-product //= nums[left]
-left += 1
-count += right- left + 1
-return count
-Complexity. Time O(n), space O(1).
-382</p></section><section id="page-383"><small>Page 383</small><p>Chapter 13. Sliding Window
-Edge cases. k &lt;= 1 returns 0 — with positive integers no product is below one. A value &gt;= k empties the
-window, which the loop handles because left can pass right. Zeros or negatives break monotonicity en‐
-tirely; state that if the constraint is not given.
-Follow-ups.
-•
-•
-Sum instead of product with positive numbers: identical shape.
-Product at most k rather than strictly less: change the comparison.
-</p><h3 id="p12-subarrays-with-exactly-k-distinct-integers-hard-570">P12. Subarrays with exactly k distinct integers — Hard</h3><p>
-Pattern. At most k, counting, with subtraction
-Template. Counting window run twice. Window state. value to count map.
-Frequency. Common · large product companies, senior loops
-Problem. Count contiguous subarrays containing exactly k distinct integers.
-Brute force. Every subarray with a set: O(n^2).
-Insight. &quot;Exactly&quot; is not monotone, so no single window works — but &quot;at most&quot; is. Therefore exactly(k) =
-atMost(k) - atMost(k - 1). Deriving this in thirty minutes without having seen it is unlikely; memorise the
-identity, because it is reused for &quot;exactly k odds&quot;, &quot;exactly k zeros&quot; and &quot;exactly k characters&quot;.
-Solution.
-from collections import defaultdict
+    counts: dict[str, int] = defaultdict(int)
+    left = 0
+    max_count= 0
+    best = 0
+    for right, ch in enumerate(s):
+        counts[ch] += 1
+        max_count= max(max_count, counts[ch])
+        while (right- left + 1) - max_count &gt; k:
+            counts[s[left]] -= 1
+            left += 1
+            max_count= max(counts.values())
+        best = max(best, right- left + 1)
+    return best</code></pre><p>Complexity. Time O(26 n) as written, O(n) if you drop the recompute. Space O(26).</p><p>The subtle point. max_count is never decreased in the popular version of this solution, and the answer is still correct: best can only grow when a window genuinely beats the previous record, and a stale-high max_count only ever makes the code shrink less, never report a window it has not justified. Dropping the recompute turns the while into a single if and the window never shrinks. Both pass. Under interview conditions, write the recompute — it is obviously correct in O(26) per shrink — then offer the stale- max_count optimisation and explain why it is safe. That answer separates people.</p><p>Edge cases. k &gt;= len(s) returns len(s); k == 0 degenerates to the longest run.</p><p>Follow-ups.</p><p>• • Binary strings with at most k flips of zeros — the same template with a zero counter. Return the actual substring.</p><p>380</p></section><section id="page-381"><small>Page 381</small><p>Chapter 13. Sliding Window</p><h3 id="p9-longest-subarray-of-ones-after-deleting-one-element-medium-567">P9. Longest subarray of ones after deleting one element — Medium</h3><p>Pattern. Longest valid window</p><p>Template. Longest window. Window state. count of zeros inside the window.</p><p>Frequency. Common · large product companies, embedded and systems screens</p><p>Problem. Given a binary array, you must delete exactly one element. Return the length of the longest run of ones in the resulting array.</p><p>Brute force. Delete each index and scan: O(n^2).</p><p>Insight. Deleting one element is the same as allowing at most one zero inside the window and then not counting it. So the answer is the largest right - left — window size minus one — over all windows con‐ taining at most one zero. The forced deletion is handled for free: the all-ones case returns n - 1 because you still subtract one.</p><p>Solution.</p><pre class="fde-code"><code>def longest_ones_after_one_deletion(nums: list[int]) -&gt; int:
+    left = 0
+    zeros = 0
+    best = 0
+    for right, value in enumerate(nums):
+        if value == 0:
+            zeros += 1
+        while zeros &gt; 1:
+            if nums[left] == 0:
+                zeros -= 1
+            left += 1
+        best = max(best, right- left)
+    return best</code></pre><p>Complexity. Time O(n), space O(1).</p><p>Edge cases. All ones returns n - 1; all zeros returns 0; single element returns 0.</p><p>Follow-ups.</p><p>• Delete at most k elements: allow k zeros and subtract min(zeros, k), or return right - left + 1 - k</p><p>• guarded at zero. Circular array: run the window over the doubled array with a length cap.</p><h3 id="p10-maximum-points-from-cards-taken-from-either-end-medium-568">P10. Maximum points from cards taken from either end — Medium</h3><p>Pattern. Fixed window on the complement</p><p>Template. Fixed window. Window state. sum of the untaken middle block.</p><p>Frequency. Common · large product companies, game and ads teams</p><p>Problem. Given cards and an integer k &lt;= len(cards), take exactly k cards, each from the front or the back. Maximise the total taken.</p><p>Brute force. Recursion over front-or-back choices: 2^k branches, or O(k^2) with memoisation across the split.</p><p>Insight. Whatever you take, the cards you leave behind are one contiguous block of length n - k. Maximising what you take is minimising that block. A choose-from-both-ends problem becomes a fixed window — this reframing is the entire question and is hard to see cold, so memorise it.</p><p>381</p></section><section id="page-382"><small>Page 382</small><p>Chapter 13. Sliding Window</p><p>Solution.</p><pre class="fde-code"><code>def max_points_from_cards(cards: list[int], k: int) -&gt; int:
+    n = len(cards)
+    total = sum(cards)
+    remaining= n- k
+    if remaining== 0:
+        return total
+    window = sum(cards[:remaining])
+    min_middle= window
+    for right in range(remaining, n):
+        window += cards[right] - cards[right- remaining]
+        min_middle= min(min_middle, window)
+    return total- min_middle</code></pre><p>Complexity. Time O(n), space O(1). The two-prefix-sums solution is also accepted and also O(n); the com‐ plement window uses less code and no extra array.</p><p>Edge cases. k == n takes everything; k == 0 returns 0; all values positive is given, but the code does not rely on it.</p><p>Follow-ups.</p><p>• • You may take at most k, not exactly k, and values may be negative. Both players alternate and play optimally — that is interval DP, not a window. Say so.</p><h3 id="p11-count-of-subarrays-with-product-less-than-k-medium-569">P11. Count of subarrays with product less than k — Medium</h3><p>Pattern. At most k, counting</p><p>Template. Counting window. Window state. running product.</p><p>Frequency. Common · large product companies, quantitative screens</p><p>Problem. Given an array of positive integers and an integer k, count the contiguous subarrays whose product is strictly less than k.</p><p>Brute force. Every subarray&#x27;s product: O(n^2).</p><p>Insight. With positive values the product is monotone in the window: growing right multiplies up, shrinking left divides down. When [left, right] is the longest valid window ending at right, every subarray ending at right and starting inside it is valid — that is exactly right - left + 1 new subarrays, so counting is O(1) per step.</p><p>Solution.</p><pre class="fde-code"><code>def count_subarrays_with_product_below(nums: list[int], k: int) -&gt; int:
+    if k &lt;= 1:
+        return 0
+    product= 1
+    left = 0
+    count = 0
+    for right, value in enumerate(nums):
+        product *= value
+        while product &gt;= k:
+            product //= nums[left]
+            left += 1
+        count += right- left + 1
+    return count</code></pre><p>Complexity. Time O(n), space O(1).</p><p>382</p></section><section id="page-383"><small>Page 383</small><p>Chapter 13. Sliding Window</p><p>Edge cases. k &lt;= 1 returns 0 — with positive integers no product is below one. A value &gt;= k empties the window, which the loop handles because left can pass right. Zeros or negatives break monotonicity en‐ tirely; state that if the constraint is not given.</p><p>Follow-ups.</p><p>• • Sum instead of product with positive numbers: identical shape. Product at most k rather than strictly less: change the comparison.</p><h3 id="p12-subarrays-with-exactly-k-distinct-integers-hard-570">P12. Subarrays with exactly k distinct integers — Hard</h3><p>Pattern. At most k, counting, with subtraction</p><p>Template. Counting window run twice. Window state. value to count map.</p><p>Frequency. Common · large product companies, senior loops</p><p>Problem. Count contiguous subarrays containing exactly k distinct integers.</p><p>Brute force. Every subarray with a set: O(n^2).</p><p>Insight. &quot;Exactly&quot; is not monotone, so no single window works — but &quot;at most&quot; is. Therefore exactly(k) = atMost(k) - atMost(k - 1). Deriving this in thirty minutes without having seen it is unlikely; memorise the identity, because it is reused for &quot;exactly k odds&quot;, &quot;exactly k zeros&quot; and &quot;exactly k characters&quot;.</p><p>Solution.</p><pre class="fde-code"><code>from collections import defaultdict
+
 def subarrays_with_at_most_k_distinct(nums: list[int], k: int) -&gt; int:
-if k &lt;= 0:
-return 0
-counts: dict[int, int] = defaultdict(int)
-left = 0
-total = 0
-for right, value in enumerate(nums):
-counts[value] += 1
-while len(counts) &gt; k:
-leaving= nums[left]
-counts[leaving] -= 1
-if counts[leaving] == 0:
-del counts[leaving]
-left += 1
-total += right- left + 1
-return total
+    if k &lt;= 0:
+        return 0
+    counts: dict[int, int] = defaultdict(int)
+    left = 0
+    total = 0
+    for right, value in enumerate(nums):
+        counts[value] += 1
+        while len(counts) &gt; k:
+            leaving= nums[left]
+            counts[leaving] -= 1
+            if counts[leaving] == 0:
+                del counts[leaving]
+            left += 1
+        total += right- left + 1
+    return total
+
 def subarrays_with_exactly_k_distinct(nums: list[int], k: int) -&gt; int:
-return (subarrays_with_at_most_k_distinct(nums, k)
-- subarrays_with_at_most_k_distinct(nums, k- 1))
-Complexity. Time O(n) — two passes — space O(k).
-Edge cases. k == 0 returns 0; k greater than the number of distinct values returns 0 because both terms are
-equal.
-Follow-ups.
-•
-•
-Subarrays with a sum of exactly k in a binary array: same subtraction with an &quot;at most sum k&quot; window.
-Number of distinct subarrays with exactly k distinct values — that is hashing, not a window.
-383</p></section><section id="page-384"><small>Page 384</small><p>Chapter 13. Sliding Window
-Interview probe. Why can you not track &quot;exactly k&quot; with a single window? Strong answer. The template needs a
-monotone validity predicate: shrinking must never turn an invalid window valid in an unpredictable direction. &quot;At
-most k distinct&quot; is closed under shrinking; &quot;exactly k&quot; is not — shrinking can drop below k and growing can rise
-above it, so there is no single left pointer that identifies all valid windows ending at right.
-</p><h3 id="p13-number-of-substrings-containing-all-three-characters-medium-571">P13. Number of substrings containing all three characters — Medium</h3><p>
-Pattern. Counting with last occurrence
-Template. Counting window, last-occurrence variant. Window state. last index of a, b and c.
-Frequency. Common · large product companies
-Problem. Given s over a, b, c only, count substrings containing at least one of each.
-Brute force. Every substring: O(n^2).
-Insight. Fix the right end at i. A substring s[j..i] is valid exactly when j is at or before the earliest of the
-three last-occurrence indices. That gives min(last_a, last_b, last_c) + 1 valid starts, computed in O(1)
-with no pointer at all. Initialising the last-seen values to -1 makes the incomplete prefix contribute zero auto‐
-matically.
-Solution.
-def count_substrings_with_all_three(s: str) -&gt; int:
-last = {&quot;a&quot;: -1, &quot;b&quot;: -1, &quot;c&quot;: -1}
-total = 0
-for index, ch in enumerate(s):
-last[ch] = index
-total += min(last.values()) + 1
-return total
-Complexity. Time O(n), space O(1).
-Edge cases. A string missing one character returns 0; length under three returns 0.
-Follow-ups.
-•
-Generalise to an alphabet of size m: the shrink-based &quot;at least all of a set&quot; window is clearer than tracking
-m last indices.
-•
-Shortest such substring — that is P14&#x27;s template.
-</p><h3 id="p14-minimum-window-substring-containing-all-characters-of-a-pattern-hard-572">P14. Minimum window substring containing all characters of a pattern — Hard</h3><p>
-Pattern. Shortest valid window
-Template. Shortest window. Window state. need counts, window counts, and have, the number of characters
-whose required count is satisfied.
-Frequency. Very common · large product companies, the canonical hard string window
-Problem. Given s and t, return the shortest substring of s containing every character of t including multi‐
-plicities, or &quot;&quot; if none exists.
-Brute force. Every substring, verify with counts: O(n^2 m), or O(n^2) with rolling counts.
-Insight. Keep a counter have of how many distinct required characters have reached their required
-multiplicity. Validity is then the single test have == required, so the shrink loop stays O(1) per step instead
-of rescanning the alphabet.
-384</p></section><section id="page-385"><small>Page 385</small><p>Chapter 13. Sliding Window
-Solution.
-from collections import Counter, defaultdict
+    return (subarrays_with_at_most_k_distinct(nums, k)
+            - subarrays_with_at_most_k_distinct(nums, k- 1))</code></pre><p>Complexity. Time O(n) — two passes — space O(k).</p><p>Edge cases. k == 0 returns 0; k greater than the number of distinct values returns 0 because both terms are equal.</p><p>Follow-ups.</p><p>• • Subarrays with a sum of exactly k in a binary array: same subtraction with an &quot;at most sum k&quot; window. Number of distinct subarrays with exactly k distinct values — that is hashing, not a window.</p><p>383</p></section><section id="page-384"><small>Page 384</small><p>Chapter 13. Sliding Window</p><p>Interview probe. Why can you not track &quot;exactly k&quot; with a single window? Strong answer. The template needs a monotone validity predicate: shrinking must never turn an invalid window valid in an unpredictable direction. &quot;At most k distinct&quot; is closed under shrinking; &quot;exactly k&quot; is not — shrinking can drop below k and growing can rise above it, so there is no single left pointer that identifies all valid windows ending at right.</p><h3 id="p13-number-of-substrings-containing-all-three-characters-medium-571">P13. Number of substrings containing all three characters — Medium</h3><p>Pattern. Counting with last occurrence</p><p>Template. Counting window, last-occurrence variant. Window state. last index of a, b and c.</p><p>Frequency. Common · large product companies</p><p>Problem. Given s over a, b, c only, count substrings containing at least one of each.</p><p>Brute force. Every substring: O(n^2).</p><p>Insight. Fix the right end at i. A substring s[j..i] is valid exactly when j is at or before the earliest of the three last-occurrence indices. That gives min(last_a, last_b, last_c) + 1 valid starts, computed in O(1) with no pointer at all. Initialising the last-seen values to -1 makes the incomplete prefix contribute zero auto‐ matically.</p><p>Solution.</p><pre class="fde-code"><code>def count_substrings_with_all_three(s: str) -&gt; int:
+    last = {&quot;a&quot;: -1, &quot;b&quot;: -1, &quot;c&quot;: -1}
+    total = 0
+    for index, ch in enumerate(s):
+        last[ch] = index
+        total += min(last.values()) + 1
+    return total</code></pre><p>Complexity. Time O(n), space O(1).</p><p>Edge cases. A string missing one character returns 0; length under three returns 0.</p><p>Follow-ups.</p><p>• Generalise to an alphabet of size m: the shrink-based &quot;at least all of a set&quot; window is clearer than tracking m last indices. • Shortest such substring — that is P14&#x27;s template.</p><h3 id="p14-minimum-window-substring-containing-all-characters-of-a-pattern-hard-572">P14. Minimum window substring containing all characters of a pattern — Hard</h3><p>Pattern. Shortest valid window</p><p>Template. Shortest window. Window state. need counts, window counts, and have, the number of characters whose required count is satisfied.</p><p>Frequency. Very common · large product companies, the canonical hard string window</p><p>Problem. Given s and t, return the shortest substring of s containing every character of t including multi‐ plicities, or &quot;&quot; if none exists.</p><p>Brute force. Every substring, verify with counts: O(n^2 m), or O(n^2) with rolling counts.</p><p>Insight. Keep a counter have of how many distinct required characters have reached their required multiplicity. Validity is then the single test have == required, so the shrink loop stays O(1) per step instead of rescanning the alphabet.</p><p>384</p></section><section id="page-385"><small>Page 385</small><p>Chapter 13. Sliding Window</p><p>Solution.</p><pre class="fde-code"><code>from collections import Counter, defaultdict
+
 def min_window_substring(s: str, t: str) -&gt; str:
-if not s or not t or len(t) &gt; len(s):
-return &quot;&quot;
-need = Counter(t)
-required= len(need)
-window: dict[str, int] = defaultdict(int)
-have = 0
-best_length= len(s) + 1
-best_start= 0
-left = 0
-for right, ch in enumerate(s):
-if ch in need:
-window[ch] += 1
-if window[ch] == need[ch]:
-have += 1
-while have == required:
-if right- left + 1 &lt; best_length:
-best_length= right- left + 1
-best_start= left
-leaving= s[left]
-if leaving in need:
-if window[leaving] == need[leaving]:
-have -= 1
-window[leaving] -= 1
-left += 1
-return &quot;&quot; if best_length &gt; len(s) else s[best_start:best_start + best_length]
-Complexity. Time O(n + m), space O(m) for the two maps over the pattern&#x27;s alphabet.
-Trace. s = &quot;ADOBECODEBANC&quot;, t = &quot;ABC&quot;, so required = 3. Only the steps where something changes are
-shown; left is the value after the shrink loop finishes.
-right char window counts of A B C have left after shrink current window best so far
-0 A 1 0 0 1 0 A none
-3 B 1 1 0 2 0 ADOB none
-5 C 1 1 1 then 0 1 1 3 then 2 1 ADOBEC recorded ADOBEC length 6
-9 B 0 2 1 2 1 DOBECODEB ADOBEC length 6
-10 A 1 2 1 then 0 1 0 3 then 2 6 shrank through CODEBA ADOBEC length 6
-12 C 0 1 1 then 0 0 1 3 then 2 10 shrank to BANC BANC length 4
-Edge cases. t longer than s; repeated characters in t, which is why have counts characters and not occur‐
-rences; no valid window, returning &quot;&quot;; t equal to s.
-Follow-ups.
-•
-•
-•
-Unicode or arbitrary alphabet: already handled, the maps are keyed by character.
-Shortest window containing all distinct characters of s itself: same template with need =
-Counter(set(s)).
-Return all minimal windows rather than the first.
-385</p></section><section id="page-386"><small>Page 386</small><p>Chapter 13. Sliding Window
-Red flag. Candidate decrements window[leaving] first and then compares against need, so have drops one
-step late and the recorded window is wrong by one. Order matters: test satisfaction before removing.
-</p><h3 id="questions-interviewers-actually-ask-573">Questions interviewers actually ask</h3><p>
-Q. How do you know the left pointer never needs to move back?
-Because the predicate is monotone in the window. For the longest-window template, if [left, right] is in‐
-valid then every window starting before left and ending at right is also invalid, so no earlier start can ever
-become useful again as right grows. For the shortest-window template the mirror holds: once you have
-shrunk past a start index, any longer window from that start is at least as long as one already recorded. That
-argument, stated in one sentence, is what turns an O(n^2) answer into an O(n) one, and it is the amortised
-O(n) proof as well — each index enters and leaves once, so the inner while runs at most n times in total
-across the whole outer loop.
-Q. What breaks with negative numbers?
-Monotonicity. In P3 and P11 the argument &quot;extending right can only help, shrinking left can only hurt&quot;
-depends on every element being positive. With a negative element, adding it can decrease the sum, so a
-window that failed may succeed after growing in a way the pointers cannot anticipate, and shrinking is no
-longer guaranteed to reduce the value. The interviewer&#x27;s expected replacement is prefix sums: shortest
-subarray with sum at least k becomes a monotonic deque over prefix sums in O(n), and counting subarrays
-with a given sum becomes a hash map of prefix sums. Zeros break the product window for the same reason.
-Always ask whether values can be negative before you commit to a window.
-Q. When do you take the answer inside the shrink loop rather than after it?
-Shortest-window problems take it inside, because the window is only valid during the shrink loop and each
-shrink might produce a shorter valid window. Longest-window problems take it after, because the loop exits
-precisely when the window has become valid again. Getting this backwards is the classic off-by-one that
-produces plausible but wrong answers on small inputs.
-Q. Why does count += right - left + 1 count each subarray exactly once?
-You are counting subarrays by their right endpoint. At step right, [left, right] is the longest valid window
-ending there, and validity is closed under shrinking, so the valid subarrays ending at right are exactly those
-starting at left through right — there are right - left + 1 of them. Every subarray has one right
-endpoint, so summing over right counts each once. Use this whenever the question says &quot;count the
-subarrays&quot; rather than &quot;find the longest&quot;.
-Q. Hash map or a fixed 26-slot array for character counts?
-Both are accepted. The array is faster by a constant and lets you compare two windows in O(26), which is
-how P7 is usually written; the map generalises to Unicode and to integer arrays, which is why P5 and P12 use
-it. State the alphabet assumption when you pick the array — an interviewer who intended Unicode will say so.
-Q. Which of these should I have memorised outright?
-The minimum window substring with have and need, the atMost(k) - atMost(k-1) subtraction, the com‐
-plement trick in the card problem, and the max_count argument in character replacement. The rest you can
-derive in the room from the four templates. These four are genuinely hard to invent under thirty minutes and
-are asked often enough to be worth the memory.
-386</p></section><section id="page-387"><small>Page 387</small><p>Chapter 13. Sliding Window
-</p><h3 id="chapter-13-checklist-574">Chapter 13 checklist</h3><p>
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Four templates cover everything here: fixed window, longest valid, shortest valid, at most k with counting.
-Be able to write each from memory in under two minutes.
-Say the window state out loud before coding — a sum, a product, a count map, or a have-and-need pair.
-Wrong state, wrong solution.
-Fixed window when the length is given; grow-and-shrink when it is not.
-Longest problems record the answer after the shrink loop; shortest problems record it inside.
-The left pointer never moves backwards, and that fact is your O(n) amortised argument.
-Guard the last-seen jump with previous &gt;= left, or duplicates will drag the window backwards.
-Positive-values-only is a precondition, not a detail: negatives and zeros kill sum and product windows, and
-prefix sums replace them.
-&quot;At most&quot; is monotone, &quot;exactly&quot; is not — subtract two at-most runs.
-Counting subarrays means += right - left + 1 at every right endpoint.
-Choose-from-both-ends problems are fixed windows on the complement.
-Keep validity checks O(1) with a have counter rather than rescanning the alphabet each step.
-Delete the key when a count hits zero, otherwise len(counts) lies about the distinct count.
-387</p></section><footer><a href="../chapter-12-two-pointers/">← Previous chapter</a><a href="../chapter-14-binary-search/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    if not s or not t or len(t) &gt; len(s):
+        return &quot;&quot;
+    need = Counter(t)
+    required= len(need)
+    window: dict[str, int] = defaultdict(int)
+    have = 0
+    best_length= len(s) + 1
+    best_start= 0
+    left = 0
+    for right, ch in enumerate(s):
+        if ch in need:
+            window[ch] += 1
+            if window[ch] == need[ch]:
+                have += 1
+        while have == required:
+            if right- left + 1 &lt; best_length:
+                best_length= right- left + 1
+                best_start= left
+            leaving= s[left]
+            if leaving in need:
+                if window[leaving] == need[leaving]:
+                    have -= 1
+                window[leaving] -= 1
+            left += 1
+    return &quot;&quot; if best_length &gt; len(s) else s[best_start:best_start + best_length]</code></pre><p>Complexity. Time O(n + m), space O(m) for the two maps over the pattern&#x27;s alphabet.</p><p>Trace. s = &quot;ADOBECODEBANC&quot;, t = &quot;ABC&quot;, so required = 3. Only the steps where something changes are shown; left is the value after the shrink loop finishes. right char window counts of A B C have left after shrink current window best so far 0 A 1 0 0 1 0 A none 3 B 1 1 0 2 0 ADOB none 5 C 1 1 1 then 0 1 1 3 then 2 1 ADOBEC recorded ADOBEC length 6 9 B 0 2 1 2 1 DOBECODEB ADOBEC length 6 10 A 1 2 1 then 0 1 0 3 then 2 6 shrank through CODEBA ADOBEC length 6 12 C 0 1 1 then 0 0 1 3 then 2 10 shrank to BANC BANC length 4 Edge cases. t longer than s; repeated characters in t, which is why have counts characters and not occur‐ rences; no valid window, returning &quot;&quot;; t equal to s.</p><p>Follow-ups.</p><p>• •</p><p>• Unicode or arbitrary alphabet: already handled, the maps are keyed by character. Shortest window containing all distinct characters of s itself: same template with need = Counter(set(s)). Return all minimal windows rather than the first.</p><p>385</p></section><section id="page-386"><small>Page 386</small><p>Chapter 13. Sliding Window</p><p>Red flag. Candidate decrements window[leaving] first and then compares against need, so have drops one step late and the recorded window is wrong by one. Order matters: test satisfaction before removing.</p><h2 id="questions-interviewers-actually-ask-573">Questions interviewers actually ask</h2><p>Q. How do you know the left pointer never needs to move back?</p><p>Because the predicate is monotone in the window. For the longest-window template, if [left, right] is in‐ valid then every window starting before left and ending at right is also invalid, so no earlier start can ever become useful again as right grows. For the shortest-window template the mirror holds: once you have shrunk past a start index, any longer window from that start is at least as long as one already recorded. That argument, stated in one sentence, is what turns an O(n^2) answer into an O(n) one, and it is the amortised O(n) proof as well — each index enters and leaves once, so the inner while runs at most n times in total across the whole outer loop.</p><p>Q. What breaks with negative numbers?</p><p>Monotonicity. In P3 and P11 the argument &quot;extending right can only help, shrinking left can only hurt&quot; depends on every element being positive. With a negative element, adding it can decrease the sum, so a window that failed may succeed after growing in a way the pointers cannot anticipate, and shrinking is no longer guaranteed to reduce the value. The interviewer&#x27;s expected replacement is prefix sums: shortest subarray with sum at least k becomes a monotonic deque over prefix sums in O(n), and counting subarrays with a given sum becomes a hash map of prefix sums. Zeros break the product window for the same reason. Always ask whether values can be negative before you commit to a window.</p><p>Q. When do you take the answer inside the shrink loop rather than after it?</p><p>Shortest-window problems take it inside, because the window is only valid during the shrink loop and each shrink might produce a shorter valid window. Longest-window problems take it after, because the loop exits precisely when the window has become valid again. Getting this backwards is the classic off-by-one that produces plausible but wrong answers on small inputs.</p><p>Q. Why does count += right - left + 1 count each subarray exactly once?</p><p>You are counting subarrays by their right endpoint. At step right, [left, right] is the longest valid window ending there, and validity is closed under shrinking, so the valid subarrays ending at right are exactly those starting at left through right — there are right - left + 1 of them. Every subarray has one right endpoint, so summing over right counts each once. Use this whenever the question says &quot;count the subarrays&quot; rather than &quot;find the longest&quot;.</p><p>Q. Hash map or a fixed 26-slot array for character counts?</p><p>Both are accepted. The array is faster by a constant and lets you compare two windows in O(26), which is how P7 is usually written; the map generalises to Unicode and to integer arrays, which is why P5 and P12 use it. State the alphabet assumption when you pick the array — an interviewer who intended Unicode will say so.</p><p>Q. Which of these should I have memorised outright?</p><p>The minimum window substring with have and need, the atMost(k) - atMost(k-1) subtraction, the com‐ plement trick in the card problem, and the max_count argument in character replacement. The rest you can derive in the room from the four templates. These four are genuinely hard to invent under thirty minutes and are asked often enough to be worth the memory.</p><p>386</p></section><section id="page-387"><small>Page 387</small><p>Chapter 13. Sliding Window</p><h2 id="chapter-13-checklist-574">Chapter 13 checklist</h2><p>•</p><p>•</p><p>• • • • •</p><p>• • • • • Four templates cover everything here: fixed window, longest valid, shortest valid, at most k with counting. Be able to write each from memory in under two minutes. Say the window state out loud before coding — a sum, a product, a count map, or a have-and-need pair. Wrong state, wrong solution. Fixed window when the length is given; grow-and-shrink when it is not. Longest problems record the answer after the shrink loop; shortest problems record it inside. The left pointer never moves backwards, and that fact is your O(n) amortised argument. Guard the last-seen jump with previous &gt;= left, or duplicates will drag the window backwards. Positive-values-only is a precondition, not a detail: negatives and zeros kill sum and product windows, and prefix sums replace them. &quot;At most&quot; is monotone, &quot;exactly&quot; is not — subtract two at-most runs. Counting subarrays means += right - left + 1 at every right endpoint. Choose-from-both-ends problems are fixed windows on the complement. Keep validity checks O(1) with a have counter rather than rescanning the alphabet each step. Delete the key when a count hits zero, otherwise len(counts) lies about the distinct count.</p><p>387</p></section><footer><a href="../chapter-12-two-pointers/">← Previous chapter</a><a href="../chapter-14-binary-search/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

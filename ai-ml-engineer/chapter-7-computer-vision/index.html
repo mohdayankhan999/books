@@ -1,755 +1,99 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 7. Computer Vision</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 7. Computer Vision</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=192">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#why-convolution-the-parameter-count-argument-232">Why convolution: the parameter-count argument</a><a href="#the-convolution-operation-precisely-233">The convolution operation, precisely</a><a href="#output-size-234">Output size</a><a href="#parameters-and-flops-235">Parameters and FLOPs</a><a href="#receptive-field-236">Receptive field</a><a href="#pooling-strided-convolution-and-the-global-average-pooling-head-237">Pooling, strided convolution and the global average pooling head</a><a href="#the-architecture-lineage-238">The architecture lineage</a><a href="#batch-normalisation-in-vision-networks-239">Batch normalisation in vision networks</a><a href="#vision-transformers-and-when-a-convolutional-network-still-wins-240">Vision transformers, and when a convolutional network still wins</a><a href="#the-vision-task-taxonomy-241">The vision task taxonomy</a><a href="#object-detection-242">Object detection</a><a href="#segmentation-243">Segmentation</a><a href="#transfer-learning-244">Transfer learning</a><a href="#self-supervised-pretraining-245">Self-supervised pretraining</a><a href="#data-augmentation-246">Data augmentation</a><a href="#handling-real-image-data-247">Handling real image data</a><a href="#production-concerns-248">Production concerns</a><a href="#ten-vision-interview-questions-249">Ten vision interview questions</a><a href="#chapter-7-checklist-250">Chapter 7 checklist</a></nav></details></aside><article><section id="page-192"><small>Page 192</small><p>Chapter 7. Computer Vision
-Chapter 7. Computer Vision
-This chapter gives you the vision half of a modelling interview: the arithmetic of convolution, the reasoning
-behind every architecture the field settled on, and the engineering judgement about which one to reach for.
-Vision is graded harshly because it is one of the few areas where an interviewer can ask you to compute
-something exact at a whiteboard — output shapes, parameter counts, FLOPs, receptive fields — and immedi‐
-ately see whether you understand the operator or have only called it. It is also where the inductive-bias
-argument is cleanest, so it doubles as a test of whether you can reason about why an architecture generalises.
-Part a covers the convolution operator and the architecture lineage through to vision transformers; part b
-covers tasks, transfer learning and production. Chapter 9 derives attention properly, so transformers appear
-here only as far as the comparison requires.
-</p><h3 id="why-convolution-the-parameter-count-argument-232">Why convolution: the parameter-count argument</h3><p>
-Start with the arithmetic, because it is the argument. A 224 by 224 RGB image is a vector of
-numbers. A fully connected layer mapping it to 1,000 hidden units has
-weights — 150 million parameters, 602 MB in fp32, for one layer that has not yet done anything useful. A 3
-by 3 convolution mapping the same image to 64 feature maps has weights plus 64 bi‐
-ases: 1,792 parameters, roughly eighty-four thousand times fewer, and it produces 64 full-resolution feature
-maps instead of 1,000 scalars.
-The saving comes from three structural assumptions, and an interviewer wants them named:
-•
-•
-•
-Locality. A pixel&#x27;s meaning is determined by its neighbourhood. The dense layer must learn from data that
-pixel $(3,7)$ and pixel $(200,190)$ are unrelated; the convolution assumes it. Formally, each output unit&#x27;s
-weights are zero outside a window.
-Translation equivariance. Shifting the input shifts the output by the same amount: if is translation by
-and is a convolution, . A cat is a cat wherever it sits. A dense layer must relearn the cat
-detector at every position.
-Parameter sharing. The same kernel is applied at every location, so the gradient of a kernel weight is the
-sum of its gradients over all spatial positions. One kernel gets times more gradient signal per
-image than an unshared weight would.
-These are constraints, not free lunches. A convolution cannot express a globally position-dependent function
-without extra machinery, which is why detection heads add coordinate information and why transformers,
-which drop the constraint, need far more data to recover it.
-</p><h3 id="the-convolution-operation-precisely-233">The convolution operation, precisely</h3><p>
-For an input tensor of shape and position is
-and a kernel of shape , the output at channel
-192</p></section><section id="page-193"><small>Page 193</small><p>Chapter 7. Computer Vision
-where is the stride (the step between output positions), the padding (zeros added on each border), and
-the dilation (the spacing between sampled input positions, being dense). Note this is technically cross-
-correlation, not convolution — the kernel is not flipped. Since the kernel is learned, the distinction is cosmetic,
-and every framework does it this way.
-</p><h3 id="output-size-234">Output size</h3><p>
-An output position exists for every placement of the dilated kernel that fits inside the padded input. The
-dilated kernel spans $d(k-1)+1$ input pixels. The padded input has rows. So
-taking the integer floor of the division, and identically for . Two special cases to have memorised: with
-, , $p = (k-1)/2$ and odd , the output size equals the input size (&quot;same&quot; padding); with ,
-, , the output is , which is why the 3 by 3 stride-2 convolution is the standard downsampler.
-</p><h3 id="parameters-and-flops-235">Parameters and FLOPs</h3><p>
-With groups (each group of input channels feeding output channels),
-The bias term vanishes when the layer is followed by batch normalisation, which is why almost every modern
-convolution sets bias=False.
-Cost is one multiply-accumulate (MAC) per weight per output position:
-Most papers report this quantity and call it FLOPs; strictly it is half the FLOP count, since a MAC is a multiply
-and an add. State which convention you are using and no interviewer will object.
-Work an example. The ResNet stem is a 7 by 7 convolution, 3 input channels to 64, stride 2, padding 3, on a
-224 by 224 input. Output size is $(224 + 6 - 7)/2 + 1 = 112$. Parameters: . MACs:
-. Now a mid-network 3 by 3 convolution, 256 to 256 channels, at 56 by 56: para‐
-, MACs . The lesson is that parameters concen‐
-trate late (channels are wide) while FLOPs concentrate early (spatial maps are large), and the two do not track
-meters each other.
-import torch
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 7. Computer Vision</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 7. Computer Vision</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=192">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#why-convolution-the-parameter-count-argument-232">Why convolution: the parameter-count argument</a><a data-depth="1" href="#the-convolution-operation-precisely-233">The convolution operation, precisely</a><a data-depth="2" href="#output-size-234">Output size</a><a data-depth="2" href="#parameters-and-flops-235">Parameters and FLOPs</a><a data-depth="2" href="#receptive-field-236">Receptive field</a><a data-depth="1" href="#pooling-strided-convolution-and-the-global-average-pooling-head-237">Pooling, strided convolution and the global average pooling head</a><a data-depth="1" href="#the-architecture-lineage-238">The architecture lineage</a><a data-depth="1" href="#batch-normalisation-in-vision-networks-239">Batch normalisation in vision networks</a><a data-depth="1" href="#vision-transformers-and-when-a-convolutional-network-still-wins-240">Vision transformers, and when a convolutional network still wins</a><a data-depth="1" href="#the-vision-task-taxonomy-241">The vision task taxonomy</a><a data-depth="1" href="#object-detection-242">Object detection</a><a data-depth="1" href="#segmentation-243">Segmentation</a><a data-depth="1" href="#transfer-learning-244">Transfer learning</a><a data-depth="1" href="#self-supervised-pretraining-245">Self-supervised pretraining</a><a data-depth="1" href="#data-augmentation-246">Data augmentation</a><a data-depth="1" href="#handling-real-image-data-247">Handling real image data</a><a data-depth="1" href="#production-concerns-248">Production concerns</a><a data-depth="1" href="#ten-vision-interview-questions-249">Ten vision interview questions</a><a data-depth="1" href="#chapter-7-checklist-250">Chapter 7 checklist</a></nav></details></aside><article><section id="page-192"><small>Page 192</small><p>Chapter 7. Computer Vision</p><p>Chapter 7. Computer Vision</p><p>This chapter gives you the vision half of a modelling interview: the arithmetic of convolution, the reasoning behind every architecture the field settled on, and the engineering judgement about which one to reach for. Vision is graded harshly because it is one of the few areas where an interviewer can ask you to compute something exact at a whiteboard — output shapes, parameter counts, FLOPs, receptive fields — and immedi‐ ately see whether you understand the operator or have only called it. It is also where the inductive-bias argument is cleanest, so it doubles as a test of whether you can reason about why an architecture generalises. Part a covers the convolution operator and the architecture lineage through to vision transformers; part b covers tasks, transfer learning and production. Chapter 9 derives attention properly, so transformers appear here only as far as the comparison requires.</p><h2 id="why-convolution-the-parameter-count-argument-232">Why convolution: the parameter-count argument</h2><p>Start with the arithmetic, because it is the argument. A 224 by 224 RGB image is a vector of numbers. A fully connected layer mapping it to 1,000 hidden units has</p><p>weights — 150 million parameters, 602 MB in fp32, for one layer that has not yet done anything useful. A 3 by 3 convolution mapping the same image to 64 feature maps has weights plus 64 bi‐ ases: 1,792 parameters, roughly eighty-four thousand times fewer, and it produces 64 full-resolution feature maps instead of 1,000 scalars.</p><p>The saving comes from three structural assumptions, and an interviewer wants them named:</p><p>•</p><p>•</p><p>• Locality. A pixel&#x27;s meaning is determined by its neighbourhood. The dense layer must learn from data that pixel $(3,7)$ and pixel $(200,190)$ are unrelated; the convolution assumes it. Formally, each output unit&#x27;s weights are zero outside a window. Translation equivariance. Shifting the input shifts the output by the same amount: if is translation by and is a convolution, . A cat is a cat wherever it sits. A dense layer must relearn the cat detector at every position. Parameter sharing. The same kernel is applied at every location, so the gradient of a kernel weight is the sum of its gradients over all spatial positions. One kernel gets times more gradient signal per image than an unshared weight would.</p><p>These are constraints, not free lunches. A convolution cannot express a globally position-dependent function without extra machinery, which is why detection heads add coordinate information and why transformers, which drop the constraint, need far more data to recover it.</p><h2 id="the-convolution-operation-precisely-233">The convolution operation, precisely</h2><p>For an input tensor of shape and position is and a kernel of shape , the output at channel 192</p></section><section id="page-193"><small>Page 193</small><p>Chapter 7. Computer Vision where is the stride (the step between output positions), the padding (zeros added on each border), and the dilation (the spacing between sampled input positions, being dense). Note this is technically cross- correlation, not convolution — the kernel is not flipped. Since the kernel is learned, the distinction is cosmetic, and every framework does it this way.</p><h3 id="output-size-234">Output size</h3><p>An output position exists for every placement of the dilated kernel that fits inside the padded input. The dilated kernel spans $d(k-1)+1$ input pixels. The padded input has rows. So taking the integer floor of the division, and identically for . Two special cases to have memorised: with , , $p = (k-1)/2$ and odd , the output size equals the input size (&quot;same&quot; padding); with , , , the output is , which is why the 3 by 3 stride-2 convolution is the standard downsampler.</p><h3 id="parameters-and-flops-235">Parameters and FLOPs</h3><p>With groups (each group of input channels feeding output channels),</p><p>The bias term vanishes when the layer is followed by batch normalisation, which is why almost every modern convolution sets bias=False.</p><p>Cost is one multiply-accumulate (MAC) per weight per output position:</p><p>Most papers report this quantity and call it FLOPs; strictly it is half the FLOP count, since a MAC is a multiply and an add. State which convention you are using and no interviewer will object.</p><p>Work an example. The ResNet stem is a 7 by 7 convolution, 3 input channels to 64, stride 2, padding 3, on a 224 by 224 input. Output size is $(224 + 6 - 7)/2 + 1 = 112$. Parameters: . MACs: . Now a mid-network 3 by 3 convolution, 256 to 256 channels, at 56 by 56: para‐ , MACs . The lesson is that parameters concen‐ trate late (channels are wide) while FLOPs concentrate early (spatial maps are large), and the two do not track meters each other.</p><pre class="fde-code"><code>import torch
 import torch.nn as nn
+
 def conv_report(c_in: int, c_out: int, k: int, hw: int,
-stride: int = 1, padding: int = 0, dilation: int = 1,
-groups: int = 1) -&gt; dict:
-&quot;&quot;&quot;Output size, parameter count and multiply-accumulates for one conv layer.&quot;&quot;&quot;
-out_hw= (hw + 2 * padding- dilation * (k- 1) - 1) // stride + 1
-params = c_out * (c_in // groups) * k * k # bias=False
-macs = out_hw * out_hw * c_out * (c_in // groups) * k * k
-return {&quot;out_hw&quot;: out_hw, &quot;params&quot;: params, &quot;macs&quot;: macs}
+                stride: int = 1, padding: int = 0, dilation: int = 1,
+                groups: int = 1) -&gt; dict:
+    &quot;&quot;&quot;Output size, parameter count and multiply-accumulates for one conv layer.&quot;&quot;&quot;
+    out_hw= (hw + 2 * padding- dilation * (k- 1) - 1) // stride + 1</code></pre><p>params = c_out * (c_in // groups) * k * k # bias=False</p><pre class="fde-code"><code>    macs = out_hw * out_hw * c_out * (c_in // groups) * k * k
+    return {&quot;out_hw&quot;: out_hw, &quot;params&quot;: params, &quot;macs&quot;: macs}
+
 print(conv_report(3, 64, 7, 224, stride=2, padding=3))
 print(conv_report(256, 256, 3, 56, padding=1))
-# cross-check the shape against the framework
-193</p></section><section id="page-194"><small>Page 194</small><p>Chapter 7. Computer Vision
-x = torch.randn(1, 3, 224, 224)
-assert nn.Conv2d(3, 64, 7, stride=2, padding=3)(x).shape[-1] == 112
-</p><h3 id="receptive-field-236">Receptive field</h3><p>
-The receptive field of a unit is the set of input pixels that can change its value. Track two quantities layer by
-layer: the jump , the input-pixel distance between adjacent units at layer , and the receptive field .
-with and . Three stride-1 3 by 3 convolutions give $r = 1 + 2 + 2 + 2 = 7$. Insert a stride-2 layer
-and every subsequent layer contributes twice as much, which is why receptive field grows linearly with depth
-but exponentially with the number of downsampling stages. Dilation buys receptive field without down‐
-sampling or parameters — a stack with dilations 1, 2, 4, 8 of 3 by 3 kernels reaches $r = 1 + 2 + 4 + 8 + 16
-= 31$ at full resolution — which is exactly what dense-prediction heads need. If a task requires global context
-and your receptive field is smaller than the object, no amount of training fixes it; that is a design bug, and
-interviewers like to plant it.
-Interview probe. Your segmentation model handles small objects well but consistently splits large ones. How do
-you diagnose it? Strong answer. Compute the theoretical receptive field of the prediction layer from the jump and
-receptive-field recursion, and compare it to the object sizes in pixels. Also measure the effective receptive field
-empirically by backpropagating a gradient of one from a single output unit to the input and looking at the
-magnitude map, since the effective field is roughly Gaussian and substantially smaller than the theoretical one. If it
-is undersized, add dilated convolutions, a pooling-pyramid or a global-context branch rather than more 3 by 3 lay‐
-ers. Red flag. Candidate proposes more training data or a bigger learning rate for what is a geometric constraint
-of the architecture.
-</p><h3 id="pooling-strided-convolution-and-the-global-average-pooling-head-237">Pooling, strided convolution and the global average pooling head</h3><p>
-Max pooling takes the maximum over a window; average pooling takes the mean. Both downsample with zero
-parameters and give small-shift invariance — a max over a 2 by 2 window is unchanged by a one-pixel shift
-roughly half the time. The modern preference is a stride-2 convolution instead, for two reasons: pooling&#x27;s
-aggregation rule is fixed while a strided convolution learns how to summarise the window, and pooling
-discards information that later layers might want. Max pooling still appears where a hard selection is wanted
-cheaply, and average pooling survives in the head.
-The head matters more than people expect. AlexNet and VGG flattened the final 7 by 7 by 512 feature map
-and ran it through dense layers: parameters for the first one alone, which is
-around three quarters of VGG-16&#x27;s entire parameter budget and the main thing it overfits with. Global aver‐
-age pooling replaces it: average each channel over all spatial positions, producing a -vector, then one linear
-layer to the classes. For and 1,000 classes that is 2.05 million parameters. It also makes the network
-accept any input resolution, since the pooling absorbs the spatial dimensions, and it gives each channel a
-direct interpretation as evidence for classes.
-194</p></section><section id="page-195"><small>Page 195</small><p>Chapter 7. Computer Vision
-</p><h3 id="the-architecture-lineage-238">The architecture lineage</h3><p>
-LeNet established the pattern — alternating convolution and subsampling, then a small dense classifier — on
-32 by 32 digits. AlexNet scaled it to ImageNet and added the three ingredients that made depth trainable at
-that scale: ReLU instead of saturating nonlinearities, dropout in the dense head, and GPU training with
-aggressive augmentation. Its 11 by 11 stride-4 first layer was a compute concession, not a principle.
-VGG made the principle explicit: use only 3 by 3 kernels and get receptive field from depth. Three stacked 3
-by 3 convolutions have a 7 by 7 receptive field, as the recursion above shows. Compare parameters for
-channels in and out: the stack costs , a single 7 by 7 costs . The stack is 45 percent cheaper
-and interposes two extra nonlinearities, so it is a strictly more expressive function class per parameter. This
-argument — receptive field equality, parameter saving, extra nonlinearity — is one of the most frequently
-asked derivations in vision interviews.
-Inception attacked width instead of depth. A block runs 1 by 1, 3 by 3 and 5 by 5 convolutions plus a pooling
-branch in parallel and concatenates, letting the network pick its own scale per block. Naively that is ruinous,
-so each expensive branch is preceded by a 1 by 1 bottleneck that reduces channels. Take a 28 by 28 by 192
-input and a 5 by 5 convolution to 32 channels: parameters and
-MACs. Insert a 1 by 1 reduction to 16 channels first: plus
-, so 15,872 parameters and MACs — an order of magnitude
-cheaper. A 1 by 1 convolution is a per-pixel linear map across channels; it is the cheapest way to change
-channel count and mix channel information, and it is the workhorse of every efficient design since.
-ResNet solved the degradation problem: past roughly twenty layers, plain deep networks had higher training
-error than shallower ones. That is not overfitting — it is an optimisation failure, since the deeper network
-could in principle represent the shallower one by making the extra layers identity maps, and SGD was failing
-to find that. Residual blocks make the identity the default:
-so the extra layers only have to learn a residual, and initialising gradient view makes it concrete: with $y = x + F(x)$,
-near zero starts the block as an identity. The
-so gradients reach early layers through a path of ones rather than a product of many Jacobians that can shrink
-geometrically. Stack blocks and the identity path contributes an unattenuated term to every layer&#x27;s gradient.
-195</p></section><section id="page-196"><small>Page 196</small><p>Chapter 7. Computer Vision
-Input x with 4C channels
-Conv 1x1 reduce to C
-BatchNorm then ReLU
-Shortcut identity or 1x1
-projection when shape
-changes
-Conv 3x3 stride s
-BatchNorm then ReLU
-Conv 1x1 expand to 4C
-BatchNorm gamma
-initialised to zero
-Elementwise add
-ReLU then output
-Figure 7.1 — The architecture lineage
-Two details a strong candidate volunteers: the shortcut needs a 1 by 1 stride-2 projection whenever the block
-changes resolution or channel count, and initialising the final batch-norm scale to zero makes each block
-start as an exact identity, which reliably improves large-batch training stability.
-DenseNet pushed the idea further by concatenating rather than adding: layer receives the feature maps of all
-preceding layers in its block, so with growth rate its input has channels. Each layer adds only
-new maps, so parameter counts stay small and features are reused rather than recomputed. The cost is
-memory: concatenation keeps all intermediate activations live, and activation memory, not parameters, is what
-fills a GPU.
-196</p></section><section id="page-197"><small>Page 197</small><p>Chapter 7. Computer Vision
-MobileNet replaced the standard convolution with a depthwise separable convolution: one depthwise
-convolution that filters each channel independently ( ), then a 1 by 1 pointwise convolution that mixes
-channels. Derive the saving. Standard cost is MACs. Depthwise costs , pointwise costs
-, so the ratio is
-For MACs.
-and any reasonably wide layer this is about $1/9$: roughly nine times fewer multiply-adds and, by
-the same algebra, nine times fewer parameters. Concretely, the 256-to-256 3 by 3 layer at 56 by 56 drops from
-589,824 parameters and MACs to parameters and about
-import torch.nn as nn
+
+# cross-check the shape against the framework</code></pre><p>193</p></section><section id="page-194"><small>Page 194</small><p>Chapter 7. Computer Vision</p><pre class="fde-code"><code>x = torch.randn(1, 3, 224, 224)
+assert nn.Conv2d(3, 64, 7, stride=2, padding=3)(x).shape[-1] == 112</code></pre><h3 id="receptive-field-236">Receptive field</h3><p>The receptive field of a unit is the set of input pixels that can change its value. Track two quantities layer by layer: the jump , the input-pixel distance between adjacent units at layer , and the receptive field . with and . Three stride-1 3 by 3 convolutions give $r = 1 + 2 + 2 + 2 = 7$. Insert a stride-2 layer and every subsequent layer contributes twice as much, which is why receptive field grows linearly with depth but exponentially with the number of downsampling stages. Dilation buys receptive field without down‐ sampling or parameters — a stack with dilations 1, 2, 4, 8 of 3 by 3 kernels reaches $r = 1 + 2 + 4 + 8 + 16 = 31$ at full resolution — which is exactly what dense-prediction heads need. If a task requires global context and your receptive field is smaller than the object, no amount of training fixes it; that is a design bug, and interviewers like to plant it.</p><p>Interview probe. Your segmentation model handles small objects well but consistently splits large ones. How do you diagnose it? Strong answer. Compute the theoretical receptive field of the prediction layer from the jump and receptive-field recursion, and compare it to the object sizes in pixels. Also measure the effective receptive field empirically by backpropagating a gradient of one from a single output unit to the input and looking at the magnitude map, since the effective field is roughly Gaussian and substantially smaller than the theoretical one. If it is undersized, add dilated convolutions, a pooling-pyramid or a global-context branch rather than more 3 by 3 lay‐ ers. Red flag. Candidate proposes more training data or a bigger learning rate for what is a geometric constraint of the architecture.</p><h2 id="pooling-strided-convolution-and-the-global-average-pooling-head-237">Pooling, strided convolution and the global average pooling head</h2><p>Max pooling takes the maximum over a window; average pooling takes the mean. Both downsample with zero parameters and give small-shift invariance — a max over a 2 by 2 window is unchanged by a one-pixel shift roughly half the time. The modern preference is a stride-2 convolution instead, for two reasons: pooling&#x27;s aggregation rule is fixed while a strided convolution learns how to summarise the window, and pooling discards information that later layers might want. Max pooling still appears where a hard selection is wanted cheaply, and average pooling survives in the head.</p><p>The head matters more than people expect. AlexNet and VGG flattened the final 7 by 7 by 512 feature map and ran it through dense layers: parameters for the first one alone, which is around three quarters of VGG-16&#x27;s entire parameter budget and the main thing it overfits with. Global aver‐ age pooling replaces it: average each channel over all spatial positions, producing a -vector, then one linear layer to the classes. For and 1,000 classes that is 2.05 million parameters. It also makes the network accept any input resolution, since the pooling absorbs the spatial dimensions, and it gives each channel a direct interpretation as evidence for classes.</p><p>194</p></section><section id="page-195"><small>Page 195</small><p>Chapter 7. Computer Vision</p><h2 id="the-architecture-lineage-238">The architecture lineage</h2><p>LeNet established the pattern — alternating convolution and subsampling, then a small dense classifier — on 32 by 32 digits. AlexNet scaled it to ImageNet and added the three ingredients that made depth trainable at that scale: ReLU instead of saturating nonlinearities, dropout in the dense head, and GPU training with aggressive augmentation. Its 11 by 11 stride-4 first layer was a compute concession, not a principle.</p><p>VGG made the principle explicit: use only 3 by 3 kernels and get receptive field from depth. Three stacked 3 by 3 convolutions have a 7 by 7 receptive field, as the recursion above shows. Compare parameters for channels in and out: the stack costs , a single 7 by 7 costs . The stack is 45 percent cheaper and interposes two extra nonlinearities, so it is a strictly more expressive function class per parameter. This argument — receptive field equality, parameter saving, extra nonlinearity — is one of the most frequently asked derivations in vision interviews.</p><p>Inception attacked width instead of depth. A block runs 1 by 1, 3 by 3 and 5 by 5 convolutions plus a pooling branch in parallel and concatenates, letting the network pick its own scale per block. Naively that is ruinous, so each expensive branch is preceded by a 1 by 1 bottleneck that reduces channels. Take a 28 by 28 by 192 input and a 5 by 5 convolution to 32 channels: parameters and MACs. Insert a 1 by 1 reduction to 16 channels first: plus , so 15,872 parameters and MACs — an order of magnitude cheaper. A 1 by 1 convolution is a per-pixel linear map across channels; it is the cheapest way to change channel count and mix channel information, and it is the workhorse of every efficient design since.</p><p>ResNet solved the degradation problem: past roughly twenty layers, plain deep networks had higher training error than shallower ones. That is not overfitting — it is an optimisation failure, since the deeper network could in principle represent the shallower one by making the extra layers identity maps, and SGD was failing to find that. Residual blocks make the identity the default: so the extra layers only have to learn a residual, and initialising gradient view makes it concrete: with $y = x + F(x)$, near zero starts the block as an identity. The</p><p>so gradients reach early layers through a path of ones rather than a product of many Jacobians that can shrink geometrically. Stack blocks and the identity path contributes an unattenuated term to every layer&#x27;s gradient. 195</p></section><section id="page-196"><small>Page 196</small><p>Chapter 7. Computer Vision</p><p>Input x with 4C channels</p><p>Conv 1x1 reduce to C</p><p>BatchNorm then ReLU Shortcut identity or 1x1 projection when shape changes</p><p>Conv 3x3 stride s</p><p>BatchNorm then ReLU</p><p>Conv 1x1 expand to 4C</p><p>BatchNorm gamma initialised to zero</p><p>Elementwise add</p><p>ReLU then output</p><p>Figure 7.1 — The architecture lineage</p><p>Two details a strong candidate volunteers: the shortcut needs a 1 by 1 stride-2 projection whenever the block changes resolution or channel count, and initialising the final batch-norm scale to zero makes each block start as an exact identity, which reliably improves large-batch training stability. DenseNet pushed the idea further by concatenating rather than adding: layer receives the feature maps of all preceding layers in its block, so with growth rate its input has channels. Each layer adds only new maps, so parameter counts stay small and features are reused rather than recomputed. The cost is memory: concatenation keeps all intermediate activations live, and activation memory, not parameters, is what fills a GPU.</p><p>196</p></section><section id="page-197"><small>Page 197</small><p>Chapter 7. Computer Vision MobileNet replaced the standard convolution with a depthwise separable convolution: one depthwise convolution that filters each channel independently ( ), then a 1 by 1 pointwise convolution that mixes channels. Derive the saving. Standard cost is MACs. Depthwise costs , pointwise costs , so the ratio is For MACs. and any reasonably wide layer this is about $1/9$: roughly nine times fewer multiply-adds and, by the same algebra, nine times fewer parameters. Concretely, the 256-to-256 3 by 3 layer at 56 by 56 drops from 589,824 parameters and MACs to parameters and about</p><pre class="fde-code"><code>import torch.nn as nn
+
 def separable_conv(c_in: int, c_out: int, stride: int = 1) -&gt; nn.Sequential:
-return nn.Sequential(
-nn.Conv2d(c_in, c_in, 3, stride, 1, groups=c_in, bias=False), # depthwise
-nn.BatchNorm2d(c_in), nn.ReLU6(inplace=True),
-nn.Conv2d(c_in, c_out, 1, bias=False), # pointwise
-nn.BatchNorm2d(c_out), nn.ReLU6(inplace=True),
-)
+    return nn.Sequential(
+        nn.Conv2d(c_in, c_in, 3, stride, 1, groups=c_in, bias=False), # depthwise
+        nn.BatchNorm2d(c_in), nn.ReLU6(inplace=True),</code></pre><p>nn.Conv2d(c_in, c_out, 1, bias=False), # pointwise</p><pre class="fde-code"><code>        nn.BatchNorm2d(c_out), nn.ReLU6(inplace=True),
+    )
+
 std = nn.Conv2d(256, 256, 3, padding=1, bias=False)
 sep = separable_conv(256, 256)
-n = lambda m: sum(p.numel() for p in m.parameters())
-print(n(std), n(sep), n(std) / n(sep)) # ~589824 vs ~68864 including BN affines
-EfficientNet asked how to spend a compute budget across depth , width and input resolution . FLOPs
-scale roughly as , so compound scaling sets , , with the constraint ,
-making each unit increase of double the cost while keeping the three dimensions in a fixed ratio found by a
-small search. The empirical claim it defends is that scaling one dimension alone saturates: a very deep but
-narrow, low-resolution network wastes depth on features it cannot resolve.
-Architecture Params, approx Multiply-adds at 224 by 224, approx Idea it introduced
-AlexNet 60M 0.7G ReLU, dropout, GPU-scale training
-VGG-16 138M 15.5G Only 3 by 3 kernels, depth over kernel size
-Inception v1 7M 1.5G Parallel multi-scale branches, 1 by 1 bottleneck
-ResNet-50 25.6M 4.1G Residual identity path, bottleneck block
-DenseNet-121 8M 2.9G Dense concatenation, feature reuse
-MobileNet v1 4.2M 0.57G Depthwise separable convolution
-EfficientNet-B0 5.3M 0.39G Compound scaling of depth, width, resolution
-Treat these as order-of-magnitude anchors for reasoning about budgets, not as quotable results.
-197</p></section><section id="page-198"><small>Page 198</small><p>Chapter 7. Computer Vision
-Interview probe. Depthwise separable convolution cuts multiply-adds by about nine times. Why is the measured
-GPU speedup usually far less? Strong answer. Arithmetic intensity. A depthwise convolution does MACs per
-input element loaded, so it is memory-bandwidth bound, whereas a dense convolution reuses each loaded value
-across all output channels and saturates the tensor cores. The 1 by 1 pointwise layer is a GEMM and runs well,
-but the depthwise layer runs at a small fraction of peak. On mobile NPUs and DSPs the picture is better because
-the arithmetic-to-bandwidth ratio of the hardware differs. Always report latency measured on the target device
-alongside FLOPs. Red flag. Candidate treats FLOPs as a synonym for latency.
-</p><h3 id="batch-normalisation-in-vision-networks-239">Batch normalisation in vision networks</h3><p>
-For a convolutional layer, batch normalisation computes statistics per channel over the batch and both spatial
-dimensions, so with batch size each channel&#x27;s mean and variance are estimated from values:
-followed by a learned affine with one and per channel. It works partly by conditioning — it
-makes the loss surface smoother, so larger learning rates are stable — and partly as a regulariser, since each
-example&#x27;s normalisation depends on the other examples in its batch, injecting noise.
-That batch dependence is the whole trade-off. With per device the statistics are noisy and the train-time
-and inference-time behaviours diverge badly, which is why detection and segmentation, where memory forces
-tiny batches, use synchronised batch norm across devices, or switch to group normalisation whose statistics are
-per-example and therefore batch-size independent. Two more failure modes worth naming: at inference the
-layer uses running averages accumulated during training, so a model evaluated before those averages con‐
-verge, or evaluated on a domain whose activation statistics differ, will show an unexplained train-eval gap;
-and because batch norm makes the preceding convolution&#x27;s weights scale-invariant, weight decay on those
-weights does not shrink the function but does change the effective learning rate.
-Interview probe. Training accuracy is high, but the same model in eval() mode scores far worse on the same
-training images. What is happening? Strong answer. Almost always batch normalisation running statistics. In
-train() mode the layer normalises with the current batch&#x27;s statistics; in eval() it uses the exponential moving
-averages. If momentum is too high, training was short, the batch is small, or the data order is non-stationary,
-those averages misrepresent the activations. Diagnose by re-running evaluation in train mode with a large batch,
-or by recomputing the statistics with a few hundred forward passes over training data with gradients disabled.
-Related causes are dropout and a fine-tune that froze the wrong modules. Red flag. Candidate blames overfitting
-when the gap is on the training set itself.
-At inference, batch norm is an affine map per channel with fixed parameters, so it can be folded into the pre‐
-ceding convolution and disappear entirely. Write the folded scale ; then
-so the new kernel is scaled per output channel and the new bias is . This removes a
-memory-bound elementwise pass per layer and typically buys a double-digit percentage of inference latency;
-every deployment toolchain does it, and interviewers ask you to write it.
-import torch
+n = lambda m: sum(p.numel() for p in m.parameters())</code></pre><p>print(n(std), n(sep), n(std) / n(sep)) # ~589824 vs ~68864 including BN affines EfficientNet asked how to spend a compute budget across depth , width and input resolution . FLOPs scale roughly as , so compound scaling sets , , with the constraint , making each unit increase of double the cost while keeping the three dimensions in a fixed ratio found by a small search. The empirical claim it defends is that scaling one dimension alone saturates: a very deep but narrow, low-resolution network wastes depth on features it cannot resolve. Architecture Params, approx Multiply-adds at 224 by 224, approx Idea it introduced AlexNet 60M 0.7G ReLU, dropout, GPU-scale training VGG-16 138M 15.5G Only 3 by 3 kernels, depth over kernel size Inception v1 7M 1.5G Parallel multi-scale branches, 1 by 1 bottleneck ResNet-50 25.6M 4.1G Residual identity path, bottleneck block DenseNet-121 8M 2.9G Dense concatenation, feature reuse MobileNet v1 4.2M 0.57G Depthwise separable convolution EfficientNet-B0 5.3M 0.39G Compound scaling of depth, width, resolution Treat these as order-of-magnitude anchors for reasoning about budgets, not as quotable results.</p><p>197</p></section><section id="page-198"><small>Page 198</small><p>Chapter 7. Computer Vision</p><p>Interview probe. Depthwise separable convolution cuts multiply-adds by about nine times. Why is the measured GPU speedup usually far less? Strong answer. Arithmetic intensity. A depthwise convolution does MACs per input element loaded, so it is memory-bandwidth bound, whereas a dense convolution reuses each loaded value across all output channels and saturates the tensor cores. The 1 by 1 pointwise layer is a GEMM and runs well, but the depthwise layer runs at a small fraction of peak. On mobile NPUs and DSPs the picture is better because the arithmetic-to-bandwidth ratio of the hardware differs. Always report latency measured on the target device alongside FLOPs. Red flag. Candidate treats FLOPs as a synonym for latency.</p><h2 id="batch-normalisation-in-vision-networks-239">Batch normalisation in vision networks</h2><p>For a convolutional layer, batch normalisation computes statistics per channel over the batch and both spatial dimensions, so with batch size each channel&#x27;s mean and variance are estimated from values: followed by a learned affine with one and per channel. It works partly by conditioning — it makes the loss surface smoother, so larger learning rates are stable — and partly as a regulariser, since each example&#x27;s normalisation depends on the other examples in its batch, injecting noise. That batch dependence is the whole trade-off. With per device the statistics are noisy and the train-time and inference-time behaviours diverge badly, which is why detection and segmentation, where memory forces tiny batches, use synchronised batch norm across devices, or switch to group normalisation whose statistics are per-example and therefore batch-size independent. Two more failure modes worth naming: at inference the layer uses running averages accumulated during training, so a model evaluated before those averages con‐ verge, or evaluated on a domain whose activation statistics differ, will show an unexplained train-eval gap; and because batch norm makes the preceding convolution&#x27;s weights scale-invariant, weight decay on those weights does not shrink the function but does change the effective learning rate.</p><p>Interview probe. Training accuracy is high, but the same model in eval() mode scores far worse on the same training images. What is happening? Strong answer. Almost always batch normalisation running statistics. In train() mode the layer normalises with the current batch&#x27;s statistics; in eval() it uses the exponential moving averages. If momentum is too high, training was short, the batch is small, or the data order is non-stationary, those averages misrepresent the activations. Diagnose by re-running evaluation in train mode with a large batch, or by recomputing the statistics with a few hundred forward passes over training data with gradients disabled. Related causes are dropout and a fine-tune that froze the wrong modules. Red flag. Candidate blames overfitting when the gap is on the training set itself.</p><p>At inference, batch norm is an affine map per channel with fixed parameters, so it can be folded into the pre‐ ceding convolution and disappear entirely. Write the folded scale ; then so the new kernel is scaled per output channel and the new bias is . This removes a memory-bound elementwise pass per layer and typically buys a double-digit percentage of inference latency; every deployment toolchain does it, and interviewers ask you to write it.</p><pre class="fde-code"><code>import torch
 from torch import nn
+
 @torch.no_grad()
-def fold_bn(conv: nn.Conv2d, bn: nn.BatchNorm2d) -&gt; nn.Conv2d:
-198</p></section><section id="page-199"><small>Page 199</small><p>Chapter 7. Computer Vision
-fused = nn.Conv2d(conv.in_channels, conv.out_channels, conv.kernel_size,
-conv.stride, conv.padding, conv.dilation,
-conv.groups, bias=True)
-scale = bn.weight / torch.sqrt(bn.running_var + bn.eps) # per out-channel
-fused.weight.copy_(conv.weight * scale.reshape(-1, 1, 1, 1))
-b = conv.bias if conv.bias is not None else torch.zeros_like(bn.running_mean)
-fused.bias.copy_((b- bn.running_mean) * scale + bn.bias)
-return fused
+def fold_bn(conv: nn.Conv2d, bn: nn.BatchNorm2d) -&gt; nn.Conv2d:</code></pre><p>198</p></section><section id="page-199"><small>Page 199</small><p>Chapter 7. Computer Vision</p><pre class="fde-code"><code>    fused = nn.Conv2d(conv.in_channels, conv.out_channels, conv.kernel_size,
+                      conv.stride, conv.padding, conv.dilation,
+                      conv.groups, bias=True)</code></pre><p>scale = bn.weight / torch.sqrt(bn.running_var + bn.eps) # per out-channel</p><pre class="fde-code"><code>    fused.weight.copy_(conv.weight * scale.reshape(-1, 1, 1, 1))
+    b = conv.bias if conv.bias is not None else torch.zeros_like(bn.running_mean)
+    fused.bias.copy_((b- bn.running_mean) * scale + bn.bias)
+    return fused
+
 conv, bn = nn.Conv2d(16, 32, 3, padding=1, bias=False), nn.BatchNorm2d(32)
 bn.running_var.uniform_(0.5, 2.0); bn.running_mean.uniform_(-1, 1)
 conv.eval(); bn.eval()
 x = torch.randn(4, 16, 32, 32)
-assert torch.allclose(bn(conv(x)), fold_bn(conv, bn)(x), atol=1e-5)
-</p><h3 id="vision-transformers-and-when-a-convolutional-network-still-wins-240">Vision transformers, and when a convolutional network still wins</h3><p>
-A vision transformer discards the convolutional prior. It cuts the image into non-overlapping patches — 16 by
-16 pixels gives patches — flattens each into a -dimensional vector, projects it
-linearly to the model width, adds a learned positional embedding, and feeds the sequence to a standard
-transformer encoder. Patching is tokenisation; the linear projection is exactly a 16 by 16 stride-16 convolution.
-Chapter 9 derives self-attention and its cost.
-What is lost is locality and translation equivariance. Every token can attend to every other from layer one, so
-the model must learn that nearby patches are related and that a shifted object is the same object. That is a
-strictly larger hypothesis class, which is why the honest characterisation is a data trade: trained from scratch
-on a mid-sized labelled dataset a vision transformer underperforms a comparable convolutional network,
-while pretrained on a very large corpus it overtakes it. Modern recipes close much of the gap without the extra
-data using strong augmentation, stochastic depth, and distillation from a convolutional teacher. Hybrids sit in
-between: a convolutional stem or early stages feeding transformer blocks, or windowed attention with a
-hierarchical, downsampling backbone that reintroduces locality and multi-scale structure. In the other
-direction, purely convolutional networks modernised with large depthwise kernels, inverted bottlenecks and
-layer normalisation match transformers at matched compute, which is the strongest evidence that much of the
-reported gap was training recipe rather than attention.
-Situation Prefer convolution Prefer transformer
-Labelled data on the order of tens of
-thousands, no pretraining
-Yes No
-Large-scale pretrained checkpoint available for
-your domain
-Either Yes
-Dense prediction at high resolution on a fixed
-budget
-Yes, cost is linear in pixels Attention cost is quadratic in tokens
-without windowing
-Variable input resolution at serving time Yes, no positional embedding to
-interpolate
-Needs embedding interpolation or resizing
-Edge or mobile accelerator with int8
-convolution kernels
-Yes Often poorly supported
-Multimodal alignment with a text encoder Workable Yes, shared token interface
-199</p></section><section id="page-200"><small>Page 200</small><p>Chapter 7. Computer Vision
-Interview probe. You have 40,000 labelled industrial defect images and a strict 20 ms latency budget on an
-embedded accelerator. Convolutional backbone or vision transformer? Strong answer. Convolutional, and spe‐
-cifically a pretrained efficient backbone fine-tuned on the 40,000 images. At that data scale the convolutional prior
-is worth more than attention&#x27;s flexibility, defects are local textures well matched to a limited receptive field, the
-toolchain will fold batch norm and quantise convolutions to int8 with mature kernels, and cost scales linearly with
-resolution, which matters because defect detection usually wants high resolution. I would revisit if a strong
-domain-pretrained transformer checkpoint existed, and I would validate the choice by measuring both on-device
-rather than by FLOPs. Red flag. Candidate picks the transformer because it is newer, without addressing data
-scale or the deployment target.
-</p><h3 id="the-vision-task-taxonomy-241">The vision task taxonomy</h3><p>
-Interviewers open vision rounds by asking you to frame the problem, and framing means naming the output
-shape first. Everything else — the loss, the metric, the augmentation policy, the annotation cost — follows
-from the shape of the tensor the model must emit.
-Let and be the input height and width, the number of keypoints per instance.
-the number of classes, the number of predicted objects and
-Task Output shape per image Typical loss Primary metric Annotation
-cost
-Image classification one vector of length C softmax cross-entropy top-1 accuracy, macro F1 lowest
-Multi-label classifica‐
-tion
-one vector of length C, in‐
-dependent
-sum of C binary cross-
-entropies
-mean average precision per
-label, micro F1
-low
-</p><h3 id="object-detection-242">Object detection</h3><p> N boxes of 4 numbers plus
-class and score
-box regression plus
-classification
-mean average precision over
-IoU thresholds
-high
-Semantic segmenta‐
-tion
-H by W map of class ids per-pixel cross-en‐
-tropy, Dice, focal
-mean intersection over union very high
-Instance segmenta‐
-tion
-N masks plus class and
-score
-detection loss plus
-per-mask loss
-mask mean average preci‐
-sion
-highest
-Keypoint estimation N by K coordinates plus
-visibility
-heatmap MSE or co‐
-ordinate L1
-object keypoint similarity high
-Metric learning and
-visual search
-one embedding of dimen‐
-sion d
-contrastive, triplet, Ar‐
-cFace
-recall at k, mean average
-precision at k
-labels are pairs
-or ids
-Two traps live in this table. First, multi-label is not multi-class: softmax forces the probabilities to sum to one,
-which is wrong when an image contains both a dog and a bicycle. Use independent sigmoids and binary
-cross-entropies, and tune one threshold per label rather than a global 0.5. Second, metric learning has no fixed
-class set at inference — you train an embedding so that nearest-neighbour search in the embedding space
-answers the query, which is why visual-search systems survive new product categories without retraining the
-index schema.
-Object detection
-Detection has to solve two coupled problems: where and what, with a variable number of answers. The famil‐
-ies differ in how they generate candidate locations.
-200</p></section><section id="page-201"><small>Page 201</small><p>Chapter 7. Computer Vision
-Two-stage, the R-CNN lineage. Stage one proposes class-agnostic regions; stage two crops features for each
-proposal and classifies plus refines them. R-CNN ran a CNN per crop, which was hopeless. Fast R-CNN moved
-the crop after the backbone so features are computed once and pooled per region. Faster R-CNN replaced the
-external proposal algorithm with a learned region proposal network sharing that same backbone, making the
-whole thing one differentiable model. Mask R-CNN adds a small mask head per region and replaces the quant‐
-ised pooling with bilinear sampling so mask boundaries are not misaligned by a half-stride.
-Single-stage: YOLO and SSD. Skip proposals. Predict class scores and box offsets directly at every spatial
-location of one or several feature maps, then filter. One forward pass, no per-region compute, so latency is
-roughly constant in the number of objects. The historical accuracy gap came from extreme foreground-back‐
-ground imbalance — tens of thousands of candidate locations, a handful of them positive — which focal loss
-and better label assignment largely closed.
-Property Two-stage Single-stage
-Compute per image backbone plus per-proposal head backbone plus dense head only
-Latency sensitivity to object count grows with proposals flat
-Small-object recall usually better needs high-resolution feature levels
-Class imbalance handled by proposal sampling handled by focal loss or assignment
-Typical deployment server batch, offline mining edge, real-time video
-Anchors. An anchor is a reference box of fixed size and aspect ratio tiled at every feature-map cell. The
-network does not regress absolute coordinates; it regresses offsets from its anchor, which makes the target
-distribution roughly zero-mean and unit-scale and therefore learnable. Training assigns each anchor a label by
-IoU with ground truth: above a high threshold it is positive, below a low threshold negative, in between
-ignored. Anchors introduce hyperparameters — scales, ratios, thresholds — that must match your data. An‐
-chor-free detectors delete them: FCOS-style methods predict, at each location inside an object, the four
-distances to the box sides; CenterNet-style methods predict an object-centre heatmap plus size. Fewer
-hyperparameters, and no mismatch when your objects have unusual aspect ratios.
-Intersection over union. For boxes and ,
-It is scale-invariant and bounded in $[0,1]$, which is why it is used both as an assignment rule and as the
-correctness criterion at evaluation time. Its gradient vanishes for non-overlapping boxes, which is why GIoU
-and its relatives add a penalty based on the smallest enclosing box when IoU is used as a loss.
-Non-maximum suppression. Dense heads emit many overlapping boxes for one object. NMS sorts by score
-and greedily keeps the top box, deleting every remaining box of the same class whose IoU with it exceeds a
-threshold , typically 0.5 to 0.7. The threshold is a recall-precision dial: low suppresses aggressively and
-drops genuinely overlapping objects in crowded scenes; high leaves duplicates that count as false positives.
-Soft-NMS decays scores instead of deleting, which helps crowds.
-import numpy as np
+assert torch.allclose(bn(conv(x)), fold_bn(conv, bn)(x), atol=1e-5)</code></pre><h2 id="vision-transformers-and-when-a-convolutional-network-still-wins-240">Vision transformers, and when a convolutional network still wins</h2><p>A vision transformer discards the convolutional prior. It cuts the image into non-overlapping patches — 16 by 16 pixels gives patches — flattens each into a -dimensional vector, projects it linearly to the model width, adds a learned positional embedding, and feeds the sequence to a standard transformer encoder. Patching is tokenisation; the linear projection is exactly a 16 by 16 stride-16 convolution. Chapter 9 derives self-attention and its cost.</p><p>What is lost is locality and translation equivariance. Every token can attend to every other from layer one, so the model must learn that nearby patches are related and that a shifted object is the same object. That is a strictly larger hypothesis class, which is why the honest characterisation is a data trade: trained from scratch on a mid-sized labelled dataset a vision transformer underperforms a comparable convolutional network, while pretrained on a very large corpus it overtakes it. Modern recipes close much of the gap without the extra data using strong augmentation, stochastic depth, and distillation from a convolutional teacher. Hybrids sit in between: a convolutional stem or early stages feeding transformer blocks, or windowed attention with a hierarchical, downsampling backbone that reintroduces locality and multi-scale structure. In the other direction, purely convolutional networks modernised with large depthwise kernels, inverted bottlenecks and layer normalisation match transformers at matched compute, which is the strongest evidence that much of the reported gap was training recipe rather than attention. Situation Prefer convolution Prefer transformer Labelled data on the order of tens of thousands, no pretraining Yes No Large-scale pretrained checkpoint available for your domain Either Yes Dense prediction at high resolution on a fixed budget Yes, cost is linear in pixels Attention cost is quadratic in tokens without windowing Variable input resolution at serving time Yes, no positional embedding to interpolate Needs embedding interpolation or resizing</p><p>Edge or mobile accelerator with int8 convolution kernels Yes Often poorly supported Multimodal alignment with a text encoder Workable Yes, shared token interface 199</p></section><section id="page-200"><small>Page 200</small><p>Chapter 7. Computer Vision</p><p>Interview probe. You have 40,000 labelled industrial defect images and a strict 20 ms latency budget on an embedded accelerator. Convolutional backbone or vision transformer? Strong answer. Convolutional, and spe‐ cifically a pretrained efficient backbone fine-tuned on the 40,000 images. At that data scale the convolutional prior is worth more than attention&#x27;s flexibility, defects are local textures well matched to a limited receptive field, the toolchain will fold batch norm and quantise convolutions to int8 with mature kernels, and cost scales linearly with resolution, which matters because defect detection usually wants high resolution. I would revisit if a strong domain-pretrained transformer checkpoint existed, and I would validate the choice by measuring both on-device rather than by FLOPs. Red flag. Candidate picks the transformer because it is newer, without addressing data scale or the deployment target.</p><h2 id="the-vision-task-taxonomy-241">The vision task taxonomy</h2><p>Interviewers open vision rounds by asking you to frame the problem, and framing means naming the output shape first. Everything else — the loss, the metric, the augmentation policy, the annotation cost — follows from the shape of the tensor the model must emit. Let and be the input height and width, the number of keypoints per instance. the number of classes, the number of predicted objects and Task Output shape per image Typical loss Primary metric Annotation cost Image classification one vector of length C softmax cross-entropy top-1 accuracy, macro F1 lowest Multi-label classifica‐ tion one vector of length C, in‐ dependent sum of C binary cross- entropies mean average precision per label, micro F1 low</p><h2 id="object-detection-242">Object detection</h2><p>N boxes of 4 numbers plus class and score box regression plus classification mean average precision over IoU thresholds high</p><p>Semantic segmenta‐ tion H by W map of class ids per-pixel cross-en‐ tropy, Dice, focal mean intersection over union very high Instance segmenta‐ tion N masks plus class and score detection loss plus per-mask loss mask mean average preci‐ sion highest Keypoint estimation N by K coordinates plus visibility heatmap MSE or co‐ ordinate L1 object keypoint similarity high Metric learning and visual search one embedding of dimen‐ sion d contrastive, triplet, Ar‐ cFace recall at k, mean average precision at k labels are pairs or ids</p><p>Two traps live in this table. First, multi-label is not multi-class: softmax forces the probabilities to sum to one, which is wrong when an image contains both a dog and a bicycle. Use independent sigmoids and binary cross-entropies, and tune one threshold per label rather than a global 0.5. Second, metric learning has no fixed class set at inference — you train an embedding so that nearest-neighbour search in the embedding space answers the query, which is why visual-search systems survive new product categories without retraining the index schema. Object detection</p><p>Detection has to solve two coupled problems: where and what, with a variable number of answers. The famil‐ ies differ in how they generate candidate locations.</p><p>200</p></section><section id="page-201"><small>Page 201</small><p>Chapter 7. Computer Vision</p><p>Two-stage, the R-CNN lineage. Stage one proposes class-agnostic regions; stage two crops features for each proposal and classifies plus refines them. R-CNN ran a CNN per crop, which was hopeless. Fast R-CNN moved the crop after the backbone so features are computed once and pooled per region. Faster R-CNN replaced the external proposal algorithm with a learned region proposal network sharing that same backbone, making the whole thing one differentiable model. Mask R-CNN adds a small mask head per region and replaces the quant‐ ised pooling with bilinear sampling so mask boundaries are not misaligned by a half-stride.</p><p>Single-stage: YOLO and SSD. Skip proposals. Predict class scores and box offsets directly at every spatial location of one or several feature maps, then filter. One forward pass, no per-region compute, so latency is roughly constant in the number of objects. The historical accuracy gap came from extreme foreground-back‐ ground imbalance — tens of thousands of candidate locations, a handful of them positive — which focal loss and better label assignment largely closed. Property Two-stage Single-stage Compute per image backbone plus per-proposal head backbone plus dense head only Latency sensitivity to object count grows with proposals flat Small-object recall usually better needs high-resolution feature levels Class imbalance handled by proposal sampling handled by focal loss or assignment Typical deployment server batch, offline mining edge, real-time video Anchors. An anchor is a reference box of fixed size and aspect ratio tiled at every feature-map cell. The network does not regress absolute coordinates; it regresses offsets from its anchor, which makes the target distribution roughly zero-mean and unit-scale and therefore learnable. Training assigns each anchor a label by IoU with ground truth: above a high threshold it is positive, below a low threshold negative, in between ignored. Anchors introduce hyperparameters — scales, ratios, thresholds — that must match your data. An‐ chor-free detectors delete them: FCOS-style methods predict, at each location inside an object, the four distances to the box sides; CenterNet-style methods predict an object-centre heatmap plus size. Fewer hyperparameters, and no mismatch when your objects have unusual aspect ratios.</p><p>Intersection over union. For boxes and ,</p><p>It is scale-invariant and bounded in $[0,1]$, which is why it is used both as an assignment rule and as the correctness criterion at evaluation time. Its gradient vanishes for non-overlapping boxes, which is why GIoU and its relatives add a penalty based on the smallest enclosing box when IoU is used as a loss.</p><p>Non-maximum suppression. Dense heads emit many overlapping boxes for one object. NMS sorts by score and greedily keeps the top box, deleting every remaining box of the same class whose IoU with it exceeds a threshold , typically 0.5 to 0.7. The threshold is a recall-precision dial: low suppresses aggressively and drops genuinely overlapping objects in crowded scenes; high leaves duplicates that count as false positives. Soft-NMS decays scores instead of deleting, which helps crowds.</p><pre class="fde-code"><code>import numpy as np
+
 def iou_matrix(boxes: np.ndarray, ref: np.ndarray) -&gt; np.ndarray:
-&quot;&quot;&quot;boxes is M by 4, ref is 4, all as x1 y1 x2 y2. Returns M IoU values.&quot;&quot;&quot;
-x1 = np.maximum(boxes[:, 0], ref[0])
-y1= np.maximum(boxes[:, 1], ref[1])
-x2 = np.minimum(boxes[:, 2], ref[2])
-y2= np.minimum(boxes[:, 3], ref[3])
-201</p></section><section id="page-202"><small>Page 202</small><p>Chapter 7. Computer Vision
-inter = np.clip(x2- x1, 0, None) * np.clip(y2- y1, 0, None)
-area_b= (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-area_r = (ref[2] - ref[0]) * (ref[3] - ref[1])
-return inter / (area_b + area_r- inter + 1e-9)
+    &quot;&quot;&quot;boxes is M by 4, ref is 4, all as x1 y1 x2 y2. Returns M IoU values.&quot;&quot;&quot;
+    x1 = np.maximum(boxes[:, 0], ref[0])
+    y1= np.maximum(boxes[:, 1], ref[1])
+    x2 = np.minimum(boxes[:, 2], ref[2])
+    y2= np.minimum(boxes[:, 3], ref[3])</code></pre><p>201</p></section><section id="page-202"><small>Page 202</small><p>Chapter 7. Computer Vision</p><pre class="fde-code"><code>    inter = np.clip(x2- x1, 0, None) * np.clip(y2- y1, 0, None)
+    area_b= (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+    area_r = (ref[2] - ref[0]) * (ref[3] - ref[1])
+    return inter / (area_b + area_r- inter + 1e-9)
+
 def nms(boxes: np.ndarray, scores: np.ndarray, tau: float = 0.5) -&gt; list[int]:
-order = np.argsort(-scores)
-keep: list[int] = []
-while order.size:
-i = order[0]
-keep.append(int(i))
-if order.size == 1:
-break
-ious = iou_matrix(boxes[order[1:]], boxes[i])
-order = order[1:][ious &lt;= tau]
-return keep
-Mean average precision. Fix a class and an IoU threshold . Sort all detections in the dataset by confidence,
-descending. Walk the list: a detection is a true positive if it has with an unclaimed ground-truth box of
-that class, otherwise a false positive; each ground truth may be claimed once. Cumulative counts give
-precision and recall after every detection,
-where is the number of ground-truth boxes of that class. Average precision is the area under the precision-
-recall curve, computed with interpolated precision so the curve is monotone decreasing:
-COCO-style evaluation samples 101 recall points, averages AP over classes, then averages over ten IoU
-thresholds from 0.50 to 0.95 in steps of 0.05. That last average is what makes COCO mAP hard: a detector
-that finds objects but localises them loosely scores well at 0.50 and collapses at 0.85, so the headline number
-rewards box quality, not just recall. Reporting AP at 0.50 alone hides exactly that failure.
-DETR and set prediction. DETR drops anchors and NMS. A transformer decoder takes a fixed set of learned
-object queries and emits one prediction per query. Training matches predictions to ground truth with a
-Hungarian assignment that minimises a combined classification and box cost; unmatched queries are super‐
-vised toward a &quot;no object&quot; class. Because the matching is one-to-one, duplicate suppression is learned rather
-than bolted on, and the pipeline becomes end-to-end differentiable. The cost is slow convergence — the
-assignment is unstable early in training — which later variants attack with deformable attention over a sparse
-set of sampling points and with denoising queries.
-202</p></section><section id="page-203"><small>Page 203</small><p>Chapter 7. Computer Vision
-Image with EXIF applied
-Letterbox resize to
-fixed size
-Backbone features
-Feature pyramid levels
-Dense head class and box
-Decode offsets to boxes
-Score threshold
-Class wise NMS
-Map boxes to original
-coordinates
-Detections
-Figure 7.2 — Object detection
-Interview probe. Your detector&#x27;s mAP is fine but the product team says it &quot;misses small objects&quot;. How do you
-diagnose and fix it? Strong answer. Split the evaluation by object area — small, medium, large — before chan‐
-ging anything; aggregate mAP hides this. If small-object AP is the outlier, the usual causes are input resolution
-and the stride of the feature level that owns small anchors. Downscaling a 4000-pixel-wide photo to 640 shrinks a
-40-pixel object to 6 pixels, below the receptive field granularity of a stride-32 level. Fixes, in order of cost: raise
-input resolution or run tiled inference on overlapping crops and merge with NMS; add a higher-resolution pyramid
-level; adjust anchor scales or the anchor-free assignment radius; and check that mosaic-style augmentation is not
-shrinking objects further. Red flag. Candidate immediately proposes a bigger backbone. Capacity is rarely the
-binding constraint for small objects; spatial resolution is.
-203</p></section><section id="page-204"><small>Page 204</small><p>Chapter 7. Computer Vision
-</p><h3 id="segmentation-243">Segmentation</h3><p>
-Semantic segmentation is per-pixel classification, so the output must be as large as the input. The universal
-shape is an encoder-decoder: the encoder downsamples to build semantics with a large receptive field, the
-decoder upsamples back to full resolution. The encoder throws away spatial precision — after five stride-2
-stages you have 1/32 resolution, and a boundary can only be located to within 32 pixels.
-U-Net&#x27;s skip connections solve exactly that. Each decoder stage concatenates the encoder feature map of
-matching resolution before its convolutions. The encoder side carries high-frequency, well-localised, low-
-semantic information; the decoder side carries low-frequency, poorly-localised, high-semantic information.
-Concatenating gives the head both, so it can answer &quot;this region is liver&quot; from the deep path and &quot;the edge is
-here&quot; from the shallow path. Without skips you get blobby masks with correct classes and wrong boundaries —
-a failure that costs a lot of mean IoU on thin structures, because a 2-pixel-wide vessel has almost all of its
-pixels on its boundary.
-Losses and imbalance. Segmentation is imbalanced almost by construction: a tumour may be 0.1 percent of
-pixels, so predicting all-background gives 99.9 percent pixel accuracy and zero utility. Plain cross-entropy
-optimises the majority. Three standard responses:
-•
-•
-Weighted cross-entropy, with class weights inverse to frequency. Simple, but the weights are a tuning
-burden and large weights destabilise early training.
-Dice loss, a differentiable surrogate for overlap. With the predicted foreground probability at
-pixel and the label,
-Because the denominator normalises by the region size, a small object contributes as much as a large one —
-that is precisely why it beats cross-entropy under imbalance. It is noisier when the foreground is empty, which
-the smoothing mitigates.
-•
-Focal loss, which reweights by difficulty rather than by class. With the predicted probability of the true
-class,
-At , an easy pixel with has its loss scaled by $0.0025$, while a hard one at is scaled by
-$0.49$ — a factor of roughly 200 in relative influence. That is the whole mechanism: it stops a sea of easy
-background from drowning the gradient. The same argument is why focal loss fixed single-stage detection.
-In practice a sum of cross-entropy and Dice is the reliable default: cross-entropy gives well-behaved per-pixel
-gradients early, Dice aligns with the metric later.
-Metrics. Mean IoU per class, averaged over classes — not over pixels, or the majority class dominates again.
-Report the Dice coefficient too in medical settings, boundary F-score when edge quality matters, and mask AP
-for instance segmentation, where a predicted mask counts as correct only if its mask IoU with a ground-truth
-mask clears the threshold.
-204</p></section><section id="page-205"><small>Page 205</small><p>Chapter 7. Computer Vision
-</p><h3 id="transfer-learning-244">Transfer learning</h3><p>
-Almost no production vision model is trained from scratch. Pretrained features transfer because the early
-layers of any vision model learn a nearly universal front end — oriented edges, colour opponency, then
-corners, textures and simple parts. Those statistics are properties of natural images, not of ImageNet classes.
-Depth is where specificity accumulates: the last block encodes &quot;what distinguishes the pretraining classes&quot;,
-which may or may not be what distinguishes yours. So the transfer decision is really &quot;at what depth does my
-task diverge from the pretraining task?&quot;
-Dataset size Domain distance Strategy Learning rate guidance
-Small, under a few
-thousand images
-Near, natural photos Freeze backbone, train the
-head only
-one rate, 1e-3, head only
-Small Far, medical or
-satellite or infrared
-Fine-tune the last one or two
-blocks plus head
-1e-4 on unfrozen blocks, 1e-3 on head
-Large, tens of thou‐
-sands and up
-Near Fine-tune everything 1e-4 with cosine decay, warmup
-Large Far Fine-tune everything, longer
-schedule
-3e-4 to 1e-3, consider self-supervised pretrain‐
-ing on your own unlabelled data first
-The rule behind the table: freezing is regularisation. With few labels, updating 25 million parameters overfits,
-and a linear probe on frozen features is a strong, cheap baseline you should always run first — it also tells you
-how much of your task is already solved by the pretrained representation. Discriminative learning rates
-implement the same intuition continuously: give early layers a smaller rate than late layers, because early
-layers are already right.
-import torch
+    order = np.argsort(-scores)
+    keep: list[int] = []
+    while order.size:
+        i = order[0]
+        keep.append(int(i))
+        if order.size == 1:
+            break
+        ious = iou_matrix(boxes[order[1:]], boxes[i])
+        order = order[1:][ious &lt;= tau]
+    return keep</code></pre><p>Mean average precision. Fix a class and an IoU threshold . Sort all detections in the dataset by confidence, descending. Walk the list: a detection is a true positive if it has with an unclaimed ground-truth box of that class, otherwise a false positive; each ground truth may be claimed once. Cumulative counts give precision and recall after every detection, where is the number of ground-truth boxes of that class. Average precision is the area under the precision- recall curve, computed with interpolated precision so the curve is monotone decreasing: COCO-style evaluation samples 101 recall points, averages AP over classes, then averages over ten IoU thresholds from 0.50 to 0.95 in steps of 0.05. That last average is what makes COCO mAP hard: a detector that finds objects but localises them loosely scores well at 0.50 and collapses at 0.85, so the headline number rewards box quality, not just recall. Reporting AP at 0.50 alone hides exactly that failure.</p><p>DETR and set prediction. DETR drops anchors and NMS. A transformer decoder takes a fixed set of learned object queries and emits one prediction per query. Training matches predictions to ground truth with a Hungarian assignment that minimises a combined classification and box cost; unmatched queries are super‐ vised toward a &quot;no object&quot; class. Because the matching is one-to-one, duplicate suppression is learned rather than bolted on, and the pipeline becomes end-to-end differentiable. The cost is slow convergence — the assignment is unstable early in training — which later variants attack with deformable attention over a sparse set of sampling points and with denoising queries.</p><p>202</p></section><section id="page-203"><small>Page 203</small><p>Chapter 7. Computer Vision</p><p>Image with EXIF applied</p><p>Letterbox resize to fixed size</p><p>Backbone features</p><p>Feature pyramid levels</p><p>Dense head class and box</p><p>Decode offsets to boxes</p><p>Score threshold</p><p>Class wise NMS</p><p>Map boxes to original coordinates</p><p>Detections</p><p>Figure 7.2 — Object detection</p><p>Interview probe. Your detector&#x27;s mAP is fine but the product team says it &quot;misses small objects&quot;. How do you diagnose and fix it? Strong answer. Split the evaluation by object area — small, medium, large — before chan‐ ging anything; aggregate mAP hides this. If small-object AP is the outlier, the usual causes are input resolution and the stride of the feature level that owns small anchors. Downscaling a 4000-pixel-wide photo to 640 shrinks a 40-pixel object to 6 pixels, below the receptive field granularity of a stride-32 level. Fixes, in order of cost: raise input resolution or run tiled inference on overlapping crops and merge with NMS; add a higher-resolution pyramid level; adjust anchor scales or the anchor-free assignment radius; and check that mosaic-style augmentation is not shrinking objects further. Red flag. Candidate immediately proposes a bigger backbone. Capacity is rarely the binding constraint for small objects; spatial resolution is.</p><p>203</p></section><section id="page-204"><small>Page 204</small><p>Chapter 7. Computer Vision</p><h2 id="segmentation-243">Segmentation</h2><p>Semantic segmentation is per-pixel classification, so the output must be as large as the input. The universal shape is an encoder-decoder: the encoder downsamples to build semantics with a large receptive field, the decoder upsamples back to full resolution. The encoder throws away spatial precision — after five stride-2 stages you have 1/32 resolution, and a boundary can only be located to within 32 pixels.</p><p>U-Net&#x27;s skip connections solve exactly that. Each decoder stage concatenates the encoder feature map of matching resolution before its convolutions. The encoder side carries high-frequency, well-localised, low- semantic information; the decoder side carries low-frequency, poorly-localised, high-semantic information. Concatenating gives the head both, so it can answer &quot;this region is liver&quot; from the deep path and &quot;the edge is here&quot; from the shallow path. Without skips you get blobby masks with correct classes and wrong boundaries — a failure that costs a lot of mean IoU on thin structures, because a 2-pixel-wide vessel has almost all of its pixels on its boundary.</p><p>Losses and imbalance. Segmentation is imbalanced almost by construction: a tumour may be 0.1 percent of pixels, so predicting all-background gives 99.9 percent pixel accuracy and zero utility. Plain cross-entropy optimises the majority. Three standard responses:</p><p>•</p><p>• Weighted cross-entropy, with class weights inverse to frequency. Simple, but the weights are a tuning burden and large weights destabilise early training. Dice loss, a differentiable surrogate for overlap. With the predicted foreground probability at pixel and the label,</p><p>Because the denominator normalises by the region size, a small object contributes as much as a large one — that is precisely why it beats cross-entropy under imbalance. It is noisier when the foreground is empty, which the smoothing mitigates.</p><p>• Focal loss, which reweights by difficulty rather than by class. With the predicted probability of the true class, At , an easy pixel with has its loss scaled by $0.0025$, while a hard one at is scaled by $0.49$ — a factor of roughly 200 in relative influence. That is the whole mechanism: it stops a sea of easy background from drowning the gradient. The same argument is why focal loss fixed single-stage detection.</p><p>In practice a sum of cross-entropy and Dice is the reliable default: cross-entropy gives well-behaved per-pixel gradients early, Dice aligns with the metric later.</p><p>Metrics. Mean IoU per class, averaged over classes — not over pixels, or the majority class dominates again. Report the Dice coefficient too in medical settings, boundary F-score when edge quality matters, and mask AP for instance segmentation, where a predicted mask counts as correct only if its mask IoU with a ground-truth mask clears the threshold.</p><p>204</p></section><section id="page-205"><small>Page 205</small><p>Chapter 7. Computer Vision</p><h2 id="transfer-learning-244">Transfer learning</h2><p>Almost no production vision model is trained from scratch. Pretrained features transfer because the early layers of any vision model learn a nearly universal front end — oriented edges, colour opponency, then corners, textures and simple parts. Those statistics are properties of natural images, not of ImageNet classes. Depth is where specificity accumulates: the last block encodes &quot;what distinguishes the pretraining classes&quot;, which may or may not be what distinguishes yours. So the transfer decision is really &quot;at what depth does my task diverge from the pretraining task?&quot; Dataset size Domain distance Strategy Learning rate guidance Small, under a few thousand images Near, natural photos Freeze backbone, train the head only one rate, 1e-3, head only Small Far, medical or satellite or infrared Fine-tune the last one or two blocks plus head 1e-4 on unfrozen blocks, 1e-3 on head</p><p>Large, tens of thou‐ sands and up Near Fine-tune everything 1e-4 with cosine decay, warmup Large Far Fine-tune everything, longer schedule 3e-4 to 1e-3, consider self-supervised pretrain‐ ing on your own unlabelled data first</p><p>The rule behind the table: freezing is regularisation. With few labels, updating 25 million parameters overfits, and a linear probe on frozen features is a strong, cheap baseline you should always run first — it also tells you how much of your task is already solved by the pretrained representation. Discriminative learning rates implement the same intuition continuously: give early layers a smaller rate than late layers, because early layers are already right.</p><pre class="fde-code"><code>import torch
 from torchvision.models import resnet50
+
 model = resnet50(weights=&quot;IMAGENET1K_V2&quot;)
 model.fc = torch.nn.Linear(2048, num_classes := 12)
+
 groups = [
-{&quot;params&quot;: list(model.layer1.parameters()) + list(model.layer2.parameters()),
-&quot;lr&quot;: 1e-5},
-{&quot;params&quot;: list(model.layer3.parameters()), &quot;lr&quot;: 5e-5},
-{&quot;params&quot;: list(model.layer4.parameters()), &quot;lr&quot;: 1e-4},
-{&quot;params&quot;: list(model.fc.parameters()), &quot;lr&quot;: 1e-3},
+    {&quot;params&quot;: list(model.layer1.parameters()) + list(model.layer2.parameters()),
+     &quot;lr&quot;: 1e-5},
+    {&quot;params&quot;: list(model.layer3.parameters()), &quot;lr&quot;: 5e-5},
+    {&quot;params&quot;: list(model.layer4.parameters()), &quot;lr&quot;: 1e-4},
+    {&quot;params&quot;: list(model.fc.parameters()), &quot;lr&quot;: 1e-3},
 ]
-opt= torch.optim.AdamW(groups, weight_decay=1e-4)
-Two operational details that decide whether fine-tuning works. Keep batch-normalisation layers in evaluation
-mode when the fine-tuning batch size is small — updating running statistics from batches of 8 injects noise
-that can wreck a good backbone. And warm up the head for an epoch before unfreezing, so the randomly ini‐
-tialised head does not backpropagate large, meaningless gradients into pretrained weights.
-</p><h3 id="self-supervised-pretraining-245">Self-supervised pretraining</h3><p>
-When you have millions of unlabelled images from your own domain and only thousands of labels, pretrain on
-your own data. Two families dominate.
-205</p></section><section id="page-206"><small>Page 206</small><p>Chapter 7. Computer Vision
-Contrastive and self-distillation methods build two augmented views of an image and train the representa‐
-tion so that views of the same image agree while views of different images do not. The InfoNCE objective, with
-and the two views&#x27; embeddings, a temperature and the negatives, is
-The augmentation policy is the supervision: by making crops and colour jitter the pairing, you declare which
-transformations the representation must ignore. Methods such as BYOL and DINO drop explicit negatives and
-avoid collapse with an exponential-moving-average teacher plus a prediction head or centring.
-Masked image modelling hides a large fraction of patches and reconstructs them — raw pixels in MAE,
-discrete tokens in BEiT-style variants. Masking 75 percent of patches makes the task hard enough to force
-semantics and makes the encoder cheap, since it only processes visible patches. MIM tends to produce repres‐
-entations that fine-tune very well but linear-probe worse than contrastive ones, which is the practical selection
-criterion: if you will fine-tune, MIM; if you will freeze and probe or use the embeddings for retrieval, contrast‐
-ive.
-</p><h3 id="data-augmentation-246">Data augmentation</h3><p>
-Augmentation encodes the invariances of your task. Applying a transform your task is not invariant to is not
-regularisation, it is label noise.
-•
-Geometric: random resized crop (the single highest-value transform for classification), horizontal flip,
-small rotation, scale jitter, translation. For detection and segmentation the transform must be applied to the
-labels too.
-•
-•
-Photometric: brightness, contrast, saturation, hue jitter, Gaussian noise, blur, JPEG compression. These
-simulate the sensor and pipeline variation you will meet in production.
-Erasing and occlusion: random erasing, Cutout. Teaches robustness to partial occlusion.
-The classic error is horizontal flipping when orientation carries meaning: digits and characters, &quot;turn left&quot;
-versus &quot;turn right&quot; road signs, left versus right hands or eyes or limbs in medical and pose data, and any text in
-the scene. Vertical flipping is almost always wrong for ground-level photography and almost always fine for
-satellite or microscopy imagery, where there is no gravity prior. Aggressive hue jitter is wrong when colour is
-the label — ripeness grading, wire-colour inspection, dermatology.
-Mixup blends two images and their one-hot labels with the same :
-It enforces linear behaviour between training examples, which flattens the decision surface and calibrates con‐
-fidence. CutMix instead pastes a rectangular patch of one image into another and sets to the area ratio,
-which keeps local statistics natural — no ghostly superposition — and behaves better for localisation-sensitive
-tasks.
-import numpy as np
+opt= torch.optim.AdamW(groups, weight_decay=1e-4)</code></pre><p>Two operational details that decide whether fine-tuning works. Keep batch-normalisation layers in evaluation mode when the fine-tuning batch size is small — updating running statistics from batches of 8 injects noise that can wreck a good backbone. And warm up the head for an epoch before unfreezing, so the randomly ini‐ tialised head does not backpropagate large, meaningless gradients into pretrained weights.</p><h2 id="self-supervised-pretraining-245">Self-supervised pretraining</h2><p>When you have millions of unlabelled images from your own domain and only thousands of labels, pretrain on your own data. Two families dominate.</p><p>205</p></section><section id="page-206"><small>Page 206</small><p>Chapter 7. Computer Vision</p><p>Contrastive and self-distillation methods build two augmented views of an image and train the representa‐ tion so that views of the same image agree while views of different images do not. The InfoNCE objective, with and the two views&#x27; embeddings, a temperature and the negatives, is</p><p>The augmentation policy is the supervision: by making crops and colour jitter the pairing, you declare which transformations the representation must ignore. Methods such as BYOL and DINO drop explicit negatives and avoid collapse with an exponential-moving-average teacher plus a prediction head or centring.</p><p>Masked image modelling hides a large fraction of patches and reconstructs them — raw pixels in MAE, discrete tokens in BEiT-style variants. Masking 75 percent of patches makes the task hard enough to force semantics and makes the encoder cheap, since it only processes visible patches. MIM tends to produce repres‐ entations that fine-tune very well but linear-probe worse than contrastive ones, which is the practical selection criterion: if you will fine-tune, MIM; if you will freeze and probe or use the embeddings for retrieval, contrast‐ ive.</p><h2 id="data-augmentation-246">Data augmentation</h2><p>Augmentation encodes the invariances of your task. Applying a transform your task is not invariant to is not regularisation, it is label noise.</p><p>• Geometric: random resized crop (the single highest-value transform for classification), horizontal flip, small rotation, scale jitter, translation. For detection and segmentation the transform must be applied to the labels too. •</p><p>• Photometric: brightness, contrast, saturation, hue jitter, Gaussian noise, blur, JPEG compression. These simulate the sensor and pipeline variation you will meet in production. Erasing and occlusion: random erasing, Cutout. Teaches robustness to partial occlusion.</p><p>The classic error is horizontal flipping when orientation carries meaning: digits and characters, &quot;turn left&quot; versus &quot;turn right&quot; road signs, left versus right hands or eyes or limbs in medical and pose data, and any text in the scene. Vertical flipping is almost always wrong for ground-level photography and almost always fine for satellite or microscopy imagery, where there is no gravity prior. Aggressive hue jitter is wrong when colour is the label — ripeness grading, wire-colour inspection, dermatology.</p><p>Mixup blends two images and their one-hot labels with the same :</p><p>It enforces linear behaviour between training examples, which flattens the decision surface and calibrates con‐ fidence. CutMix instead pastes a rectangular patch of one image into another and sets to the area ratio, which keeps local statistics natural — no ghostly superposition — and behaves better for localisation-sensitive tasks.</p><pre class="fde-code"><code>import numpy as np
 import torch
+
 def cutmix(x: torch.Tensor, y: torch.Tensor, alpha: float = 1.0):
-lam = float(np.random.beta(alpha, alpha))
-idx = torch.randperm(x.size(0), device=x.device)
-_, _, h, w = x.shape
-rh, rw = int(h * np.sqrt(1 - lam)), int(w * np.sqrt(1 - lam))
-206</p></section><section id="page-207"><small>Page 207</small><p>Chapter 7. Computer Vision
-cy, cx = np.random.randint(h), np.random.randint(w)
-y1, y2= np.clip([cy- rh // 2, cy + rh // 2], 0, h)
-x1, x2 = np.clip([cx- rw // 2, cx + rw // 2], 0, w)
-x[:, :, y1:y2, x1:x2] = x[idx, :, y1:y2, x1:x2]
-lam = 1 - ((x2- x1) * (y2- y1) / (h * w)) return x, y, y[idx], lam
-# exact area ratio
-RandAugment removes the search cost of learned augmentation policies: pick operations uniformly from a
-fixed list and apply them all at a single shared magnitude . Two integers to tune instead of a reinforcement-
-learning search, and it scales sensibly — larger models and longer schedules want larger .
-Test-time augmentation averages predictions over several transformed copies, usually the original plus a
-horizontal flip plus one or two scales. It reliably buys a small accuracy gain and costs a linear multiple of
-inference: four views means four times the latency and compute. Use it for offline batch scoring and leader‐
-board runs; almost never inside a real-time path, where the same budget spent on a larger model usually wins.
-</p><h3 id="handling-real-image-data-247">Handling real image data</h3><p>
-Resolution and aspect ratio. Resolution is the dominant accuracy-latency knob for detection, since
-convolution cost scales with : going from 640 to 1280 on both sides is roughly four times the compute.
-Squashing an image to a square distorts aspect ratio and hurts anything shape-dependent; letterboxing —
-resize the long side, pad the short side, remember the scale and pad offsets so you can map boxes back —
-preserves geometry at the cost of wasted padded pixels. For very large images with small objects, tile with
-overlap and merge with NMS rather than downscaling.
-Colour spaces. Models consume RGB, but OpenCV loads BGR. A silent channel swap costs a few points of
-accuracy and is invisible in the logs. HSV is useful for augmentation and for classical colour thresholding; LAB
-separates luminance from chrominance, handy when you want to jitter lighting without touching colour
-identity. Grayscale input for a pretrained RGB backbone should be replicated to three channels rather than the
-first convolution being re-initialised.
-EXIF orientation. JPEGs from phones store pixels in sensor order plus an orientation tag. Libraries that
-honour the tag and libraries that ignore it disagree by 90 or 180 degrees. If your training loader honours it and
-your serving loader does not, a portrait photo arrives sideways at inference and accuracy collapses for a subset
-of traffic. Normalise once, explicitly, in a shared preprocessing function.
-Corrupted files. At scale, a small fraction of images are truncated, zero-byte, mislabelled as JPEG, or CMYK.
-Validate during ingestion — decode every file once, record dimensions and a content hash — and quarantine
-failures. Never let a dataloader worker crash a multi-day training run over one bad file; but do not silently skip
-either, or you will not notice when 5 percent of a new shard is broken.
-Label noise. Crowd-labelled datasets have disagreement rates that grow with taxonomy size and class similar‐
-ity. Collect multiple annotations per image on a sample, measure inter-annotator agreement per class, and
-treat that agreement as the ceiling on achievable accuracy for that class — if two humans agree 82 percent of
-the time, a model reported at 95 percent is measuring something else, probably a leak. Practical mitigations:
-label smoothing, symmetric or bootstrapped losses, and confident-learning-style cleaning where you rank
-training examples by loss under a cross-validated model and send the worst back for review. Duplicates and
-near-duplicates across the train and test split are the other endemic problem; deduplicate with perceptual
-hashes or embedding nearest neighbours before splitting, and split by source group — patient, vehicle,
-camera, photo session — not by image.
-207</p></section><section id="page-208"><small>Page 208</small><p>Chapter 7. Computer Vision
-Interview probe. Offline validation accuracy is 94 percent, production accuracy is 78 percent, and the data
-distribution looks unchanged. Where do you look first? Strong answer. Preprocessing parity. Serve a fixed set of
-validation images through the production endpoint and compare the model input tensors, not the predictions,
-against the training pipeline&#x27;s tensors — check maximum absolute difference. The recurring culprits are channel
-order, normalisation constants, resize interpolation and antialiasing settings, whether the resize happens before or
-after the crop, EXIF handling, and integer versus float scaling. Then compare logits on the same tensor to isolate
-export or quantisation error. Only after both match do I look at drift. Red flag. Candidate jumps to retraining or to
-data drift without ever verifying that the model sees the same numbers in both places.
-</p><h3 id="production-concerns-248">Production concerns</h3><p>
-Latency on the target hardware. Measure on the device, at the batch size you will actually use, with the
-runtime you will actually ship, after warmup, reporting p50 and p99 rather than a mean. FLOPs are a weak
-predictor: depthwise-separable convolutions have low FLOPs and poor arithmetic intensity, so they are
-memory-bandwidth-bound and often slower per FLOP than a dense convolution on a GPU while being
-genuinely faster on a mobile CPU. Profile, do not extrapolate.
-Batching. Vision models are strongly batch-sensitive because convolution kernels only saturate a GPU with
-enough parallel work; going from batch 1 to batch 8 can raise throughput several-fold for a small marginal
-latency increase. The cost is queueing delay: a dynamic batcher with a maximum wait window trades tail
-latency for throughput. Detection complicates it, because letterboxing to a common size is required for a static
-batch, and per-image aspect ratios otherwise force batch size 1 or bucketing by shape.
-Quantisation and pruning for the edge. Post-training INT8 quantisation with a few hundred calibration
-images is the default first move; it typically gives a large size and latency reduction with small accuracy loss,
-and quantisation-aware training recovers most of what remains when it does not. Structured pruning —
-removing whole channels or blocks — actually speeds up dense hardware; unstructured sparsity usually does
-not unless the runtime supports it. Chapters 12 and 13 cover the numerics and the serving stack; the vision-
-specific point is that you must re-measure the task metric after compression, per object size and per class,
-because compression degrades small objects and rare classes first.
-Preprocessing consistency is the single most common source of a silent accuracy drop. Make the prepro‐
-cessing one artefact, versioned with the model, and enforce it with a test.
-def preprocess(path: str) -&gt; torch.Tensor:
-&quot;&quot;&quot;The one and only preprocessing path, imported by train and serve.&quot;&quot;&quot;
-from PIL import Image, ImageOps
-img= ImageOps.exif_transpose(Image.open(path)).convert(&quot;RGB&quot;)
-img= img.resize((224, 224), Image.BILINEAR)
-arr = torch.from_numpy(np.asarray(img)).permute(2, 0, 1).float() / 255.0
-mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
-std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
-return (arr- mean) / std
+    lam = float(np.random.beta(alpha, alpha))
+    idx = torch.randperm(x.size(0), device=x.device)
+    _, _, h, w = x.shape
+    rh, rw = int(h * np.sqrt(1 - lam)), int(w * np.sqrt(1 - lam))</code></pre><p>206</p></section><section id="page-207"><small>Page 207</small><p>Chapter 7. Computer Vision</p><pre class="fde-code"><code>    cy, cx = np.random.randint(h), np.random.randint(w)
+    y1, y2= np.clip([cy- rh // 2, cy + rh // 2], 0, h)
+    x1, x2 = np.clip([cx- rw // 2, cx + rw // 2], 0, w)
+    x[:, :, y1:y2, x1:x2] = x[idx, :, y1:y2, x1:x2]</code></pre><p>lam = 1 - ((x2- x1) * (y2- y1) / (h * w)) return x, y, y[idx], lam</p><pre class="fde-code"><code>                                                  # exact area ratio</code></pre><p>RandAugment removes the search cost of learned augmentation policies: pick operations uniformly from a fixed list and apply them all at a single shared magnitude . Two integers to tune instead of a reinforcement- learning search, and it scales sensibly — larger models and longer schedules want larger .</p><p>Test-time augmentation averages predictions over several transformed copies, usually the original plus a horizontal flip plus one or two scales. It reliably buys a small accuracy gain and costs a linear multiple of inference: four views means four times the latency and compute. Use it for offline batch scoring and leader‐ board runs; almost never inside a real-time path, where the same budget spent on a larger model usually wins.</p><h2 id="handling-real-image-data-247">Handling real image data</h2><p>Resolution and aspect ratio. Resolution is the dominant accuracy-latency knob for detection, since convolution cost scales with : going from 640 to 1280 on both sides is roughly four times the compute. Squashing an image to a square distorts aspect ratio and hurts anything shape-dependent; letterboxing — resize the long side, pad the short side, remember the scale and pad offsets so you can map boxes back — preserves geometry at the cost of wasted padded pixels. For very large images with small objects, tile with overlap and merge with NMS rather than downscaling.</p><p>Colour spaces. Models consume RGB, but OpenCV loads BGR. A silent channel swap costs a few points of accuracy and is invisible in the logs. HSV is useful for augmentation and for classical colour thresholding; LAB separates luminance from chrominance, handy when you want to jitter lighting without touching colour identity. Grayscale input for a pretrained RGB backbone should be replicated to three channels rather than the first convolution being re-initialised.</p><p>EXIF orientation. JPEGs from phones store pixels in sensor order plus an orientation tag. Libraries that honour the tag and libraries that ignore it disagree by 90 or 180 degrees. If your training loader honours it and your serving loader does not, a portrait photo arrives sideways at inference and accuracy collapses for a subset of traffic. Normalise once, explicitly, in a shared preprocessing function.</p><p>Corrupted files. At scale, a small fraction of images are truncated, zero-byte, mislabelled as JPEG, or CMYK. Validate during ingestion — decode every file once, record dimensions and a content hash — and quarantine failures. Never let a dataloader worker crash a multi-day training run over one bad file; but do not silently skip either, or you will not notice when 5 percent of a new shard is broken.</p><p>Label noise. Crowd-labelled datasets have disagreement rates that grow with taxonomy size and class similar‐ ity. Collect multiple annotations per image on a sample, measure inter-annotator agreement per class, and treat that agreement as the ceiling on achievable accuracy for that class — if two humans agree 82 percent of the time, a model reported at 95 percent is measuring something else, probably a leak. Practical mitigations: label smoothing, symmetric or bootstrapped losses, and confident-learning-style cleaning where you rank training examples by loss under a cross-validated model and send the worst back for review. Duplicates and near-duplicates across the train and test split are the other endemic problem; deduplicate with perceptual hashes or embedding nearest neighbours before splitting, and split by source group — patient, vehicle, camera, photo session — not by image.</p><p>207</p></section><section id="page-208"><small>Page 208</small><p>Chapter 7. Computer Vision</p><p>Interview probe. Offline validation accuracy is 94 percent, production accuracy is 78 percent, and the data distribution looks unchanged. Where do you look first? Strong answer. Preprocessing parity. Serve a fixed set of validation images through the production endpoint and compare the model input tensors, not the predictions, against the training pipeline&#x27;s tensors — check maximum absolute difference. The recurring culprits are channel order, normalisation constants, resize interpolation and antialiasing settings, whether the resize happens before or after the crop, EXIF handling, and integer versus float scaling. Then compare logits on the same tensor to isolate export or quantisation error. Only after both match do I look at drift. Red flag. Candidate jumps to retraining or to data drift without ever verifying that the model sees the same numbers in both places.</p><h2 id="production-concerns-248">Production concerns</h2><p>Latency on the target hardware. Measure on the device, at the batch size you will actually use, with the runtime you will actually ship, after warmup, reporting p50 and p99 rather than a mean. FLOPs are a weak predictor: depthwise-separable convolutions have low FLOPs and poor arithmetic intensity, so they are memory-bandwidth-bound and often slower per FLOP than a dense convolution on a GPU while being genuinely faster on a mobile CPU. Profile, do not extrapolate.</p><p>Batching. Vision models are strongly batch-sensitive because convolution kernels only saturate a GPU with enough parallel work; going from batch 1 to batch 8 can raise throughput several-fold for a small marginal latency increase. The cost is queueing delay: a dynamic batcher with a maximum wait window trades tail latency for throughput. Detection complicates it, because letterboxing to a common size is required for a static batch, and per-image aspect ratios otherwise force batch size 1 or bucketing by shape.</p><p>Quantisation and pruning for the edge. Post-training INT8 quantisation with a few hundred calibration images is the default first move; it typically gives a large size and latency reduction with small accuracy loss, and quantisation-aware training recovers most of what remains when it does not. Structured pruning — removing whole channels or blocks — actually speeds up dense hardware; unstructured sparsity usually does not unless the runtime supports it. Chapters 12 and 13 cover the numerics and the serving stack; the vision- specific point is that you must re-measure the task metric after compression, per object size and per class, because compression degrades small objects and rare classes first.</p><p>Preprocessing consistency is the single most common source of a silent accuracy drop. Make the prepro‐ cessing one artefact, versioned with the model, and enforce it with a test.</p><pre class="fde-code"><code>def preprocess(path: str) -&gt; torch.Tensor:
+    &quot;&quot;&quot;The one and only preprocessing path, imported by train and serve.&quot;&quot;&quot;
+    from PIL import Image, ImageOps
+    img= ImageOps.exif_transpose(Image.open(path)).convert(&quot;RGB&quot;)
+    img= img.resize((224, 224), Image.BILINEAR)
+    arr = torch.from_numpy(np.asarray(img)).permute(2, 0, 1).float() / 255.0
+    mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
+    return (arr- mean) / std
+
 def test_serving_parity(golden_paths, client):
-for p in golden_paths:
-local = preprocess(p)
-remote = client.debug_input_tensor(p)
-assert torch.max(torch.abs(local- remote)) &lt; 1e-5
-208</p></section><section id="page-209"><small>Page 209</small><p>Chapter 7. Computer Vision
-Interview probe. You quantise a detector to INT8 and mAP falls by three points. What do you do before giving up
-on quantisation? Strong answer. Break the drop down first — by IoU threshold and by object area — because a
-uniform loss across all sizes suggests a calibration problem while a loss concentrated at high IoU suggests the
-box-regression head lost precision. Then check whether the detection head and the final feature levels are
-quantised; keeping the head and the first convolution in higher precision usually recovers most of the gap for a
-small latency cost. Verify the calibration set is representative, including night and low-contrast images. If it still
-fails, move to quantisation-aware training. Red flag. Candidate reports only aggregate mAP and concludes INT8
-&quot;does not work for detection&quot;.
-</p><h3 id="ten-vision-interview-questions-249">Ten vision interview questions</h3><p>
-Q. Why is IoU preferred over centre distance for matching predictions to ground truth?
-IoU is scale-invariant and jointly penalises location and size error; centre distance ignores box extent entirely,
-so a tiny box at the right centre scores perfectly. IoU also has a natural threshold interpretation for defining a
-&quot;correct&quot; detection. Its weakness is a zero gradient when boxes do not overlap, which is why GIoU-family
-losses add an enclosing-box term.
-Q. What happens to mAP if you lower the confidence threshold to zero?
-mAP either improves slightly or stays flat, because AP integrates over the whole precision-recall curve and
-extra low-confidence detections only extend the low-precision tail. That is why evaluation uses a very low
-threshold while deployment uses a high one — and why a candidate who reports &quot;mAP at threshold 0.5
-confidence&quot; has misunderstood the metric.
-Q. Your segmentation model has 99 percent pixel accuracy and useless output. Explain.
-The foreground class is a tiny fraction of pixels, so predicting all background achieves near-perfect pixel
-accuracy. Report mean IoU per class, use Dice or focal loss, and consider sampling crops centred on foreground
-so batches are not all background.
-Q. When would you freeze the backbone entirely?
-When labels are scarce relative to backbone capacity and the domain is close to the pretraining domain, when
-you need many task heads sharing one embedding computation, or when you must guarantee that an already-
-validated representation does not change. A linear probe is also the fastest baseline for deciding whether fine-
-tuning is worth it.
-Q. Why does horizontal flip help ImageNet-style classification but hurt some tasks?
-Object identity for most natural categories is mirror-invariant, so flipping doubles effective data at zero label
-cost. It hurts whenever chirality is part of the label — characters, digits, left-versus-right anatomy, directional
-signs, on-screen text — because it produces images whose true label differs from the retained one.
-Q. Explain why anchor-free detectors became popular.
-They delete a set of dataset-specific hyperparameters (scales, ratios, IoU assignment thresholds), remove the
-failure mode where no anchor matches an unusual aspect ratio, simplify the head, and pair naturally with
-quality-aware assignment. The cost is that the assignment rule itself becomes the thing you tune.
-Q. How does DETR eliminate NMS?
-Hungarian one-to-one matching during training means exactly one query is responsible for each ground-truth
-object and every other query is pushed to &quot;no object&quot;, so duplicates are penalised in the loss rather than
-removed in post-processing.
-209</p></section><section id="page-210"><small>Page 210</small><p>Chapter 7. Computer Vision
-Q. Two labellers disagree on 15 percent of your images. What does that imply for your target metric?
-Roughly 85 percent agreement bounds what any model can be measured to achieve on that label distribution.
-Either improve the guidelines and re-label, aggregate multiple annotations into soft labels, or restrict the
-metric to a high-agreement subset and report coverage separately.
-Q. When is test-time augmentation worth it?
-Offline batch scoring, medical or scientific settings where accuracy dominates cost, and evaluation runs. Not in
-an interactive path with a latency budget, where an -view TTA costs times the inference and the same com‐
-pute usually buys more from a bigger model or higher resolution.
-Q. How do you serve a detector on variable-size images efficiently?
-Letterbox to a small set of bucketed sizes, batch within a bucket, and keep the scale and pad offsets per image
-so boxes map back to original coordinates. Alternatively fix one input size and tile large images, merging tile
-detections with NMS in original coordinates.
-</p><h3 id="chapter-7-checklist-250">Chapter 7 checklist</h3><p>
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Name the output shape first; the loss, metric and annotation cost all follow from it.
-Multi-label uses independent sigmoids and per-label thresholds, never softmax.
-IoU is intersection over union, scale-invariant, zero-gradient when boxes do not overlap.
-mAP averages interpolated precision-recall area over classes and over IoU 0.50 to 0.95; AP at 0.50 alone
-hides poor localisation.
-NMS threshold trades duplicate suppression against recall in crowded scenes; DETR replaces it with one-to-
-one Hungarian matching.
-Small-object failures are usually resolution and stride, not backbone capacity.
-U-Net skips give the decoder localised high-frequency features, which is what fixes boundaries.
-Under class imbalance use Dice for size-normalised overlap and focal to down-weight easy pixels; at
-gamma equal to 2 an easy pixel is scaled by about 0.0025.
-Transfer learning decision is dataset size crossed with domain distance; discriminative learning rates
-encode &quot;early layers are already right&quot;.
-Every augmentation asserts an invariance; flipping when orientation is meaningful is label noise.
-Self-supervised pretraining pays off when unlabelled in-domain data vastly exceeds labels; MIM for fine-
-tuning, contrastive for frozen embeddings.
-Preprocessing parity between training and serving is the first thing to check when production accuracy
-drops, and the cheapest test to automate.
-210</p></section><footer><a href="../chapter-6-training-deep-models-in-practice/">← Previous chapter</a><a href="../chapter-8-sequence-models-before-transformers/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    for p in golden_paths:
+        local = preprocess(p)
+        remote = client.debug_input_tensor(p)
+        assert torch.max(torch.abs(local- remote)) &lt; 1e-5</code></pre><p>208</p></section><section id="page-209"><small>Page 209</small><p>Chapter 7. Computer Vision</p><p>Interview probe. You quantise a detector to INT8 and mAP falls by three points. What do you do before giving up on quantisation? Strong answer. Break the drop down first — by IoU threshold and by object area — because a uniform loss across all sizes suggests a calibration problem while a loss concentrated at high IoU suggests the box-regression head lost precision. Then check whether the detection head and the final feature levels are quantised; keeping the head and the first convolution in higher precision usually recovers most of the gap for a small latency cost. Verify the calibration set is representative, including night and low-contrast images. If it still fails, move to quantisation-aware training. Red flag. Candidate reports only aggregate mAP and concludes INT8 &quot;does not work for detection&quot;.</p><h2 id="ten-vision-interview-questions-249">Ten vision interview questions</h2><p>Q. Why is IoU preferred over centre distance for matching predictions to ground truth?</p><p>IoU is scale-invariant and jointly penalises location and size error; centre distance ignores box extent entirely, so a tiny box at the right centre scores perfectly. IoU also has a natural threshold interpretation for defining a &quot;correct&quot; detection. Its weakness is a zero gradient when boxes do not overlap, which is why GIoU-family losses add an enclosing-box term.</p><p>Q. What happens to mAP if you lower the confidence threshold to zero?</p><p>mAP either improves slightly or stays flat, because AP integrates over the whole precision-recall curve and extra low-confidence detections only extend the low-precision tail. That is why evaluation uses a very low threshold while deployment uses a high one — and why a candidate who reports &quot;mAP at threshold 0.5 confidence&quot; has misunderstood the metric.</p><p>Q. Your segmentation model has 99 percent pixel accuracy and useless output. Explain.</p><p>The foreground class is a tiny fraction of pixels, so predicting all background achieves near-perfect pixel accuracy. Report mean IoU per class, use Dice or focal loss, and consider sampling crops centred on foreground so batches are not all background.</p><p>Q. When would you freeze the backbone entirely?</p><p>When labels are scarce relative to backbone capacity and the domain is close to the pretraining domain, when you need many task heads sharing one embedding computation, or when you must guarantee that an already- validated representation does not change. A linear probe is also the fastest baseline for deciding whether fine- tuning is worth it.</p><p>Q. Why does horizontal flip help ImageNet-style classification but hurt some tasks?</p><p>Object identity for most natural categories is mirror-invariant, so flipping doubles effective data at zero label cost. It hurts whenever chirality is part of the label — characters, digits, left-versus-right anatomy, directional signs, on-screen text — because it produces images whose true label differs from the retained one.</p><p>Q. Explain why anchor-free detectors became popular.</p><p>They delete a set of dataset-specific hyperparameters (scales, ratios, IoU assignment thresholds), remove the failure mode where no anchor matches an unusual aspect ratio, simplify the head, and pair naturally with quality-aware assignment. The cost is that the assignment rule itself becomes the thing you tune.</p><p>Q. How does DETR eliminate NMS?</p><p>Hungarian one-to-one matching during training means exactly one query is responsible for each ground-truth object and every other query is pushed to &quot;no object&quot;, so duplicates are penalised in the loss rather than removed in post-processing.</p><p>209</p></section><section id="page-210"><small>Page 210</small><p>Chapter 7. Computer Vision</p><p>Q. Two labellers disagree on 15 percent of your images. What does that imply for your target metric?</p><p>Roughly 85 percent agreement bounds what any model can be measured to achieve on that label distribution. Either improve the guidelines and re-label, aggregate multiple annotations into soft labels, or restrict the metric to a high-agreement subset and report coverage separately.</p><p>Q. When is test-time augmentation worth it?</p><p>Offline batch scoring, medical or scientific settings where accuracy dominates cost, and evaluation runs. Not in an interactive path with a latency budget, where an -view TTA costs times the inference and the same com‐ pute usually buys more from a bigger model or higher resolution.</p><p>Q. How do you serve a detector on variable-size images efficiently?</p><p>Letterbox to a small set of bucketed sizes, batch within a bucket, and keep the scale and pad offsets per image so boxes map back to original coordinates. Alternatively fix one input size and tile large images, merging tile detections with NMS in original coordinates.</p><h2 id="chapter-7-checklist-250">Chapter 7 checklist</h2><p>• • • •</p><p>•</p><p>• • •</p><p>•</p><p>• •</p><p>• Name the output shape first; the loss, metric and annotation cost all follow from it. Multi-label uses independent sigmoids and per-label thresholds, never softmax. IoU is intersection over union, scale-invariant, zero-gradient when boxes do not overlap. mAP averages interpolated precision-recall area over classes and over IoU 0.50 to 0.95; AP at 0.50 alone hides poor localisation. NMS threshold trades duplicate suppression against recall in crowded scenes; DETR replaces it with one-to- one Hungarian matching. Small-object failures are usually resolution and stride, not backbone capacity. U-Net skips give the decoder localised high-frequency features, which is what fixes boundaries. Under class imbalance use Dice for size-normalised overlap and focal to down-weight easy pixels; at gamma equal to 2 an easy pixel is scaled by about 0.0025. Transfer learning decision is dataset size crossed with domain distance; discriminative learning rates encode &quot;early layers are already right&quot;. Every augmentation asserts an invariance; flipping when orientation is meaningful is label noise. Self-supervised pretraining pays off when unlabelled in-domain data vastly exceeds labels; MIM for fine- tuning, contrastive for frozen embeddings. Preprocessing parity between training and serving is the first thing to check when production accuracy drops, and the cheapest test to automate.</p><p>210</p></section><footer><a href="../chapter-6-training-deep-models-in-practice/">← Previous chapter</a><a href="../chapter-8-sequence-models-before-transformers/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

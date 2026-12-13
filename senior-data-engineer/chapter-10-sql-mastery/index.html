@@ -1,985 +1,190 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 10. SQL Mastery</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 10. SQL Mastery</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=250">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#logical-query-processing-order-318">Logical query processing order</a><a href="#the-relational-algebra-under-the-syntax-319">The relational algebra under the syntax</a><a href="#joins-in-full-320">Joins in full</a><a href="#join-fan-out-with-numbers-321">Join fan-out, with numbers</a><a href="#on-versus-where-on-an-outer-join-322">ON versus WHERE on an outer join</a><a href="#null-semantics-and-three-valued-logic-323">NULL semantics and three-valued logic</a><a href="#the-not-in-trap-324">The NOT IN trap</a><a href="#aggregates-and-counting-325">Aggregates and counting</a><a href="#null-ordering-and-null-safe-equality-326">NULL ordering and NULL-safe equality</a><a href="#set-operations-327">Set operations</a><a href="#subqueries-and-how-they-get-rewritten-328">Subqueries and how they get rewritten</a><a href="#aggregates-beyond-the-big-five-329">Aggregates beyond the big five</a><a href="#ordered-set-aggregates-and-within-group-330">Ordered-set aggregates and WITHIN GROUP</a><a href="#the-filter-clause-331">The FILTER clause</a><a href="#group-by-semantics-332">GROUP BY semantics</a><a href="#grouping-extensions-333">Grouping extensions</a><a href="#conditional-aggregation-334">Conditional aggregation</a><a href="#pivot-and-unpivot-335">Pivot and unpivot</a><a href="#distinct-distinct-on-and-qualify-336">DISTINCT, DISTINCT ON and QUALIFY</a><a href="#gotchas-interviewers-actually-use-337">Gotchas interviewers actually use</a><a href="#the-window-function-mental-model-338">The window function mental model</a><a href="#anatomy-of-the-over-clause-339">Anatomy of the OVER clause</a><a href="#rows-versus-range-versus-groups-340">ROWS versus RANGE versus GROUPS</a><a href="#the-default-frame-and-the-bug-it-hides-341">The default frame and the bug it hides</a><a href="#the-function-families-342">The function families</a><a href="#ranking-343">Ranking</a><a href="#offset-344">Offset</a><a href="#aggregate-windows-345">Aggregate windows</a><a href="#patterns-worth-internalising-346">Patterns worth internalising</a><a href="#performance-347">Performance</a><a href="#common-table-expressions-348">Common table expressions</a><a href="#recursive-ctes-349">Recursive CTEs</a><a href="#semi-structured-data-variant-json-struct-array-map-350">Semi-structured data: VARIANT, JSON, STRUCT, ARRAY, MAP</a><a href="#flattening-lateral-flatten-unnest-explode-351">Flattening: LATERAL FLATTEN, UNNEST, explode</a><a href="#shred-or-keep-raw-352">Shred or keep raw</a><a href="#schema-evolution-of-nested-fields-353">Schema evolution of nested fields</a><a href="#dates-times-and-time-zones-354">Dates, times and time zones</a><a href="#text-355">Text</a><a href="#data-modifying-sql-and-merge-356">Data-modifying SQL and MERGE</a><a href="#transactions-ddl-and-udfs-357">Transactions, DDL and UDFs</a><a href="#dialect-differences-candidates-get-wrong-358">Dialect differences candidates get wrong</a><a href="#chapter-10-checklist-359">Chapter 10 checklist</a></nav></details></aside><article><section id="page-250"><small>Page 250</small><p>Chapter 10. SQL Mastery
-Chapter 10. SQL Mastery
-SQL is the one skill that appears in every senior data engineering loop, and it is graded harder than candidates
-expect: interviewers are not checking whether you can write a join, they are checking whether you know what
-the engine does with it. This chapter builds the mental model in four passes — logical processing and join and
-NULL semantics here, then aggregation, then windows and CTEs, then semi-structured data and DDL. The
-material below is where most on-site failures actually happen, because a fan-out bug or a NOT IN with a NULL
-produces a query that runs, returns numbers, and is wrong. Everything is shown on concrete rows so you can
-reproduce the reasoning under pressure.
-</p><h3 id="logical-query-processing-order-318">Logical query processing order</h3><p>
-SQL is declarative, but every dialect defines a logical processing order — the conceptual sequence in which
-clauses produce intermediate result sets. The optimiser is free to physically execute in any order that yields the
-same answer, but the semantics you must reason about are fixed.
-250</p></section><section id="page-251"><small>Page 251</small><p>Chapter 10. SQL Mastery
-FROM and the join tree
-ON predicates
-OUTER JOIN adds back non
-matching rows as NULL
-WHERE
-GROUP BY
-HAVING
-SELECT list including
-window functions
-DISTINCT
-UNION or INTERSECT or
-EXCEPT
-ORDER BY
-LIMIT and OFFSET
-Figure 10.1 — Logical query processing order
-Written order is SELECT … FROM … WHERE … GROUP BY … HAVING … ORDER BY … LIMIT. Logical order starts at
-FROM. Three consequences follow directly, and interviewers use all three.
-You cannot reference a SELECT alias in WHERE. SELECT price * qty AS line_total FROM order_items
-WHERE line_total &gt; 100 fails because WHERE is evaluated before the SELECT list exists. ORDER BY is evalu‐
-ated after SELECT, so aliases work there — that asymmetry is the tell. Postgres, MySQL and Spark permit an
-alias in GROUP BY and HAVING as a documented extension; the standard does not, so do not rely on it in
-portable code. The portable fix is a derived table, a CTE, or repeating the expression.
-251</p></section><section id="page-252"><small>Page 252</small><p>Chapter 10. SQL Mastery
-Filtering in WHERE is not filtering in ON for an outer join. The ON clause is applied while matching rows;
-the &quot;add back unmatched left rows with NULLs&quot; step happens after it. A WHERE predicate on a right-side
-column then runs on those NULL-extended rows, evaluates to UNKNOWN, and deletes them — silently
-converting your left join into an inner join. Demonstrated on data below.
-A window function cannot appear in WHERE or HAVING. Windows are computed in the SELECT phase,
-after WHERE, GROUP BY and HAVING. WHERE ROW_NUMBER() OVER (…) = 1 is a syntax or analysis error in every
-dialect; you must materialise the window in a subquery or CTE and filter outside it. The same ordering
-explains why a window function can consume an aggregate — SUM(SUM(revenue)) OVER (…) is legal — but
-not the reverse.
-LIMIT last is why SELECT DISTINCT … LIMIT 10 still scans and dedupes enough input to find ten distinct
-rows, and why LIMIT without ORDER BY is non-deterministic on any parallel engine.
-Interview probe. Why can you use a column alias in ORDER BY but not in WHERE? Strong answer. Logical
-processing evaluates WHERE against the output of FROM/ ON, before the SELECT list is projected, so the alias does
-not yet exist as a name. ORDER BY operates on the projected result, so aliases resolve. Some engines relax this for
-GROUP BY/ HAVING as a vendor extension. Red flag. Candidate says &quot;the optimiser runs WHERE first for
-performance&quot; — conflating logical semantics with physical predicate pushdown, which is a separate, optional re‐
-write.
-</p><h3 id="the-relational-algebra-under-the-syntax-319">The relational algebra under the syntax</h3><p>
-Every SQL construct maps to a small algebra. Knowing the mapping makes rewrites obvious and makes
-optimiser behaviour predictable.
-Algebra operat‐
-or
-Meaning SQL form
-Projection Keep a subset of attributes SELECT customer_id, region FROM customers
-Selection Keep a subset of tuples WHERE region = &#x27;EMEA&#x27;
-Cross product Every pair of rows FROM a CROSS JOIN b
-Theta join Cross product plus arbitrary predicate JOIN b ON a.ts BETWEEN b.valid_from AND
-b.valid_to
-Equi join Theta join with equality only JOIN b ON a.id = b.id
-Natural join Equi join on all same-named columns, dedup FROM a NATURAL JOIN b
-Semi join Left rows that have a match, no duplication, no right
-columns
-WHERE EXISTS (SELECT 1 FROM b WHERE …)
-Anti join Left rows with no match WHERE NOT EXISTS (…)
-Division Left entities matching every element of a set double NOT EXISTS
-Division is the one candidates fumble. &quot;Which customers bought every product in the launch bundle?&quot; has no
-operator in SQL, so you express it as &quot;no bundle product exists that this customer did not buy&quot;:
-SELECT c.customer_id
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 10. SQL Mastery</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 10. SQL Mastery</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=250">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#logical-query-processing-order-318">Logical query processing order</a><a data-depth="1" href="#the-relational-algebra-under-the-syntax-319">The relational algebra under the syntax</a><a data-depth="1" href="#joins-in-full-320">Joins in full</a><a data-depth="2" href="#join-fan-out-with-numbers-321">Join fan-out, with numbers</a><a data-depth="1" href="#on-versus-where-on-an-outer-join-322">ON versus WHERE on an outer join</a><a data-depth="1" href="#null-semantics-and-three-valued-logic-323">NULL semantics and three-valued logic</a><a data-depth="2" href="#the-not-in-trap-324">The NOT IN trap</a><a data-depth="2" href="#aggregates-and-counting-325">Aggregates and counting</a><a data-depth="2" href="#null-ordering-and-null-safe-equality-326">NULL ordering and NULL-safe equality</a><a data-depth="1" href="#set-operations-327">Set operations</a><a data-depth="1" href="#subqueries-and-how-they-get-rewritten-328">Subqueries and how they get rewritten</a><a data-depth="1" href="#aggregates-beyond-the-big-five-329">Aggregates beyond the big five</a><a data-depth="2" href="#ordered-set-aggregates-and-within-group-330">Ordered-set aggregates and WITHIN GROUP</a><a data-depth="2" href="#the-filter-clause-331">The FILTER clause</a><a data-depth="1" href="#group-by-semantics-332">GROUP BY semantics</a><a data-depth="1" href="#grouping-extensions-333">Grouping extensions</a><a data-depth="1" href="#conditional-aggregation-334">Conditional aggregation</a><a data-depth="1" href="#pivot-and-unpivot-335">Pivot and unpivot</a><a data-depth="1" href="#distinct-distinct-on-and-qualify-336">DISTINCT, DISTINCT ON and QUALIFY</a><a data-depth="1" href="#gotchas-interviewers-actually-use-337">Gotchas interviewers actually use</a><a data-depth="1" href="#the-window-function-mental-model-338">The window function mental model</a><a data-depth="1" href="#anatomy-of-the-over-clause-339">Anatomy of the OVER clause</a><a data-depth="2" href="#rows-versus-range-versus-groups-340">ROWS versus RANGE versus GROUPS</a><a data-depth="2" href="#the-default-frame-and-the-bug-it-hides-341">The default frame and the bug it hides</a><a data-depth="1" href="#the-function-families-342">The function families</a><a data-depth="2" href="#ranking-343">Ranking</a><a data-depth="2" href="#offset-344">Offset</a><a data-depth="2" href="#aggregate-windows-345">Aggregate windows</a><a data-depth="1" href="#patterns-worth-internalising-346">Patterns worth internalising</a><a data-depth="1" href="#performance-347">Performance</a><a data-depth="1" href="#common-table-expressions-348">Common table expressions</a><a data-depth="1" href="#recursive-ctes-349">Recursive CTEs</a><a data-depth="1" href="#semi-structured-data-variant-json-struct-array-map-350">Semi-structured data: VARIANT, JSON, STRUCT, ARRAY, MAP</a><a data-depth="2" href="#flattening-lateral-flatten-unnest-explode-351">Flattening: LATERAL FLATTEN, UNNEST, explode</a><a data-depth="2" href="#shred-or-keep-raw-352">Shred or keep raw</a><a data-depth="2" href="#schema-evolution-of-nested-fields-353">Schema evolution of nested fields</a><a data-depth="1" href="#dates-times-and-time-zones-354">Dates, times and time zones</a><a data-depth="1" href="#text-355">Text</a><a data-depth="1" href="#data-modifying-sql-and-merge-356">Data-modifying SQL and MERGE</a><a data-depth="1" href="#transactions-ddl-and-udfs-357">Transactions, DDL and UDFs</a><a data-depth="1" href="#dialect-differences-candidates-get-wrong-358">Dialect differences candidates get wrong</a><a data-depth="1" href="#chapter-10-checklist-359">Chapter 10 checklist</a></nav></details></aside><article><section id="page-250"><small>Page 250</small><p>Chapter 10. SQL Mastery</p><p>Chapter 10. SQL Mastery</p><p>SQL is the one skill that appears in every senior data engineering loop, and it is graded harder than candidates expect: interviewers are not checking whether you can write a join, they are checking whether you know what the engine does with it. This chapter builds the mental model in four passes — logical processing and join and NULL semantics here, then aggregation, then windows and CTEs, then semi-structured data and DDL. The material below is where most on-site failures actually happen, because a fan-out bug or a NOT IN with a NULL produces a query that runs, returns numbers, and is wrong. Everything is shown on concrete rows so you can reproduce the reasoning under pressure.</p><h2 id="logical-query-processing-order-318">Logical query processing order</h2><p>SQL is declarative, but every dialect defines a logical processing order — the conceptual sequence in which clauses produce intermediate result sets. The optimiser is free to physically execute in any order that yields the same answer, but the semantics you must reason about are fixed.</p><p>250</p></section><section id="page-251"><small>Page 251</small><p>Chapter 10. SQL Mastery</p><p>FROM and the join tree</p><p>ON predicates</p><p>OUTER JOIN adds back non matching rows as NULL</p><p>WHERE</p><p>GROUP BY</p><p>HAVING</p><p>SELECT list including window functions</p><p>DISTINCT</p><p>UNION or INTERSECT or EXCEPT</p><p>ORDER BY</p><p>LIMIT and OFFSET</p><p>Figure 10.1 — Logical query processing order</p><p>Written order is SELECT … FROM … WHERE … GROUP BY … HAVING … ORDER BY … LIMIT. Logical order starts at FROM. Three consequences follow directly, and interviewers use all three.</p><p>You cannot reference a SELECT alias in WHERE. SELECT price * qty AS line_total FROM order_items WHERE line_total &gt; 100 fails because WHERE is evaluated before the SELECT list exists. ORDER BY is evalu‐ ated after SELECT, so aliases work there — that asymmetry is the tell. Postgres, MySQL and Spark permit an alias in GROUP BY and HAVING as a documented extension; the standard does not, so do not rely on it in portable code. The portable fix is a derived table, a CTE, or repeating the expression.</p><p>251</p></section><section id="page-252"><small>Page 252</small><p>Chapter 10. SQL Mastery</p><p>Filtering in WHERE is not filtering in ON for an outer join. The ON clause is applied while matching rows; the &quot;add back unmatched left rows with NULLs&quot; step happens after it. A WHERE predicate on a right-side column then runs on those NULL-extended rows, evaluates to UNKNOWN, and deletes them — silently converting your left join into an inner join. Demonstrated on data below.</p><p>A window function cannot appear in WHERE or HAVING. Windows are computed in the SELECT phase, after WHERE, GROUP BY and HAVING. WHERE ROW_NUMBER() OVER (…) = 1 is a syntax or analysis error in every dialect; you must materialise the window in a subquery or CTE and filter outside it. The same ordering explains why a window function can consume an aggregate — SUM(SUM(revenue)) OVER (…) is legal — but not the reverse.</p><p>LIMIT last is why SELECT DISTINCT … LIMIT 10 still scans and dedupes enough input to find ten distinct rows, and why LIMIT without ORDER BY is non-deterministic on any parallel engine.</p><p>Interview probe. Why can you use a column alias in ORDER BY but not in WHERE? Strong answer. Logical processing evaluates WHERE against the output of FROM/ ON, before the SELECT list is projected, so the alias does not yet exist as a name. ORDER BY operates on the projected result, so aliases resolve. Some engines relax this for GROUP BY/ HAVING as a vendor extension. Red flag. Candidate says &quot;the optimiser runs WHERE first for performance&quot; — conflating logical semantics with physical predicate pushdown, which is a separate, optional re‐ write.</p><h2 id="the-relational-algebra-under-the-syntax-319">The relational algebra under the syntax</h2><p>Every SQL construct maps to a small algebra. Knowing the mapping makes rewrites obvious and makes optimiser behaviour predictable.</p><p>Algebra operat‐ or Meaning SQL form Projection Keep a subset of attributes SELECT customer_id, region FROM customers Selection Keep a subset of tuples WHERE region = &#x27;EMEA&#x27; Cross product Every pair of rows FROM a CROSS JOIN b Theta join Cross product plus arbitrary predicate JOIN b ON a.ts BETWEEN b.valid_from AND b.valid_to Equi join Theta join with equality only JOIN b ON a.id = b.id Natural join Equi join on all same-named columns, dedup FROM a NATURAL JOIN b Semi join Left rows that have a match, no duplication, no right columns WHERE EXISTS (SELECT 1 FROM b WHERE …) Anti join Left rows with no match WHERE NOT EXISTS (…) Division Left entities matching every element of a set double NOT EXISTS Division is the one candidates fumble. &quot;Which customers bought every product in the launch bundle?&quot; has no operator in SQL, so you express it as &quot;no bundle product exists that this customer did not buy&quot;:</p><pre class="fde-code"><code>SELECT c.customer_id
 FROM customers AS c
 WHERE NOT EXISTS (
-SELECT 1
-FROM launch_bundle AS b
-252</p></section><section id="page-253"><small>Page 253</small><p>Chapter 10. SQL Mastery
-WHERE NOT EXISTS (
-SELECT 1
-FROM order_items AS oi
-JOIN orders AS o ON o.order_id= oi.order_id
-WHERE o.customer_id= c.customer_id
-AND oi.sku = b.sku));
-The counting form — group by customer, keep those with COUNT(DISTINCT sku) = (SELECT COUNT(*) FROM
-launch_bundle) after restricting to bundle SKUs — is usually faster and is the answer to expect as a follow-up.
-</p><h3 id="joins-in-full-320">Joins in full</h3><p>
-Join Rows kept Typical use
-INNER Matches only Default; enrich a fact with a conformed dimension
-LEFT OUTER All left, NULL-extended right Preserve the fact grain when the dimension may be missing
-RIGHT OUTER Mirror of left Almost never write it; flip the operands instead
-FULL OUTER Both sides, NULLs both ways Reconciliation and diffing two snapshots
-CROSS Cartesian product Date spine expansion, small calendar or bucket tables
-NATURAL Equi join on all shared column names Never
-Self join Table joined to itself Hierarchies, previous-row comparisons without windows
-Non-equi Range or inequality predicate Effective-dated dimension lookup, banding
-LATERAL / CROSS APPLY Right side parameterised by left row Top-N per group, table function per row
-Semi / anti Filter only, no fan-out Existence tests
-Never use NATURAL JOIN. It binds on whatever columns happen to share a name at runtime. Add an audit
-column named updated_at to both tables and the join silently changes meaning, returning zero rows. It is
-unreviewable because the join key is invisible in the text. USING (order_id) is the safe middle ground: expli‐
-cit key, one output column instead of two.
-Non-equi joins are how you resolve an SCD Type 2 lookup:
-SELECT f.event_id, d.customer_segment
+         SELECT 1
+         FROM launch_bundle AS b</code></pre><p>252</p></section><section id="page-253"><small>Page 253</small><p>Chapter 10. SQL Mastery</p><pre class="fde-code"><code>         WHERE NOT EXISTS (
+                  SELECT 1
+                  FROM order_items AS oi
+                  JOIN orders AS o ON o.order_id= oi.order_id
+                  WHERE o.customer_id= c.customer_id
+                    AND oi.sku = b.sku));</code></pre><p>The counting form — group by customer, keep those with COUNT(DISTINCT sku) = (SELECT COUNT(*) FROM launch_bundle) after restricting to bundle SKUs — is usually faster and is the answer to expect as a follow-up.</p><h2 id="joins-in-full-320">Joins in full</h2><p>Join Rows kept Typical use INNER Matches only Default; enrich a fact with a conformed dimension LEFT OUTER All left, NULL-extended right Preserve the fact grain when the dimension may be missing RIGHT OUTER Mirror of left Almost never write it; flip the operands instead FULL OUTER Both sides, NULLs both ways Reconciliation and diffing two snapshots CROSS Cartesian product Date spine expansion, small calendar or bucket tables NATURAL Equi join on all shared column names Never Self join Table joined to itself Hierarchies, previous-row comparisons without windows Non-equi Range or inequality predicate Effective-dated dimension lookup, banding LATERAL / CROSS APPLY Right side parameterised by left row Top-N per group, table function per row Semi / anti Filter only, no fan-out Existence tests Never use NATURAL JOIN. It binds on whatever columns happen to share a name at runtime. Add an audit column named updated_at to both tables and the join silently changes meaning, returning zero rows. It is unreviewable because the join key is invisible in the text. USING (order_id) is the safe middle ground: expli‐ cit key, one output column instead of two.</p><p>Non-equi joins are how you resolve an SCD Type 2 lookup:</p><pre class="fde-code"><code>SELECT f.event_id, d.customer_segment
 FROM fact_events AS f
 JOIN dim_customer_scd2 AS d
-ON d.customer_id= f.customer_id
-AND f.event_ts &gt;= d.valid_from
-AND f.event_ts &lt; d.valid_to; -- half-open interval avoids double matches
-Use half-open intervals. Closed intervals on both ends produce a duplicate row at every boundary instant,
-which is a fan-out bug wearing a disguise.
-LATERAL and CROSS APPLY let the right side reference the left row. Postgres, Spark SQL, Snowflake and
-BigQuery use LATERAL; SQL Server and Oracle also accept CROSS APPLY ( OUTER APPLY is the left-join variant
-that keeps left rows with no match).
-SELECT c.customer_id, r.order_id, r.order_amount
+  ON d.customer_id= f.customer_id
+ AND f.event_ts &gt;= d.valid_from
+ AND f.event_ts &lt; d.valid_to; -- half-open interval avoids double matches</code></pre><p>Use half-open intervals. Closed intervals on both ends produce a duplicate row at every boundary instant, which is a fan-out bug wearing a disguise.</p><p>LATERAL and CROSS APPLY let the right side reference the left row. Postgres, Spark SQL, Snowflake and BigQuery use LATERAL; SQL Server and Oracle also accept CROSS APPLY ( OUTER APPLY is the left-join variant that keeps left rows with no match).</p><pre class="fde-code"><code>SELECT c.customer_id, r.order_id, r.order_amount
 FROM customers AS c
 CROSS JOIN LATERAL (
-SELECT o.order_id, o.order_amount
-FROM orders AS o
-253</p></section><section id="page-254"><small>Page 254</small><p>Chapter 10. SQL Mastery
-WHERE o.customer_id= c.customer_id
-ORDER BY o.order_amount DESC
-LIMIT 3) AS r;
-Semi and anti joins are the cheapest way to filter, because the engine can stop at the first match and never
-duplicates left rows. Express them with EXISTS and NOT EXISTS:
-Form Duplicates left
-rows
-NULL behaviour Notes
-EXISTS No Safe Correlated; optimiser plans a semi
-join
-IN (subquery) No Safe on the positive side Equivalent to EXISTS in modern op‐
-timisers
-NOT EXISTS No Safe Preferred anti join form
-NOT IN (subquery) No Broken if the subquery yields any
-NULL
-See the NULL section
-LEFT JOIN … WHERE b.key IS
-NULL
-No if right key
-unique
-Safe Verbose; forces a full outer-join build
-INNER JOIN used as a filter Yes, fan-out Safe The bug below
-</p><h3 id="join-fan-out-with-numbers-321">Join fan-out, with numbers</h3><p>
-Fan-out is a one-to-many join that multiplies rows on the preserved side, inflating any aggregate over the
-preserved side&#x27;s columns.
-orders:
-order_id customer_id order_amount
-1001 7 100.00
-1002 7 50.00
-order_items:
-order_id sku qty
-1001 A-1 1
-1001 B-2 2
-1001 C-3 1
-1002 A-1 1
-SELECT o.customer_id, SUM(o.order_amount) AS revenue
-FROM orders AS o
-JOIN order_items AS oi ON oi.order_id= o.order_id
-GROUP BY o.customer_id;
-The join produces four rows: order 1001 three times, order 1002 once. SUM returns 100*3 + 50 = 350, not
-150. Nothing errors. The number is 2.3x too high and will look plausible on a dashboard.
-Two standard fixes.
-254</p></section><section id="page-255"><small>Page 255</small><p>Chapter 10. SQL Mastery
-Pre-aggregate the many side to the grain of the one side, then join:
-WITH item_rollup AS (
-SELECT order_id, SUM(qty) AS units, COUNT(*) AS line_count
-FROM order_items
-GROUP BY order_id)
+         SELECT o.order_id, o.order_amount
+         FROM orders AS o</code></pre><p>253</p></section><section id="page-254"><small>Page 254</small><p>Chapter 10. SQL Mastery</p><pre class="fde-code"><code>         WHERE o.customer_id= c.customer_id
+         ORDER BY o.order_amount DESC
+         LIMIT 3) AS r;</code></pre><p>Semi and anti joins are the cheapest way to filter, because the engine can stop at the first match and never duplicates left rows. Express them with EXISTS and NOT EXISTS: Form Duplicates left rows NULL behaviour Notes EXISTS No Safe Correlated; optimiser plans a semi join IN (subquery) No Safe on the positive side Equivalent to EXISTS in modern op‐ timisers NOT EXISTS No Safe Preferred anti join form NOT IN (subquery) No Broken if the subquery yields any NULL See the NULL section</p><p>LEFT JOIN … WHERE b.key IS NULL No if right key unique Safe Verbose; forces a full outer-join build INNER JOIN used as a filter Yes, fan-out Safe The bug below</p><h3 id="join-fan-out-with-numbers-321">Join fan-out, with numbers</h3><p>Fan-out is a one-to-many join that multiplies rows on the preserved side, inflating any aggregate over the preserved side&#x27;s columns.</p><p>orders: order_id customer_id order_amount 1001 7 100.00 1002 7 50.00 order_items: order_id sku qty 1001 A-1 1 1001 B-2 2 1001 C-3 1 1002 A-1 1</p><pre class="fde-code"><code>SELECT o.customer_id, SUM(o.order_amount) AS revenue
+FROM orders AS o</code></pre><p>JOIN order_items AS oi ON oi.order_id= o.order_id</p><pre class="fde-code"><code>GROUP BY o.customer_id;</code></pre><p>The join produces four rows: order 1001 three times, order 1002 once. SUM returns 100*3 + 50 = 350, not</p><p>150. Nothing errors. The number is 2.3x too high and will look plausible on a dashboard.</p><p>Two standard fixes.</p><p>254</p></section><section id="page-255"><small>Page 255</small><p>Chapter 10. SQL Mastery</p><p>Pre-aggregate the many side to the grain of the one side, then join:</p><pre class="fde-code"><code>WITH item_rollup AS (
+  SELECT order_id, SUM(qty) AS units, COUNT(*) AS line_count
+  FROM order_items
+  GROUP BY order_id)
 SELECT o.customer_id,
-SUM(o.order_amount) AS revenue,
-SUM(ir.units) AS units
-FROM orders AS o
-LEFT JOIN item_rollup AS ir ON ir.order_id= o.order_id
-GROUP BY o.customer_id;
-Or aggregate each measure at its own grain and join the two result sets on a key that is unique on both sides.
-Both fixes rest on the same discipline: write down the grain of every input and the grain of the join output
-before you write the SELECT.
-SUM(DISTINCT o.order_amount) appears to fix the example — it returns 150 — and is wrong. It also collapses
-two genuinely different orders that happen to have the same amount. COUNT(DISTINCT o.order_id) is a legit‐
-imate fan-out-proof count; SUM(DISTINCT measure) almost never is.
-Interview probe. A daily revenue metric jumped 2x after someone added a join to order_items. How do you de‐
-tect and prove the cause? Strong answer. Compare COUNT(*) against COUNT(DISTINCT order_id) on the joined
-set — if they diverge, the join fanned out. Confirm with a GROUP BY order_id HAVING COUNT(*) &gt; 1 probe on the
-right table&#x27;s key. Fix by pre-aggregating to order grain, then add a uniqueness test on the join key so the
-regression cannot recur. Red flag. Candidate reaches for SELECT DISTINCT or SUM(DISTINCT …) to make the
-number look right instead of restoring the grain.
-</p><h3 id="on-versus-where-on-an-outer-join-322">ON versus WHERE on an outer join</h3><p>
-customers: 7, 8, 9. orders: customer 7 has an order on 2026-02-10; customer 8 has one on 2025-11-03;
-customer 9 has none.
--- A: predicate in ON — stays a LEFT JOIN
+       SUM(o.order_amount) AS revenue,
+       SUM(ir.units) AS units
+FROM orders AS o</code></pre><p>LEFT JOIN item_rollup AS ir ON ir.order_id= o.order_id</p><pre class="fde-code"><code>GROUP BY o.customer_id;</code></pre><p>Or aggregate each measure at its own grain and join the two result sets on a key that is unique on both sides. Both fixes rest on the same discipline: write down the grain of every input and the grain of the join output before you write the SELECT.</p><p>SUM(DISTINCT o.order_amount) appears to fix the example — it returns 150 — and is wrong. It also collapses two genuinely different orders that happen to have the same amount. COUNT(DISTINCT o.order_id) is a legit‐ imate fan-out-proof count; SUM(DISTINCT measure) almost never is.</p><p>Interview probe. A daily revenue metric jumped 2x after someone added a join to order_items. How do you de‐ tect and prove the cause? Strong answer. Compare COUNT(*) against COUNT(DISTINCT order_id) on the joined set — if they diverge, the join fanned out. Confirm with a GROUP BY order_id HAVING COUNT(*) &gt; 1 probe on the right table&#x27;s key. Fix by pre-aggregating to order grain, then add a uniqueness test on the join key so the regression cannot recur. Red flag. Candidate reaches for SELECT DISTINCT or SUM(DISTINCT …) to make the number look right instead of restoring the grain.</p><h2 id="on-versus-where-on-an-outer-join-322">ON versus WHERE on an outer join</h2><p>customers: 7, 8, 9. orders: customer 7 has an order on 2026-02-10; customer 8 has one on 2025-11-03; customer 9 has none.</p><pre class="fde-code"><code>-- A: predicate in ON — stays a LEFT JOIN
 SELECT c.customer_id, o.order_id
 FROM customers AS c
 LEFT JOIN orders AS o
-ON o.customer_id= c.customer_id
-AND o.order_date &gt;= DATE &#x27;2026-01-01&#x27;;
+  ON o.customer_id= c.customer_id
+ AND o.order_date &gt;= DATE &#x27;2026-01-01&#x27;;
+
 -- B: predicate in WHERE — degrades to an INNER JOIN
 SELECT c.customer_id, o.order_id
-FROM customers AS c
-LEFT JOIN orders AS o ON o.customer_id= c.customer_id
-WHERE o.order_date &gt;= DATE &#x27;2026-01-01&#x27;;
-customer_id Query A Query B
-7 order returned order returned
-8 NULL row dropped
-9 NULL row dropped
-A returns three rows, B returns one. In B, customers 8 and 9 reach the WHERE clause with o.order_date
-NULL; NULL &gt;= DATE &#x27;2026-01-01&#x27; is UNKNOWN, and WHERE keeps only TRUE. Rule of thumb: a predicate
-255</p></section><section id="page-256"><small>Page 256</small><p>Chapter 10. SQL Mastery
-on the null-supplying side belongs in ON; a predicate on the preserved side belongs in WHERE (and the optim‐
-iser will push it down anyway). If you genuinely want to filter after the outer join, write WHERE o.order_date
-&gt;= DATE &#x27;2026-01-01&#x27; OR o.order_id IS NULL and make the intent explicit.
-Interview probe. When is LEFT JOIN … WHERE right.col = &#x27;x&#x27; correct? Strong answer. Only when you intend
-an inner join, or when the predicate is IS NULL on the right key to express an anti join. Otherwise it is a bug: the
-NULL-extended rows evaluate to UNKNOWN and vanish. Red flag. Candidate claims ON and WHERE are inter‐
-changeable &quot;as long as it&#x27;s an equijoin&quot; — true for inner joins only, and stating it without that condition shows the
-model is missing.
-</p><h3 id="null-semantics-and-three-valued-logic-323">NULL semantics and three-valued logic</h3><p>
-NULL means &quot;unknown&quot;, not &quot;empty&quot; and not zero. Comparisons involving it yield UNKNOWN, and only TRUE
-passes a WHERE, an ON or a HAVING. CHECK constraints are the exception: they accept UNKNOWN.
-p q p AND q p OR q NOT p
-TRUE TRUE TRUE TRUE FALSE
-TRUE FALSE FALSE TRUE FALSE
-TRUE UNKNOWN UNKNOWN TRUE FALSE
-FALSE FALSE FALSE FALSE TRUE
-FALSE UNKNOWN FALSE UNKNOWN TRUE
-UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN
-NULL = NULL is UNKNOWN, so use IS NULL. NULL &lt;&gt; 5 is UNKNOWN, which is why WHERE status &lt;&gt;
-&#x27;cancelled&#x27; silently drops rows where status is NULL — one of the most common quiet data bugs in
-production pipelines.
-</p><h3 id="the-not-in-trap-324">The NOT IN trap</h3><p>
-SELECT customer_id
+FROM customers AS c</code></pre><p>LEFT JOIN orders AS o ON o.customer_id= c.customer_id</p><pre class="fde-code"><code>WHERE o.order_date &gt;= DATE &#x27;2026-01-01&#x27;;</code></pre><p>customer_id Query A Query B 7 order returned order returned 8 NULL row dropped 9 NULL row dropped A returns three rows, B returns one. In B, customers 8 and 9 reach the WHERE clause with o.order_date NULL; NULL &gt;= DATE &#x27;2026-01-01&#x27; is UNKNOWN, and WHERE keeps only TRUE. Rule of thumb: a predicate</p><p>255</p></section><section id="page-256"><small>Page 256</small><p>Chapter 10. SQL Mastery</p><p>on the null-supplying side belongs in ON; a predicate on the preserved side belongs in WHERE (and the optim‐ iser will push it down anyway). If you genuinely want to filter after the outer join, write WHERE o.order_date &gt;= DATE &#x27;2026-01-01&#x27; OR o.order_id IS NULL and make the intent explicit.</p><p>Interview probe. When is LEFT JOIN … WHERE right.col = &#x27;x&#x27; correct? Strong answer. Only when you intend an inner join, or when the predicate is IS NULL on the right key to express an anti join. Otherwise it is a bug: the NULL-extended rows evaluate to UNKNOWN and vanish. Red flag. Candidate claims ON and WHERE are inter‐ changeable &quot;as long as it&#x27;s an equijoin&quot; — true for inner joins only, and stating it without that condition shows the model is missing.</p><h2 id="null-semantics-and-three-valued-logic-323">NULL semantics and three-valued logic</h2><p>NULL means &quot;unknown&quot;, not &quot;empty&quot; and not zero. Comparisons involving it yield UNKNOWN, and only TRUE passes a WHERE, an ON or a HAVING. CHECK constraints are the exception: they accept UNKNOWN. p q p AND q p OR q NOT p TRUE TRUE TRUE TRUE FALSE TRUE FALSE FALSE TRUE FALSE TRUE UNKNOWN UNKNOWN TRUE FALSE FALSE FALSE FALSE FALSE TRUE FALSE UNKNOWN FALSE UNKNOWN TRUE UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN NULL = NULL is UNKNOWN, so use IS NULL. NULL &lt;&gt; 5 is UNKNOWN, which is why WHERE status &lt;&gt; &#x27;cancelled&#x27; silently drops rows where status is NULL — one of the most common quiet data bugs in production pipelines.</p><h3 id="the-not-in-trap-324">The NOT IN trap</h3><pre class="fde-code"><code>SELECT customer_id
 FROM customers
-WHERE customer_id NOT IN (SELECT customer_id FROM churned_customers);
-If churned_customers.customer_id contains a single NULL, this returns zero rows. x NOT IN (a, b, NULL)
-expands to NOT (x = a OR x = b OR x = NULL). With no match, that is NOT (FALSE OR FALSE OR UNKNOWN)
-= NOT UNKNOWN = UNKNOWN, which fails the filter for every row. IN is not symmetric here: a NULL in the
-list can only turn a FALSE into UNKNOWN, so the positive form still finds real matches.
-Use NOT EXISTS, which compares row-wise and treats &quot;no matching row&quot; as a definite TRUE:
-SELECT c.customer_id
+WHERE customer_id NOT IN (SELECT customer_id FROM churned_customers);</code></pre><p>If churned_customers.customer_id contains a single NULL, this returns zero rows. x NOT IN (a, b, NULL) expands to NOT (x = a OR x = b OR x = NULL). With no match, that is NOT (FALSE OR FALSE OR UNKNOWN) = NOT UNKNOWN = UNKNOWN, which fails the filter for every row. IN is not symmetric here: a NULL in the list can only turn a FALSE into UNKNOWN, so the positive form still finds real matches.</p><p>Use NOT EXISTS, which compares row-wise and treats &quot;no matching row&quot; as a definite TRUE:</p><pre class="fde-code"><code>SELECT c.customer_id
 FROM customers AS c
 WHERE NOT EXISTS (SELECT 1 FROM churned_customers AS ch
-WHERE ch.customer_id= c.customer_id);
-EXCEPT is also NULL-safe in the anti-join sense — set operations compare with IS NOT DISTINCT FROM, so
-NULL matches NULL — but it dedupes, which changes the result grain.
-256</p></section><section id="page-257"><small>Page 257</small><p>Chapter 10. SQL Mastery
-</p><h3 id="aggregates-and-counting-325">Aggregates and counting</h3><p>
-All aggregates except COUNT(*) skip NULLs. AVG(discount_pct) over {10, NULL, 20} is 15, not 10: the
-NULL is excluded from both numerator and denominator. SUM over an all-NULL or empty group returns NULL,
-not 0 — wrap it in COALESCE(SUM(x), 0) when a metric must be numeric downstream.
-Expression Counts On {1, 1, NULL}
-COUNT(*) Rows, including all-NULL rows 3
-COUNT(col) Non-NULL values 2
-COUNT(DISTINCT col) Distinct non-NULL values 1
-COUNT(1) and COUNT(*) are identical in every mainstream engine; the &quot; COUNT(1) is faster&quot; claim is folklore
-and interviewers know it.
-</p><h3 id="null-ordering-and-null-safe-equality-326">NULL ordering and NULL-safe equality</h3><p>
-Sort position is dialect-dependent, which breaks &quot;same query, different warehouse&quot; migrations.
-Engine Default for ORDER BY col ASC NULLS FIRST / NULLS LAST
-PostgreSQL, Oracle, Snow‐
-flake
-NULLs last — NULL sorts as
-largest
-Supported
-Spark SQL, BigQuery, SQL‐
-ite
-NULLs first — NULL sorts as
-smallest
-Supported
-MySQL, SQL Server NULLs first Not supported; emulate with ORDER BY col IS NULL, col or
-a CASE
-Always write the modifier explicitly in shared code. For equality, use IS NOT DISTINCT FROM (PostgreSQL,
-Spark 3.5, Snowflake, DuckDB), &lt;=&gt; (MySQL, Spark), or EQUAL_NULL (Snowflake, BigQuery). These are es‐
-sential for CDC diffing, where two NULLs must count as unchanged:
-SELECT t.pk
+                   WHERE ch.customer_id= c.customer_id);</code></pre><p>EXCEPT is also NULL-safe in the anti-join sense — set operations compare with IS NOT DISTINCT FROM, so NULL matches NULL — but it dedupes, which changes the result grain.</p><p>256</p></section><section id="page-257"><small>Page 257</small><p>Chapter 10. SQL Mastery</p><h3 id="aggregates-and-counting-325">Aggregates and counting</h3><p>All aggregates except COUNT(*) skip NULLs. AVG(discount_pct) over {10, NULL, 20} is 15, not 10: the NULL is excluded from both numerator and denominator. SUM over an all-NULL or empty group returns NULL, not 0 — wrap it in COALESCE(SUM(x), 0) when a metric must be numeric downstream. Expression Counts On {1, 1, NULL} COUNT(*) Rows, including all-NULL rows 3 COUNT(col) Non-NULL values 2 COUNT(DISTINCT col) Distinct non-NULL values 1 COUNT(1) and COUNT(*) are identical in every mainstream engine; the &quot; COUNT(1) is faster&quot; claim is folklore and interviewers know it.</p><h3 id="null-ordering-and-null-safe-equality-326">NULL ordering and NULL-safe equality</h3><p>Sort position is dialect-dependent, which breaks &quot;same query, different warehouse&quot; migrations. Engine Default for ORDER BY col ASC NULLS FIRST / NULLS LAST PostgreSQL, Oracle, Snow‐ flake NULLs last — NULL sorts as largest Supported</p><p>Spark SQL, BigQuery, SQL‐ ite NULLs first — NULL sorts as smallest Supported MySQL, SQL Server NULLs first Not supported; emulate with ORDER BY col IS NULL, col or a CASE</p><p>Always write the modifier explicitly in shared code. For equality, use IS NOT DISTINCT FROM (PostgreSQL, Spark 3.5, Snowflake, DuckDB), &lt;=&gt; (MySQL, Spark), or EQUAL_NULL (Snowflake, BigQuery). These are es‐ sential for CDC diffing, where two NULLs must count as unchanged:</p><pre class="fde-code"><code>SELECT t.pk
 FROM staging AS s
 JOIN target AS t ON t.pk= s.pk
 WHERE s.email IS DISTINCT FROM t.email
-OR s.tier IS DISTINCT FROM t.tier;
-COALESCE(a, b, c) returns the first non-NULL argument and short-circuits; it is standard, unlike Oracle&#x27;s
-two-argument NVL or SQL Server&#x27;s ISNULL, and it applies the union type rules across its arguments. NUL‐
-LIF(a, b) returns NULL when a = b, whose canonical use is guarding division: numerator / NUL‐
-LIF(denominator, 0) returns NULL instead of raising a divide-by-zero. Do not COALESCE a join key to a sen‐
-tinel like -1 just to make an equi join work — you have then invented a real key that collides across sources.
-</p><h3 id="set-operations-327">Set operations</h3><p>
-UNION removes duplicates across the combined result; UNION ALL concatenates. The cost difference is not cos‐
-metic: deduplication requires a sort or a hash aggregate over the full combined row width, which on a
-distributed engine means an extra shuffle and possible spill. On a billion-row append of two partitions, UNION
-ALL is a metadata-cheap concatenation and UNION is a full shuffle. Default to UNION ALL and add an explicit
-dedup only where duplicates are actually possible.
-257</p></section><section id="page-258"><small>Page 258</small><p>Chapter 10. SQL Mastery
-INTERSECT returns rows in both inputs; EXCEPT (Oracle spells it MINUS) returns rows in the first and not the
-second. Both dedupe by default. PostgreSQL, Spark and DuckDB support INTERSECT ALL and EXCEPT ALL
-with multiset semantics — a row appearing three times on the left and once on the right yields two rows from
-EXCEPT ALL. Precedence: INTERSECT binds tighter than UNION and EXCEPT; parenthesise when mixing.
-Columns are matched by position, not by name, and the count must match exactly. The output column
-names come from the first branch. Types are reconciled by the engine&#x27;s union type rules — INT and BIGINT
-widen to BIGINT, DECIMAL(10,2) and DECIMAL(12,4) widen to DECIMAL(14,4) — but INT against VARCHAR
-raises an error in strict engines and silently casts in permissive ones. Cast untyped NULL literals explicitly
-( CAST(NULL AS DATE) AS churn_date), or the branch may infer text and poison the union.
-</p><h3 id="subqueries-and-how-they-get-rewritten-328">Subqueries and how they get rewritten</h3><p>
-A scalar subquery returns one row and one column and is usable anywhere an expression is; returning two
-rows raises &quot;more than one row returned by a subquery used as an expression&quot; or the dialect&#x27;s equivalent. A
-row subquery feeds a row constructor: WHERE (customer_id, order_date) = (SELECT customer_id,
-MAX(order_date) FROM …). A table subquery is a derived table in FROM.
-An uncorrelated subquery does not reference the outer query and is evaluated once. A correlated subquery
-references an outer column and is conceptually re-evaluated per outer row. That per-row cost is why
-decorrelation exists.
--- Correlated: latest order amount per customer
+   OR s.tier IS DISTINCT FROM t.tier;</code></pre><p>COALESCE(a, b, c) returns the first non-NULL argument and short-circuits; it is standard, unlike Oracle&#x27;s two-argument NVL or SQL Server&#x27;s ISNULL, and it applies the union type rules across its arguments. NUL‐ LIF(a, b) returns NULL when a = b, whose canonical use is guarding division: numerator / NUL‐ LIF(denominator, 0) returns NULL instead of raising a divide-by-zero. Do not COALESCE a join key to a sen‐ tinel like -1 just to make an equi join work — you have then invented a real key that collides across sources.</p><h2 id="set-operations-327">Set operations</h2><p>UNION removes duplicates across the combined result; UNION ALL concatenates. The cost difference is not cos‐ metic: deduplication requires a sort or a hash aggregate over the full combined row width, which on a distributed engine means an extra shuffle and possible spill. On a billion-row append of two partitions, UNION ALL is a metadata-cheap concatenation and UNION is a full shuffle. Default to UNION ALL and add an explicit dedup only where duplicates are actually possible.</p><p>257</p></section><section id="page-258"><small>Page 258</small><p>Chapter 10. SQL Mastery</p><p>INTERSECT returns rows in both inputs; EXCEPT (Oracle spells it MINUS) returns rows in the first and not the second. Both dedupe by default. PostgreSQL, Spark and DuckDB support INTERSECT ALL and EXCEPT ALL with multiset semantics — a row appearing three times on the left and once on the right yields two rows from EXCEPT ALL. Precedence: INTERSECT binds tighter than UNION and EXCEPT; parenthesise when mixing.</p><p>Columns are matched by position, not by name, and the count must match exactly. The output column names come from the first branch. Types are reconciled by the engine&#x27;s union type rules — INT and BIGINT widen to BIGINT, DECIMAL(10,2) and DECIMAL(12,4) widen to DECIMAL(14,4) — but INT against VARCHAR raises an error in strict engines and silently casts in permissive ones. Cast untyped NULL literals explicitly ( CAST(NULL AS DATE) AS churn_date), or the branch may infer text and poison the union.</p><h2 id="subqueries-and-how-they-get-rewritten-328">Subqueries and how they get rewritten</h2><p>A scalar subquery returns one row and one column and is usable anywhere an expression is; returning two rows raises &quot;more than one row returned by a subquery used as an expression&quot; or the dialect&#x27;s equivalent. A row subquery feeds a row constructor: WHERE (customer_id, order_date) = (SELECT customer_id, MAX(order_date) FROM …). A table subquery is a derived table in FROM.</p><p>An uncorrelated subquery does not reference the outer query and is evaluated once. A correlated subquery references an outer column and is conceptually re-evaluated per outer row. That per-row cost is why decorrelation exists.</p><pre class="fde-code"><code>-- Correlated: latest order amount per customer
 SELECT c.customer_id,
-(SELECT o.order_amount
-FROM orders AS o
-WHERE o.customer_id= c.customer_id
-ORDER BY o.order_date DESC
-LIMIT 1) AS last_order_amount
+       (SELECT o.order_amount
+        FROM orders AS o
+        WHERE o.customer_id= c.customer_id
+        ORDER BY o.order_date DESC
+        LIMIT 1) AS last_order_amount
 FROM customers AS c;
+
 -- Decorrelated: one pass, one shuffle
 SELECT c.customer_id, r.order_amount AS last_order_amount
 FROM customers AS c
 LEFT JOIN (
-SELECT customer_id, order_amount,
-ROW_NUMBER() OVER (PARTITION BY customer_id
-ORDER BY order_date DESC) AS rn
-ON FROM orders) AS r
-r.customer_id= c.customer_id AND r.rn = 1;
-Cost-based optimisers in PostgreSQL, Snowflake and Spark decorrelate equality-correlated subqueries auto‐
-matically into semi, anti or left outer joins with aggregation. They are far less reliable with non-equality
-correlation, correlation under OR, or correlation two levels deep. Spark in particular will refuse some shapes
-outright with an analysis error about correlated columns in a non-equality predicate rather than planning
-them, so the rewrite is not merely a performance choice.
-The LEFT JOIN form must preserve cardinality: if the decorrelated subquery can return more than one row
-per key, you have converted a scalar lookup into a fan-out. The rn = 1 predicate above is what guarantees the
-right side is unique on customer_id.
-258</p></section><section id="page-259"><small>Page 259</small><p>Chapter 10. SQL Mastery
-Interview probe. When would you keep a correlated subquery rather than rewrite it as a join? Strong answer. For
-pure existence tests — EXISTS and NOT EXISTS already plan as semi and anti joins, never fan out, and short-
-circuit on first match, so rewriting them to LEFT JOIN … IS NULL gains nothing and risks duplication. Also keep it
-when the outer set is tiny and an index makes each probe a point lookup. Red flag. Candidate says correlated
-subqueries are &quot;always O of n squared&quot;. Modern optimisers decorrelate the common shapes; the real risk is the
-shapes they cannot decorrelate.
-</p><h3 id="aggregates-beyond-the-big-five-329">Aggregates beyond the big five</h3><p>
-SUM, COUNT, AVG, MIN, MAX are table stakes. What separates a senior candidate is knowing the second tier,
-because those are the functions that collapse a 40-line query into 8 lines.
-Collection aggregates. STRING_AGG (Postgres, BigQuery), LISTAGG (Snowflake, Oracle, Trino),
-GROUP_CONCAT (MySQL) and ARRAY_AGG (Postgres, BigQuery, Trino, Snowflake) fold a group into one value.
-Ordering is not implicit: STRING_AGG(sku, &#x27;,&#x27; ORDER BY line_no) in Postgres, LISTAGG(sku, &#x27;,&#x27;) WITHIN
-GROUP (ORDER BY line_no) in Snowflake. Without the ORDER BY the output is nondeterministic across runs,
-which makes it useless as a hash key or a diff target. These aggregates also have hard ceilings: Snowflake&#x27;s
-LISTAGG result must fit a 16 MB VARCHAR, BigQuery errors above the 100 MB row limit, and Spark&#x27;s col‐
-lect_list materialises the whole group in one executor&#x27;s heap. A single hot key can OOM a job that ran fine
-for a year.
-Boolean aggregates. BOOL_AND / BOOL_OR (Postgres, Trino, Spark; LOGICAL_AND / LOGICAL_OR in BigQuery;
-BOOLAND_AGG / BOOLOR_AGG in Snowflake) answer &quot;did every line ship?&quot; and &quot;did any payment fail?&quot; without a
-SUM(CASE ...) = COUNT(*) dance. They ignore NULLs, so an all-NULL group returns NULL, not TRUE.
-Ordered-set and distribution aggregates. PERCENTILE_CONT(0.95) interpolates between the two straddling
-values and can return a number that exists in no row; PERCENTILE_DISC(0.95) returns an actual observed
-value. Use DISC for latency SLOs you must point at a real request, CONT for smooth distributions. MODE() re‐
-turns the most frequent value, breaking ties arbitrarily. CORR, COVAR_POP/SAMP and the REGR_* family
-( REGR_SLOPE, REGR_INTERCEPT, REGR_R2, REGR_COUNT) compute pairwise statistics and skip any row where
-either argument is NULL — so REGR_COUNT is not COUNT(*), and comparing slopes across segments with dif‐
-ferent NULL rates is comparing different samples.
-Approximate aggregates. These trade a bounded error for a bounded memory footprint.
-•
-•
-APPROX_COUNT_DISTINCT is HyperLogLog(++) in every engine that ships it. The error is a standard error
-on the cardinality estimate, not a hard bound: Trino&#x27;s approx_distinct defaults to 2.3% standard error
-(tunable down to about 0.4%, with sketch size growing as 1/e²), Spark&#x27;s approx_count_distinct defaults
-to rsd = 0.05, Snowflake&#x27;s HLL lands near 1.6%, BigQuery&#x27;s HLL++ near 0.5% at its default precision.
-Memory is a few KB per group regardless of cardinality, versus a hash set proportional to distinct values.
-APPROX_PERCENTILE / APPROX_QUANTILES use t-digest (Trino, Snowflake) or Greenwald-Khanna (Spark,
-accuracy default 10000 meaning relative rank error 1/10000). The critical subtlety: the error is in rank
-space, not value space. The engine returns a value whose true rank is within e·N of the one you asked for.
-On a heavy-tailed latency distribution, a 1% rank error at p99 can move you from 400 ms to 3 s.
-Accept approximation for dashboards, cardinality-based alerting, A/B guardrail metrics and anything feeding a
-chart. Reject it for billing, regulatory reporting, deduplication counts used in reconciliation, and any metric
-where two teams will diff numbers to the unit. A good compromise: store HLL sketches ( HLL_ACCUMULATE in
-Snowflake, HLL_COUNT.INIT in BigQuery, approx_set in Trino) in a daily rollup so arbitrary date ranges can
-be merged without rescanning the fact table — sketches are mergeable, COUNT(DISTINCT) is not.
-259</p></section><section id="page-260"><small>Page 260</small><p>Chapter 10. SQL Mastery
-Interview probe. Your DAU dashboard uses APPROX_COUNT_DISTINCT and finance uses exact COUNT(DISTINCT).
-They disagree by 1.4%. Is that a bug? Strong answer. Not necessarily — that is inside the expected standard
-error for HLL at default precision, and HLL error is unbiased but not monotonic, so daily deltas can flip sign. The
-fix is not to tighten precision; it is to decide which number is authoritative. Publish the exact number for finance
-from a sketch-free path, or store mergeable HLL sketches once and derive both figures from the same artifact so
-at least they are consistently wrong. Red flag. Candidate says approximate counts are &quot;always within 1%&quot; or
-treats the relative standard deviation as a guaranteed bound.
-</p><h3 id="ordered-set-aggregates-and-within-group-330">Ordered-set aggregates and WITHIN GROUP</h3><p>
-Percentiles and MODE are ordered-set aggregates: the sort key is not an argument, it lives in a WITHIN GROUP
-clause because the function is defined over an ordering of the group, not over a bag of values.
-SELECT
-service_name,
-PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,
-PERCENTILE_DISC(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99_ms,
-MODE() WITHIN GROUP (ORDER BY status_code) AS modal_status
-FROM request_log
+         SELECT customer_id, order_amount,
+                ROW_NUMBER() OVER (PARTITION BY customer_id
+                                   ORDER BY order_date DESC) AS rn</code></pre><p>ON FROM orders) AS r</p><pre class="fde-code"><code>       r.customer_id= c.customer_id AND r.rn = 1;</code></pre><p>Cost-based optimisers in PostgreSQL, Snowflake and Spark decorrelate equality-correlated subqueries auto‐ matically into semi, anti or left outer joins with aggregation. They are far less reliable with non-equality correlation, correlation under OR, or correlation two levels deep. Spark in particular will refuse some shapes outright with an analysis error about correlated columns in a non-equality predicate rather than planning them, so the rewrite is not merely a performance choice.</p><p>The LEFT JOIN form must preserve cardinality: if the decorrelated subquery can return more than one row per key, you have converted a scalar lookup into a fan-out. The rn = 1 predicate above is what guarantees the right side is unique on customer_id.</p><p>258</p></section><section id="page-259"><small>Page 259</small><p>Chapter 10. SQL Mastery</p><p>Interview probe. When would you keep a correlated subquery rather than rewrite it as a join? Strong answer. For pure existence tests — EXISTS and NOT EXISTS already plan as semi and anti joins, never fan out, and short- circuit on first match, so rewriting them to LEFT JOIN … IS NULL gains nothing and risks duplication. Also keep it when the outer set is tiny and an index makes each probe a point lookup. Red flag. Candidate says correlated subqueries are &quot;always O of n squared&quot;. Modern optimisers decorrelate the common shapes; the real risk is the shapes they cannot decorrelate.</p><h2 id="aggregates-beyond-the-big-five-329">Aggregates beyond the big five</h2><p>SUM, COUNT, AVG, MIN, MAX are table stakes. What separates a senior candidate is knowing the second tier, because those are the functions that collapse a 40-line query into 8 lines.</p><p>Collection aggregates. STRING_AGG (Postgres, BigQuery), LISTAGG (Snowflake, Oracle, Trino), GROUP_CONCAT (MySQL) and ARRAY_AGG (Postgres, BigQuery, Trino, Snowflake) fold a group into one value. Ordering is not implicit: STRING_AGG(sku, &#x27;,&#x27; ORDER BY line_no) in Postgres, LISTAGG(sku, &#x27;,&#x27;) WITHIN GROUP (ORDER BY line_no) in Snowflake. Without the ORDER BY the output is nondeterministic across runs, which makes it useless as a hash key or a diff target. These aggregates also have hard ceilings: Snowflake&#x27;s LISTAGG result must fit a 16 MB VARCHAR, BigQuery errors above the 100 MB row limit, and Spark&#x27;s col‐ lect_list materialises the whole group in one executor&#x27;s heap. A single hot key can OOM a job that ran fine for a year.</p><p>Boolean aggregates. BOOL_AND / BOOL_OR (Postgres, Trino, Spark; LOGICAL_AND / LOGICAL_OR in BigQuery; BOOLAND_AGG / BOOLOR_AGG in Snowflake) answer &quot;did every line ship?&quot; and &quot;did any payment fail?&quot; without a SUM(CASE ...) = COUNT(*) dance. They ignore NULLs, so an all-NULL group returns NULL, not TRUE.</p><p>Ordered-set and distribution aggregates. PERCENTILE_CONT(0.95) interpolates between the two straddling values and can return a number that exists in no row; PERCENTILE_DISC(0.95) returns an actual observed value. Use DISC for latency SLOs you must point at a real request, CONT for smooth distributions. MODE() re‐ turns the most frequent value, breaking ties arbitrarily. CORR, COVAR_POP/SAMP and the REGR_* family ( REGR_SLOPE, REGR_INTERCEPT, REGR_R2, REGR_COUNT) compute pairwise statistics and skip any row where either argument is NULL — so REGR_COUNT is not COUNT(*), and comparing slopes across segments with dif‐ ferent NULL rates is comparing different samples.</p><p>Approximate aggregates. These trade a bounded error for a bounded memory footprint.</p><p>•</p><p>• APPROX_COUNT_DISTINCT is HyperLogLog(++) in every engine that ships it. The error is a standard error on the cardinality estimate, not a hard bound: Trino&#x27;s approx_distinct defaults to 2.3% standard error (tunable down to about 0.4%, with sketch size growing as 1/e²), Spark&#x27;s approx_count_distinct defaults to rsd = 0.05, Snowflake&#x27;s HLL lands near 1.6%, BigQuery&#x27;s HLL++ near 0.5% at its default precision. Memory is a few KB per group regardless of cardinality, versus a hash set proportional to distinct values. APPROX_PERCENTILE / APPROX_QUANTILES use t-digest (Trino, Snowflake) or Greenwald-Khanna (Spark, accuracy default 10000 meaning relative rank error 1/10000). The critical subtlety: the error is in rank space, not value space. The engine returns a value whose true rank is within e·N of the one you asked for. On a heavy-tailed latency distribution, a 1% rank error at p99 can move you from 400 ms to 3 s.</p><p>Accept approximation for dashboards, cardinality-based alerting, A/B guardrail metrics and anything feeding a chart. Reject it for billing, regulatory reporting, deduplication counts used in reconciliation, and any metric where two teams will diff numbers to the unit. A good compromise: store HLL sketches ( HLL_ACCUMULATE in Snowflake, HLL_COUNT.INIT in BigQuery, approx_set in Trino) in a daily rollup so arbitrary date ranges can be merged without rescanning the fact table — sketches are mergeable, COUNT(DISTINCT) is not.</p><p>259</p></section><section id="page-260"><small>Page 260</small><p>Chapter 10. SQL Mastery</p><p>Interview probe. Your DAU dashboard uses APPROX_COUNT_DISTINCT and finance uses exact COUNT(DISTINCT). They disagree by 1.4%. Is that a bug? Strong answer. Not necessarily — that is inside the expected standard error for HLL at default precision, and HLL error is unbiased but not monotonic, so daily deltas can flip sign. The fix is not to tighten precision; it is to decide which number is authoritative. Publish the exact number for finance from a sketch-free path, or store mergeable HLL sketches once and derive both figures from the same artifact so at least they are consistently wrong. Red flag. Candidate says approximate counts are &quot;always within 1%&quot; or treats the relative standard deviation as a guaranteed bound.</p><h3 id="ordered-set-aggregates-and-within-group-330">Ordered-set aggregates and WITHIN GROUP</h3><p>Percentiles and MODE are ordered-set aggregates: the sort key is not an argument, it lives in a WITHIN GROUP clause because the function is defined over an ordering of the group, not over a bag of values.</p><pre class="fde-code"><code>SELECT
+    service_name,
+    PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,
+    PERCENTILE_DISC(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99_ms,</code></pre><p>MODE() WITHIN GROUP (ORDER BY status_code) AS modal_status</p><pre class="fde-code"><code>FROM request_log
 WHERE request_ts &gt;= TIMESTAMP &#x27;2026-08-25 00:00:00&#x27;
-GROUP BY service_name;
-Spark and BigQuery diverge: Spark uses percentile(duration_ms, 0.99) and approx_percentile(...) as
-ordinary aggregates; BigQuery uses APPROX_QUANTILES(duration_ms, 100)[OFFSET(99)] and only supports
-PERCENTILE_CONT as an analytic (window) function. Knowing that PERCENTILE_CONT in BigQuery cannot
-appear with GROUP BY is exactly the kind of dialect detail a screen probes.
-</p><h3 id="the-filter-clause-331">The FILTER clause</h3><p>
-FILTER (WHERE ...) is the ANSI way to restrict the rows an aggregate sees. It is strictly cleaner than CASE in‐
-side the aggregate, and it works for every aggregate including COUNT(*):
-SELECT
-merchant_id,
-COUNT(*) AS auth_attempts,
-COUNT(*) FILTER (WHERE result = &#x27;DECLINED&#x27;) AS declines,
-AVG(amount) FILTER (WHERE result = &#x27;APPROVED&#x27;) AS avg_approved_amount,
-SUM(amount) FILTER (WHERE currency = &#x27;USD&#x27;) AS usd_volume
-FROM authorization_event
-GROUP BY merchant_id;
-The CASE equivalent is error-prone in one specific way: SUM(CASE WHEN c THEN amount ELSE 0 END) returns
-0 for a group with no matching rows, while SUM(amount) FILTER (WHERE c) returns NULL. For counts they
-agree; for sums and averages they do not, and downstream NULLIF/division logic notices. AVG(CASE WHEN c
-THEN amount END) (no ELSE) does match the FILTER form, because AVG ignores NULLs.
-Postgres, Trino and Spark SQL support FILTER. Snowflake and BigQuery do not — use COUNT_IF(cond) in
-Snowflake, COUNTIF(cond) in BigQuery, and CASE for everything else.
-</p><h3 id="group-by-semantics-332">GROUP BY semantics</h3><p>
-The grain of a GROUP BY result is one row per distinct combination of the grouping expressions. Two rules
-follow, and both show up in interviews.
-260</p></section><section id="page-261"><small>Page 261</small><p>Chapter 10. SQL Mastery
-First, grouping uses &quot;not distinct from&quot; semantics, so all NULLs collapse into a single group — unlike =
-,
-which never matches NULL. Second, an aggregate query with no GROUP BY is one group over the whole input
-and always returns exactly one row, even on an empty table ( COUNT(*) = 0, SUM(x) = NULL). Add GROUP BY
-and an empty input returns zero rows. That difference silently breaks &quot;alert if the value exceeds N&quot; checks
-written against a GROUP BY query, because zero rows means zero alerts.
-The functional-dependency rule. ANSI SQL says every non-aggregated select-list column must be function‐
-ally dependent on the grouping columns, and SQL:1999 lets an engine infer that dependency from a primary
-key. Postgres implements it: GROUP BY o.order_id lets you select o.order_ts because order_id is the PK.
-Spark, Trino, Snowflake and BigQuery do not infer it — they demand the column in GROUP BY or wrapped in
-ANY_VALUE() ( arbitrary() in Trino, first()/ any_value() in Spark). MySQL with ONLY_FULL_GROUP_BY
-disabled lets you select anything and returns an unspecified row&#x27;s value, which is where the &quot;MySQL gave a
-different answer after an upgrade&quot; stories come from. The right instinct: ANY_VALUE is a promise that the
-column is constant within the group. If it is not, you have a silent data bug, not a shortcut.
-Expression, alias, ordinal. GROUP BY DATE_TRUNC(&#x27;day&#x27;, event_ts) groups by an expression; you may ref‐
-erence the select alias in Postgres, Snowflake, BigQuery and Spark, but Trino wants the expression repeated or
-an ordinal. GROUP BY 1, 2 is compact and universally supported, and it is a landmine in versioned models:
-reorder the select list and the query still runs with different semantics. Use ordinals in ad hoc analysis, named
-expressions in dbt models. GROUP BY ALL (Snowflake, Databricks, BigQuery, DuckDB) groups by every non-ag‐
-gregated select item and is the pragmatic middle ground.
-HAVING versus WHERE. WHERE filters rows before grouping; HAVING filters groups after. The cost difference
-is real: a predicate in WHERE on a partition column prunes files and shrinks the input to the shuffle, while the
-same predicate in HAVING only discards output rows after the aggregate has already been computed. Modern
-optimisers push HAVING predicates on pure grouping columns down into WHERE automatically (Postgres, Trino
-and Spark all do), but nothing can push down HAVING SUM(amount) &gt; 1000 — that genuinely requires the ag‐
-gregate. HAVING without GROUP BY filters the single implicit group, so SELECT COUNT(*) FROM t HAVING
-COUNT(*) &gt; 0 returns zero or one row.
-</p><h3 id="grouping-extensions-333">Grouping extensions</h3><p>
-GROUPING SETS computes several aggregation grains in one pass. ROLLUP(a, b, c) is shorthand for the hier‐
-archical sets (a,b,c), (a,b), (a), (); CUBE(a, b, c) is all 2³ = 8 subsets.
-SELECT
-GROUPING_ID(region, category) AS grp_id,
-CASE WHEN GROUPING(region) = 1 THEN &#x27;ALL REGIONS&#x27;
-ELSE region END AS region,
-CASE WHEN GROUPING(category) = 1 THEN &#x27;ALL CATEGORIES&#x27;
-ELSE category END AS category,
-SUM(net_amount) AS revenue,
-COUNT(*) AS line_count
+GROUP BY service_name;</code></pre><p>Spark and BigQuery diverge: Spark uses percentile(duration_ms, 0.99) and approx_percentile(...) as ordinary aggregates; BigQuery uses APPROX_QUANTILES(duration_ms, 100)[OFFSET(99)] and only supports PERCENTILE_CONT as an analytic (window) function. Knowing that PERCENTILE_CONT in BigQuery cannot appear with GROUP BY is exactly the kind of dialect detail a screen probes.</p><h3 id="the-filter-clause-331">The FILTER clause</h3><p>FILTER (WHERE ...) is the ANSI way to restrict the rows an aggregate sees. It is strictly cleaner than CASE in‐ side the aggregate, and it works for every aggregate including COUNT(*):</p><pre class="fde-code"><code>SELECT
+    merchant_id,
+    COUNT(*) AS auth_attempts,</code></pre><p>COUNT(*) FILTER (WHERE result = &#x27;DECLINED&#x27;) AS declines,</p><pre class="fde-code"><code>    AVG(amount) FILTER (WHERE result = &#x27;APPROVED&#x27;) AS avg_approved_amount,</code></pre><p>SUM(amount) FILTER (WHERE currency = &#x27;USD&#x27;) AS usd_volume</p><pre class="fde-code"><code>FROM authorization_event
+GROUP BY merchant_id;</code></pre><p>The CASE equivalent is error-prone in one specific way: SUM(CASE WHEN c THEN amount ELSE 0 END) returns 0 for a group with no matching rows, while SUM(amount) FILTER (WHERE c) returns NULL. For counts they agree; for sums and averages they do not, and downstream NULLIF/division logic notices. AVG(CASE WHEN c THEN amount END) (no ELSE) does match the FILTER form, because AVG ignores NULLs.</p><p>Postgres, Trino and Spark SQL support FILTER. Snowflake and BigQuery do not — use COUNT_IF(cond) in Snowflake, COUNTIF(cond) in BigQuery, and CASE for everything else.</p><h2 id="group-by-semantics-332">GROUP BY semantics</h2><p>The grain of a GROUP BY result is one row per distinct combination of the grouping expressions. Two rules follow, and both show up in interviews.</p><p>260</p></section><section id="page-261"><small>Page 261</small><p>Chapter 10. SQL Mastery</p><p>First, grouping uses &quot;not distinct from&quot; semantics, so all NULLs collapse into a single group — unlike = , which never matches NULL. Second, an aggregate query with no GROUP BY is one group over the whole input and always returns exactly one row, even on an empty table ( COUNT(*) = 0, SUM(x) = NULL). Add GROUP BY and an empty input returns zero rows. That difference silently breaks &quot;alert if the value exceeds N&quot; checks written against a GROUP BY query, because zero rows means zero alerts.</p><p>The functional-dependency rule. ANSI SQL says every non-aggregated select-list column must be function‐ ally dependent on the grouping columns, and SQL:1999 lets an engine infer that dependency from a primary key. Postgres implements it: GROUP BY o.order_id lets you select o.order_ts because order_id is the PK. Spark, Trino, Snowflake and BigQuery do not infer it — they demand the column in GROUP BY or wrapped in ANY_VALUE() ( arbitrary() in Trino, first()/ any_value() in Spark). MySQL with ONLY_FULL_GROUP_BY disabled lets you select anything and returns an unspecified row&#x27;s value, which is where the &quot;MySQL gave a different answer after an upgrade&quot; stories come from. The right instinct: ANY_VALUE is a promise that the column is constant within the group. If it is not, you have a silent data bug, not a shortcut.</p><p>Expression, alias, ordinal. GROUP BY DATE_TRUNC(&#x27;day&#x27;, event_ts) groups by an expression; you may ref‐ erence the select alias in Postgres, Snowflake, BigQuery and Spark, but Trino wants the expression repeated or an ordinal. GROUP BY 1, 2 is compact and universally supported, and it is a landmine in versioned models: reorder the select list and the query still runs with different semantics. Use ordinals in ad hoc analysis, named expressions in dbt models. GROUP BY ALL (Snowflake, Databricks, BigQuery, DuckDB) groups by every non-ag‐ gregated select item and is the pragmatic middle ground.</p><p>HAVING versus WHERE. WHERE filters rows before grouping; HAVING filters groups after. The cost difference is real: a predicate in WHERE on a partition column prunes files and shrinks the input to the shuffle, while the same predicate in HAVING only discards output rows after the aggregate has already been computed. Modern optimisers push HAVING predicates on pure grouping columns down into WHERE automatically (Postgres, Trino and Spark all do), but nothing can push down HAVING SUM(amount) &gt; 1000 — that genuinely requires the ag‐ gregate. HAVING without GROUP BY filters the single implicit group, so SELECT COUNT(*) FROM t HAVING COUNT(*) &gt; 0 returns zero or one row.</p><h2 id="grouping-extensions-333">Grouping extensions</h2><p>GROUPING SETS computes several aggregation grains in one pass. ROLLUP(a, b, c) is shorthand for the hier‐ archical sets (a,b,c), (a,b), (a), (); CUBE(a, b, c) is all 2³ = 8 subsets.</p><pre class="fde-code"><code>SELECT
+    GROUPING_ID(region, category) AS grp_id,</code></pre><p>CASE WHEN GROUPING(region) = 1 THEN &#x27;ALL REGIONS&#x27;</p><pre class="fde-code"><code>         ELSE region END AS region,
+    CASE WHEN GROUPING(category) = 1 THEN &#x27;ALL CATEGORIES&#x27;
+         ELSE category END AS category,
+    SUM(net_amount) AS revenue,
+    COUNT(*) AS line_count
 FROM fact_order_line
 WHERE order_date &gt;= DATE &#x27;2026-07-01&#x27;
 GROUP BY GROUPING SETS ((region, category), (region), ())
-ORDER BY GROUPING(region), region, GROUPING(category), category;
-GROUPING(col) returns 1 when the column was rolled up in that output row and 0 otherwise;
-GROUPING_ID(a, b) packs those bits into an integer ( b is the least significant bit). This is not cosmetic. If re‐
-gion is genuinely NULL for some orders, the detail row and the subtotal row both show NULL, and CO‐
-ALESCE(region, &#x27;ALL&#x27;) mislabels real data as a subtotal. GROUPING() is the only correct discriminator. Post‐
-gres, Spark, Trino and Snowflake support both functions; BigQuery has GROUPING().
-261</p></section><section id="page-262"><small>Page 262</small><p>Chapter 10. SQL Mastery
-Why this beats UNION ALL of three aggregations:
-fact
-order
-line scan
-_
-_
-Scan 1 group by region
-and category
-Scan 2 group by region Scan 3 no group by
-Expand each row once per
-grouping set
-UNION ALL
-One hash aggregate keyed
-by grouping_
-id plus keys
-Same result three scans
-three shuffles
-Detail rows plus
-subtotals plus grand
-total
-Figure 10.2 — Grouping extensions
-The UNION ALL form reads the fact table k times and runs k shuffles. The grouping-sets form reads once, tags
-each input row with a grouping id, and runs a single aggregate. On a multi-terabyte fact table where scan and
-shuffle dominate, that is close to a k-fold saving. The cost you pay is row expansion: the aggregate&#x27;s input
-becomes k× the scanned rows, so CUBE over 8 columns generates 256 sets and can be far worse than the
-naive query. Prefer explicit GROUPING SETS over CUBE in production. One more caveat: COUNT(DISTINCT ...)
-cannot be rolled up from a finer grain to a coarser one, so distinct counts inside grouping sets force the engine
-into an expensive expand-and-dedup plan.
-Interview probe. A report needs revenue by region and category, by region, and overall. An engineer wrote three
-queries and a UNION ALL. What do you change and what do you measure? Strong answer. Rewrite as GROUP BY
-GROUPING SETS (or ROLLUP(region, category) since the sets are hierarchical), label subtotals with GROUPING()
-rather than COALESCE, and verify in the plan that there is one table scan and one aggregate instead of three.
-Measure bytes scanned, not wall clock — on a warehouse that is the billed unit. Red flag. Candidate reaches for
-CUBE on eight dimensions &quot;because it covers everything&quot;, or uses COALESCE on a column that is nullable in the
-source.
-</p><h3 id="conditional-aggregation-334">Conditional aggregation</h3><p>
-Conditional aggregation is the single highest-leverage SQL pattern. It replaces most self-joins, because a self-
-join to a filtered copy of a table is just &quot;compute a metric over a subset&quot; — and an aggregate can do that per-
-subset in one pass.
-Metric by segment in one pass. Instead of three left joins to orders filtered by channel:
-SELECT
-DATE_TRUNC(&#x27;day&#x27;, order_ts) AS order_day,
-SUM(net_amount) FILTER (WHERE channel = &#x27;web&#x27;) SUM(net_amount) FILTER (WHERE channel = &#x27;ios&#x27;) SUM(net_amount) FILTER (WHERE channel = &#x27;android&#x27;) COUNT(DISTINCT customer_id) FILTER (WHERE is_first_order) SUM(net_amount)::NUMERIC / NULLIF(COUNT(*), 0) AS web_revenue,
-AS ios_revenue,
-AS android_revenue,
-AS new_customers,
-AS aov
-FROM fact_order
-262</p></section><section id="page-263"><small>Page 263</small><p>Chapter 10. SQL Mastery
-WHERE order_ts &gt;= DATE &#x27;2026-08-01&#x27;
-GROUP BY 1;
-Funnel counts. The trap is that a naive COUNT(DISTINCT user_id) FILTER (WHERE step = &#x27;checkout&#x27;)
-counts users who reached checkout in any order. Ordering matters, so aggregate timestamps first, then
-compare them:
-WITH step_times AS (
-SELECT
-session_id,
-MIN(event_ts) FILTER (WHERE event_name= &#x27;view_item&#x27;) AS t_view,
-MIN(event_ts) FILTER (WHERE event_name= &#x27;add_to_cart&#x27;) AS t_cart,
-MIN(event_ts) FILTER (WHERE event_name= &#x27;purchase&#x27;) AS t_buy
-FROM app_event
-WHERE event_date= DATE &#x27;2026-08-31&#x27;
-GROUP BY session_id
+ORDER BY GROUPING(region), region, GROUPING(category), category;</code></pre><p>GROUPING(col) returns 1 when the column was rolled up in that output row and 0 otherwise; GROUPING_ID(a, b) packs those bits into an integer ( b is the least significant bit). This is not cosmetic. If re‐ gion is genuinely NULL for some orders, the detail row and the subtotal row both show NULL, and CO‐ ALESCE(region, &#x27;ALL&#x27;) mislabels real data as a subtotal. GROUPING() is the only correct discriminator. Post‐ gres, Spark, Trino and Snowflake support both functions; BigQuery has GROUPING().</p><p>261</p></section><section id="page-262"><small>Page 262</small><p>Chapter 10. SQL Mastery</p><p>Why this beats UNION ALL of three aggregations:</p><p>fact order line scan _ _ Scan 1 group by region and category Scan 2 group by region Scan 3 no group by Expand each row once per grouping set UNION ALL</p><p>One hash aggregate keyed by grouping_ id plus keys Same result three scans three shuffles</p><p>Detail rows plus subtotals plus grand total</p><p>Figure 10.2 — Grouping extensions</p><p>The UNION ALL form reads the fact table k times and runs k shuffles. The grouping-sets form reads once, tags each input row with a grouping id, and runs a single aggregate. On a multi-terabyte fact table where scan and shuffle dominate, that is close to a k-fold saving. The cost you pay is row expansion: the aggregate&#x27;s input becomes k× the scanned rows, so CUBE over 8 columns generates 256 sets and can be far worse than the naive query. Prefer explicit GROUPING SETS over CUBE in production. One more caveat: COUNT(DISTINCT ...) cannot be rolled up from a finer grain to a coarser one, so distinct counts inside grouping sets force the engine into an expensive expand-and-dedup plan.</p><p>Interview probe. A report needs revenue by region and category, by region, and overall. An engineer wrote three queries and a UNION ALL. What do you change and what do you measure? Strong answer. Rewrite as GROUP BY GROUPING SETS (or ROLLUP(region, category) since the sets are hierarchical), label subtotals with GROUPING() rather than COALESCE, and verify in the plan that there is one table scan and one aggregate instead of three. Measure bytes scanned, not wall clock — on a warehouse that is the billed unit. Red flag. Candidate reaches for CUBE on eight dimensions &quot;because it covers everything&quot;, or uses COALESCE on a column that is nullable in the source.</p><h2 id="conditional-aggregation-334">Conditional aggregation</h2><p>Conditional aggregation is the single highest-leverage SQL pattern. It replaces most self-joins, because a self- join to a filtered copy of a table is just &quot;compute a metric over a subset&quot; — and an aggregate can do that per- subset in one pass.</p><p>Metric by segment in one pass. Instead of three left joins to orders filtered by channel:</p><pre class="fde-code"><code>SELECT
+    DATE_TRUNC(&#x27;day&#x27;, order_ts) AS order_day,</code></pre><p>SUM(net_amount) FILTER (WHERE channel = &#x27;web&#x27;) SUM(net_amount) FILTER (WHERE channel = &#x27;ios&#x27;) SUM(net_amount) FILTER (WHERE channel = &#x27;android&#x27;) COUNT(DISTINCT customer_id) FILTER (WHERE is_first_order) SUM(net_amount)::NUMERIC / NULLIF(COUNT(*), 0) AS web_revenue,</p><pre class="fde-code"><code>                                                                         AS ios_revenue,
+                                                                         AS android_revenue,
+                                                                         AS new_customers,
+                                                                         AS aov
+FROM fact_order</code></pre><p>262</p></section><section id="page-263"><small>Page 263</small><p>Chapter 10. SQL Mastery</p><pre class="fde-code"><code>WHERE order_ts &gt;= DATE &#x27;2026-08-01&#x27;
+GROUP BY 1;</code></pre><p>Funnel counts. The trap is that a naive COUNT(DISTINCT user_id) FILTER (WHERE step = &#x27;checkout&#x27;) counts users who reached checkout in any order. Ordering matters, so aggregate timestamps first, then compare them:</p><pre class="fde-code"><code>WITH step_times AS (
+    SELECT
+        session_id,
+        MIN(event_ts) FILTER (WHERE event_name= &#x27;view_item&#x27;) AS t_view,
+        MIN(event_ts) FILTER (WHERE event_name= &#x27;add_to_cart&#x27;) AS t_cart,</code></pre><p>MIN(event_ts) FILTER (WHERE event_name= &#x27;purchase&#x27;) AS t_buy</p><pre class="fde-code"><code>    FROM app_event
+    WHERE event_date= DATE &#x27;2026-08-31&#x27;
+    GROUP BY session_id
 )
-SELECT
-COUNT(*) FILTER (WHERE t_view IS NOT NULL) COUNT(*) FILTER (WHERE t_cart &gt; t_view) COUNT(*) FILTER (WHERE t_buy &gt; t_cart AND t_cart &gt; t_view) FROM step_times;
-AS viewed,
-AS added_after_view,
-AS purchased_in_order
-Sparse-to-dense pivot. A key-value customer_attribute(customer_id, attr_name, attr_value) table be‐
-comes a wide row with MAX(CASE WHEN attr_name = &#x27;plan_tier&#x27; THEN attr_value END) AS plan_tier, re‐
-peated per attribute. MAX works because at most one row matches per group; if more than one can match you
-have a grain bug that MAX will hide.
-</p><h3 id="pivot-and-unpivot-335">Pivot and unpivot</h3><p>
-Snowflake, BigQuery, Spark SQL and SQL Server ship PIVOT; Spark 3.4+ and BigQuery also ship UNPIVOT.
-Trino has neither, and Postgres needs the tablefunc extension&#x27;s crosstab. The portable form is conditional
-aggregation, and it is what PIVOT desugars to anyway.
--- Snowflake / BigQuery
+SELECT</code></pre><p>COUNT(*) FILTER (WHERE t_view IS NOT NULL) COUNT(*) FILTER (WHERE t_cart &gt; t_view) COUNT(*) FILTER (WHERE t_buy &gt; t_cart AND t_cart &gt; t_view) FROM step_times;</p><pre class="fde-code"><code>                                                                     AS viewed,
+                                                                     AS added_after_view,
+                                                                     AS purchased_in_order</code></pre><p>Sparse-to-dense pivot. A key-value customer_attribute(customer_id, attr_name, attr_value) table be‐ comes a wide row with MAX(CASE WHEN attr_name = &#x27;plan_tier&#x27; THEN attr_value END) AS plan_tier, re‐ peated per attribute. MAX works because at most one row matches per group; if more than one can match you have a grain bug that MAX will hide.</p><h2 id="pivot-and-unpivot-335">Pivot and unpivot</h2><p>Snowflake, BigQuery, Spark SQL and SQL Server ship PIVOT; Spark 3.4+ and BigQuery also ship UNPIVOT. Trino has neither, and Postgres needs the tablefunc extension&#x27;s crosstab. The portable form is conditional aggregation, and it is what PIVOT desugars to anyway.</p><pre class="fde-code"><code>-- Snowflake / BigQuery
 SELECT * FROM monthly_revenue
-PIVOT (SUM(net_amount) FOR region IN (&#x27;EMEA&#x27;, &#x27;AMER&#x27;, &#x27;APAC&#x27;));
-Dynamic pivots require code generation. SQL result schemas are fixed at parse time, so the pivot column list
-cannot depend on data the query has not read yet. Three options: query the distinct values, generate the SQL
-string, execute it (a two-round-trip pattern, and the standard dbt macro approach); use Snowflake&#x27;s PIVOT
-(... FOR region IN (ANY ORDER BY region)), which resolves at execution but hands BI tools a schema that
-changes without warning; or return a map/JSON column ( MAP_FROM_ENTRIES in Spark, JSONB_OBJECT_AGG in
-Postgres) and let the consumer expand it. The third is usually the right call for pipelines, because a schema
-that mutates with the data breaks contracts downstream.
-Unpivot without native syntax uses a lateral join against a VALUES list:
-SELECT m.account_id, k.metric_name, k.metric_value
+PIVOT (SUM(net_amount) FOR region IN (&#x27;EMEA&#x27;, &#x27;AMER&#x27;, &#x27;APAC&#x27;));</code></pre><p>Dynamic pivots require code generation. SQL result schemas are fixed at parse time, so the pivot column list cannot depend on data the query has not read yet. Three options: query the distinct values, generate the SQL string, execute it (a two-round-trip pattern, and the standard dbt macro approach); use Snowflake&#x27;s PIVOT (... FOR region IN (ANY ORDER BY region)), which resolves at execution but hands BI tools a schema that changes without warning; or return a map/JSON column ( MAP_FROM_ENTRIES in Spark, JSONB_OBJECT_AGG in Postgres) and let the consumer expand it. The third is usually the right call for pipelines, because a schema that mutates with the data breaks contracts downstream.</p><p>Unpivot without native syntax uses a lateral join against a VALUES list:</p><pre class="fde-code"><code>SELECT m.account_id, k.metric_name, k.metric_value
 FROM account_daily_metric m
 CROSS JOIN LATERAL (
-VALUES (&#x27;sessions&#x27;, m.sessions::NUMERIC),
-(&#x27;revenue&#x27;, m.revenue),
-(&#x27;refunds&#x27;, m.refunds)
+    VALUES (&#x27;sessions&#x27;, m.sessions::NUMERIC),
+           (&#x27;revenue&#x27;, m.revenue),
+           (&#x27;refunds&#x27;, m.refunds)
 ) AS k(metric_name, metric_value)
-WHERE k.metric_value IS NOT NULL;
-263</p></section><section id="page-264"><small>Page 264</small><p>Chapter 10. SQL Mastery
-All unpivoted values must share one type, which is why the cast is there. In Spark, stack(3, &#x27;sessions&#x27;,
-sessions, ...) does the same thing.
-</p><h3 id="distinct-distinct-on-and-qualify-336">DISTINCT, DISTINCT ON and QUALIFY</h3><p>
-DISTINCT is an aggregation with no output columns: the engine must hash or sort on every selected column,
-which in an MPP engine means a full shuffle. SELECT DISTINCT * on a wide table is one of the most expensive
-things a query can do, and it is almost always covering up a join fan-out that should be fixed at the source.
-Multiple COUNT(DISTINCT ...) on different columns are worse than one. Spark rewrites them with an Expand
-operator that replicates every input row once per distinct expression, so three distinct counts triple the shuffle
-volume; Trino has a distinct-aggregations-strategy session property that chooses between mark-distinct
-and pre-aggregate plans. When there are many, evaluate approximate counts or per-column sketches.
-Postgres&#x27;s DISTINCT ON is the terse top-N-per-group: it keeps the first row per key according to ORDER BY,
-whose leading columns must match the DISTINCT ON list. It is often faster than a ROW_NUMBER filter in Postgres
-because it is a single sort-and-unique node and can consume an index in order.
-SELECT DISTINCT ON (customer_id) customer_id, order_id, order_ts, net_amount
+WHERE k.metric_value IS NOT NULL;</code></pre><p>263</p></section><section id="page-264"><small>Page 264</small><p>Chapter 10. SQL Mastery</p><p>All unpivoted values must share one type, which is why the cast is there. In Spark, stack(3, &#x27;sessions&#x27;, sessions, ...) does the same thing.</p><h2 id="distinct-distinct-on-and-qualify-336">DISTINCT, DISTINCT ON and QUALIFY</h2><p>DISTINCT is an aggregation with no output columns: the engine must hash or sort on every selected column, which in an MPP engine means a full shuffle. SELECT DISTINCT * on a wide table is one of the most expensive things a query can do, and it is almost always covering up a join fan-out that should be fixed at the source.</p><p>Multiple COUNT(DISTINCT ...) on different columns are worse than one. Spark rewrites them with an Expand operator that replicates every input row once per distinct expression, so three distinct counts triple the shuffle volume; Trino has a distinct-aggregations-strategy session property that chooses between mark-distinct and pre-aggregate plans. When there are many, evaluate approximate counts or per-column sketches.</p><p>Postgres&#x27;s DISTINCT ON is the terse top-N-per-group: it keeps the first row per key according to ORDER BY, whose leading columns must match the DISTINCT ON list. It is often faster than a ROW_NUMBER filter in Postgres because it is a single sort-and-unique node and can consume an index in order.</p><pre class="fde-code"><code>SELECT DISTINCT ON (customer_id) customer_id, order_id, order_ts, net_amount
 FROM fact_order
-ORDER BY customer_id, order_ts DESC, order_id DESC;
-QUALIFY (Snowflake, BigQuery, Databricks SQL, DuckDB) filters on a window function without a wrapping
-subquery — ... QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_ts DESC) = 1.
-It is sugar, not a new capability: the planner still computes the window then filters. Postgres and Trino have no
-QUALIFY; wrap in a subquery.
-264</p></section><section id="page-265"><small>Page 265</small><p>Chapter 10. SQL Mastery
-</p><h3 id="gotchas-interviewers-actually-use-337">Gotchas interviewers actually use</h3><p>
-Capability Postgres Snowflake BigQuery Spark SQL Trino
-String concat ag‐
-gregate
-STRING_AGG LISTAGG STRING_AGG concat_ws + col‐
-lect_list
-LISTAGG,
-array_join
-ARRAY_AGG yes yes yes collect_list yes
-Boolean aggregate BOOL_AND/
-OR
-BOOLAND_AGG LOGICAL_AND/OR bool_and/or bool_and/or
-PERCENTILE_CONT
-with GROUP BY
-yes yes window only percentile() yes
-MODE() yes MODE() APPROX_TOP_COUNT mode() via max_by
-Approx distinct extension
-hll
-AP‐
-PROX_COUNT_DISTINCT
-AP‐
-PROX_COUNT_DISTINCT
-ap‐
-prox_count_distinct
-ap‐
-prox_dis‐
-tinct
-Approx percentile no APPROX_PERCENTILE APPROX_QUANTILES approx_percentile ap‐
-prox_per‐
-centile
-FILTER
-(WHERE ...)
-yes no, use COUNT_IF no, use COUNTIF yes yes
-GROUPING SETS /
-CUBE
-yes yes yes yes yes
-Native PIVOT extension
-only
-yes yes yes no
-QUALIFY no yes yes Databricks SQL no
-COUNT(DISTINCT a,
-b)
-via (a,b)
-row
-native no, hash a STRUCT native via
-ROW(a,b)
-Five failure modes worth rehearsing:
-•
-•
-•
-•
-•
-AVG over NULLs. AVG divides by the count of non-NULL values. If missing means zero, AVG(CO‐
-ALESCE(score, 0)) and AVG(score) differ, and only one matches the business definition.
-Integer division. In Postgres, Spark and Trino, SUM(converted_count) / COUNT(*) on integers truncates
-to 0. Cast: SUM(converted_count)::NUMERIC / NULLIF(COUNT(*), 0). BigQuery&#x27;s / always yields
-FLOAT64, which is why the bug survives a BigQuery prototype and appears in the Spark port.
-SUM over a fanned-out join. Joining orders to order_line and summing orders.shipping_fee multi‐
-plies the fee by the line count. Aggregate to the target grain first, then join. SUM(DISTINCT shipping_fee)
-is not a fix — it deduplicates equal values across different orders.
-COUNT DISTINCT hides fan-out. COUNT(DISTINCT order_id) is fan-out-safe, which is why it survives bad
-joins and lets the additive measures next to it stay wrong.
-COUNT(DISTINCT a, b) NULL semantics. Snowflake and Spark skip rows where any argument is NULL;
-Postgres and Trino, using a row constructor, treat (NULL, &#x27;x&#x27;) as a legitimate distinct value. Two dialects,
-two answers, same data.
-265</p></section><section id="page-266"><small>Page 266</small><p>Chapter 10. SQL Mastery
-Interview probe. Revenue in a new dashboard is exactly 3.2× the finance number. Where do you look first?
-Strong answer. A non-1:1 join before the aggregate. Compare COUNT(*) on the base fact against COUNT(*) after
-each join, and check whether the dimension has more than one live row per key — an SCD Type 2 dimension
-without an effective-date predicate is the classic cause. Fix by aggregating to the fact grain in a CTE, or by
-making the dimension join current-row-only, not by adding DISTINCT. Red flag. Candidate adds
-SELECT DISTINCT or wraps the measure in SUM(DISTINCT ...) and calls it fixed.
-</p><h3 id="the-window-function-mental-model-338">The window function mental model</h3><p>
-A window function computes a value for the current row using a frame of rows related to it, and returns one
-value per input row. GROUP BY collapses; windows do not. That single sentence resolves most confusion, but
-the interview reward comes from knowing exactly where in the evaluation order the computation happens.
-Logical processing order is FROM → WHERE → GROUP BY → HAVING → window functions → SELECT list →
-DISTINCT → ORDER BY → LIMIT. Three consequences follow, and all three show up in loops:
-•
-•
-•
-You cannot reference a window function in WHERE or HAVING. It has not been computed yet. You need a
-subquery, a CTE, or QUALIFY.
-Windows see the post-aggregation result set. SUM(revenue) OVER (PARTITION BY region) inside a GROUP
-BY country query sums the already-grouped rows, not the base table. This is the cleanest way to get
-&quot;country revenue and its share of region revenue&quot; in one pass.
-The ORDER BY inside OVER has nothing to do with the query&#x27;s final ORDER BY. The former defines the se‐
-quence within a partition; the latter orders output. They are independent, and relying on the window&#x27;s
-ordering to sort your result is a bug that survives testing until the optimiser changes plan.
-The concrete contrast:
--- GROUP BY: 1 row per customer, order-level detail destroyed
+ORDER BY customer_id, order_ts DESC, order_id DESC;</code></pre><p>QUALIFY (Snowflake, BigQuery, Databricks SQL, DuckDB) filters on a window function without a wrapping subquery — ... QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_ts DESC) = 1. It is sugar, not a new capability: the planner still computes the window then filters. Postgres and Trino have no QUALIFY; wrap in a subquery.</p><p>264</p></section><section id="page-265"><small>Page 265</small><p>Chapter 10. SQL Mastery</p><h2 id="gotchas-interviewers-actually-use-337">Gotchas interviewers actually use</h2><p>Capability Postgres Snowflake BigQuery Spark SQL Trino String concat ag‐ gregate STRING_AGG LISTAGG STRING_AGG concat_ws + col‐ lect_list LISTAGG, array_join ARRAY_AGG yes yes yes collect_list yes Boolean aggregate BOOL_AND/ OR BOOLAND_AGG LOGICAL_AND/OR bool_and/or bool_and/or PERCENTILE_CONT with GROUP BY yes yes window only percentile() yes MODE() yes MODE() APPROX_TOP_COUNT mode() via max_by Approx distinct extension hll AP‐ PROX_COUNT_DISTINCT AP‐ PROX_COUNT_DISTINCT ap‐ prox_count_distinct ap‐ prox_dis‐ tinct Approx percentile no APPROX_PERCENTILE APPROX_QUANTILES approx_percentile ap‐ prox_per‐ centile</p><p>FILTER (WHERE ...) yes no, use COUNT_IF no, use COUNTIF yes yes GROUPING SETS / CUBE yes yes yes yes yes Native PIVOT extension only yes yes yes no QUALIFY no yes yes Databricks SQL no COUNT(DISTINCT a, b) via (a,b) row native no, hash a STRUCT native via ROW(a,b)</p><p>Five failure modes worth rehearsing:</p><p>•</p><p>•</p><p>•</p><p>•</p><p>• AVG over NULLs. AVG divides by the count of non-NULL values. If missing means zero, AVG(CO‐ ALESCE(score, 0)) and AVG(score) differ, and only one matches the business definition. Integer division. In Postgres, Spark and Trino, SUM(converted_count) / COUNT(*) on integers truncates to 0. Cast: SUM(converted_count)::NUMERIC / NULLIF(COUNT(*), 0). BigQuery&#x27;s / always yields FLOAT64, which is why the bug survives a BigQuery prototype and appears in the Spark port. SUM over a fanned-out join. Joining orders to order_line and summing orders.shipping_fee multi‐ plies the fee by the line count. Aggregate to the target grain first, then join. SUM(DISTINCT shipping_fee) is not a fix — it deduplicates equal values across different orders. COUNT DISTINCT hides fan-out. COUNT(DISTINCT order_id) is fan-out-safe, which is why it survives bad joins and lets the additive measures next to it stay wrong. COUNT(DISTINCT a, b) NULL semantics. Snowflake and Spark skip rows where any argument is NULL; Postgres and Trino, using a row constructor, treat (NULL, &#x27;x&#x27;) as a legitimate distinct value. Two dialects, two answers, same data.</p><p>265</p></section><section id="page-266"><small>Page 266</small><p>Chapter 10. SQL Mastery</p><p>Interview probe. Revenue in a new dashboard is exactly 3.2× the finance number. Where do you look first? Strong answer. A non-1:1 join before the aggregate. Compare COUNT(*) on the base fact against COUNT(*) after each join, and check whether the dimension has more than one live row per key — an SCD Type 2 dimension without an effective-date predicate is the classic cause. Fix by aggregating to the fact grain in a CTE, or by making the dimension join current-row-only, not by adding DISTINCT. Red flag. Candidate adds SELECT DISTINCT or wraps the measure in SUM(DISTINCT ...) and calls it fixed.</p><h2 id="the-window-function-mental-model-338">The window function mental model</h2><p>A window function computes a value for the current row using a frame of rows related to it, and returns one value per input row. GROUP BY collapses; windows do not. That single sentence resolves most confusion, but the interview reward comes from knowing exactly where in the evaluation order the computation happens.</p><p>Logical processing order is FROM → WHERE → GROUP BY → HAVING → window functions → SELECT list → DISTINCT → ORDER BY → LIMIT. Three consequences follow, and all three show up in loops:</p><p>•</p><p>•</p><p>• You cannot reference a window function in WHERE or HAVING. It has not been computed yet. You need a subquery, a CTE, or QUALIFY. Windows see the post-aggregation result set. SUM(revenue) OVER (PARTITION BY region) inside a GROUP BY country query sums the already-grouped rows, not the base table. This is the cleanest way to get &quot;country revenue and its share of region revenue&quot; in one pass. The ORDER BY inside OVER has nothing to do with the query&#x27;s final ORDER BY. The former defines the se‐ quence within a partition; the latter orders output. They are independent, and relying on the window&#x27;s ordering to sort your result is a bug that survives testing until the optimiser changes plan.</p><p>The concrete contrast:</p><pre class="fde-code"><code>-- GROUP BY: 1 row per customer, order-level detail destroyed
 SELECT customer_id, SUM(order_total) AS lifetime_value
 FROM fct_orders
 GROUP BY customer_id;
+
 -- Window: every order row preserved, plus the same aggregate attached
 SELECT order_id, customer_id, order_total,
-SUM(order_total) OVER (PARTITION BY customer_id) AS lifetime_value,
-order_total / SUM(order_total) OVER (PARTITION BY customer_id) AS pct_of_ltv
-FROM fct_orders;
-The window version replaces a self-join to an aggregated subquery, which is why it is usually faster: one sort
-instead of a build-and-probe against a re-scanned table.
-</p><h3 id="anatomy-of-the-over-clause-339">Anatomy of the OVER clause</h3><p>
-OVER ([PARTITION BY ...] [ORDER BY ...] [frame]). All three parts are optional, and each omission
-changes the semantics sharply.
-PARTITION BY splits rows into independent groups; the function restarts at each partition boundary. Omit it
-and the whole result set is one partition. ORDER BY defines row sequence inside the partition, and — critically
-— it is what turns an aggregate into a running aggregate, because adding it also changes the default frame.
-266</p></section><section id="page-267"><small>Page 267</small><p>Chapter 10. SQL Mastery
-The frame specification is {ROWS | RANGE | GROUPS} BETWEEN &lt;start&gt; AND &lt;end&gt;, where each bound is one
-of UNBOUNDED PRECEDING, n PRECEDING, CURRENT ROW, n FOLLOWING, UNBOUNDED FOLLOWING. The start must
-not come after the end.
-frame start - 2
-PRECEDING
-r1 day 1
-CURRENT ROW
-r2 day 2
-frame end - 1 FOLLOWING
-r3 day 3 is current
-r4 day 4
-r5 day 5
-Figure 10.3 — Anatomy of the OVER clause
-With ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING, the frame for r3 is r1 through r4: four physical rows.
-267</p></section><section id="page-268"><small>Page 268</small><p>Chapter 10. SQL Mastery
-</p><h3 id="rows-versus-range-versus-groups-340">ROWS versus RANGE versus GROUPS</h3><p>
-Aspect ROWS RANGE GROUPS
-Offset counted in Physical rows Value distance on the ORDER BY ex‐
-pression
-Peer groups of equal ORDER BY
-values
-Ties (peers) Split arbitrarily Always included or excluded to‐
-gether
-Always whole groups
-ORDER BY columns al‐
-lowed with n PRECEDING
-Any number, any type Exactly one, numeric or date/time Any number, any type
-Typical use Last 7 observations,
-moving average of N
-rows
-Last 7 days of wall-clock time, price
-within plus or minus 10
-Last 3 distinct days regardless of
-row count
-Determinism on duplic‐
-ate keys
-Non-deterministic Deterministic Deterministic
-Engine support Everywhere Postgres, Oracle, BigQuery, Spark,
-Snowflake for the common forms
-Postgres 11+, Oracle, DuckDB.
-Absent in Spark and BigQuery
-RANGE BETWEEN INTERVAL &#x27;6 days&#x27; PRECEDING AND CURRENT ROW is a genuine time window: if a device re‐
-ports nothing on Tuesday, Tuesday still counts against the seven days. ROWS BETWEEN 6 PRECEDING AND
-CURRENT ROW on the same data silently reaches back further in time whenever rows are missing. Choosing
-wrongly here is the single most common correctness defect in metric pipelines.
-</p><h3 id="the-default-frame-and-the-bug-it-hides-341">The default frame and the bug it hides</h3><p>
-If you write ORDER BY inside OVER and no frame, you get RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT
-ROW. With RANGE, &quot;current row&quot; means &quot;current row and all its peers&quot; — every row with an identical ORDER BY
-value. If you omit ORDER BY entirely, the default frame is the whole partition.
-So a running total ordered by a day column, with many orders per day, gives every order on that day the same
-end-of-day cumulative value rather than an intra-day running total.
--- Bug: two orders on 2026-03-04 both show the full 2026-03-04 total
+       SUM(order_total) OVER (PARTITION BY customer_id) AS lifetime_value,
+       order_total / SUM(order_total) OVER (PARTITION BY customer_id) AS pct_of_ltv
+FROM fct_orders;</code></pre><p>The window version replaces a self-join to an aggregated subquery, which is why it is usually faster: one sort instead of a build-and-probe against a re-scanned table.</p><h2 id="anatomy-of-the-over-clause-339">Anatomy of the OVER clause</h2><p>OVER ([PARTITION BY ...] [ORDER BY ...] [frame]). All three parts are optional, and each omission changes the semantics sharply.</p><p>PARTITION BY splits rows into independent groups; the function restarts at each partition boundary. Omit it and the whole result set is one partition. ORDER BY defines row sequence inside the partition, and — critically — it is what turns an aggregate into a running aggregate, because adding it also changes the default frame.</p><p>266</p></section><section id="page-267"><small>Page 267</small><p>Chapter 10. SQL Mastery</p><p>The frame specification is {ROWS | RANGE | GROUPS} BETWEEN &lt;start&gt; AND &lt;end&gt;, where each bound is one of UNBOUNDED PRECEDING, n PRECEDING, CURRENT ROW, n FOLLOWING, UNBOUNDED FOLLOWING. The start must not come after the end.</p><p>frame start - 2 PRECEDING</p><p>r1 day 1</p><p>CURRENT ROW r2 day 2</p><p>frame end - 1 FOLLOWING r3 day 3 is current</p><p>r4 day 4</p><p>r5 day 5</p><p>Figure 10.3 — Anatomy of the OVER clause</p><p>With ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING, the frame for r3 is r1 through r4: four physical rows.</p><p>267</p></section><section id="page-268"><small>Page 268</small><p>Chapter 10. SQL Mastery</p><h3 id="rows-versus-range-versus-groups-340">ROWS versus RANGE versus GROUPS</h3><p>Aspect ROWS RANGE GROUPS Offset counted in Physical rows Value distance on the ORDER BY ex‐ pression Peer groups of equal ORDER BY values Ties (peers) Split arbitrarily Always included or excluded to‐ gether Always whole groups</p><p>ORDER BY columns al‐ lowed with n PRECEDING Any number, any type Exactly one, numeric or date/time Any number, any type Typical use Last 7 observations, moving average of N rows Last 7 days of wall-clock time, price within plus or minus 10 Last 3 distinct days regardless of row count</p><p>Determinism on duplic‐ ate keys Non-deterministic Deterministic Deterministic Engine support Everywhere Postgres, Oracle, BigQuery, Spark, Snowflake for the common forms Postgres 11+, Oracle, DuckDB. Absent in Spark and BigQuery</p><p>RANGE BETWEEN INTERVAL &#x27;6 days&#x27; PRECEDING AND CURRENT ROW is a genuine time window: if a device re‐ ports nothing on Tuesday, Tuesday still counts against the seven days. ROWS BETWEEN 6 PRECEDING AND CURRENT ROW on the same data silently reaches back further in time whenever rows are missing. Choosing wrongly here is the single most common correctness defect in metric pipelines.</p><h3 id="the-default-frame-and-the-bug-it-hides-341">The default frame and the bug it hides</h3><p>If you write ORDER BY inside OVER and no frame, you get RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW. With RANGE, &quot;current row&quot; means &quot;current row and all its peers&quot; — every row with an identical ORDER BY value. If you omit ORDER BY entirely, the default frame is the whole partition.</p><p>So a running total ordered by a day column, with many orders per day, gives every order on that day the same end-of-day cumulative value rather than an intra-day running total.</p><pre class="fde-code"><code>-- Bug: two orders on 2026-03-04 both show the full 2026-03-04 total
 SELECT order_id, order_date, order_total,
-SUM(order_total) OVER (PARTITION BY customer_id ORDER BY order_date) AS running_total
+       SUM(order_total) OVER (PARTITION BY customer_id ORDER BY order_date) AS running_total
 FROM fct_orders;
+
 -- Fix A: make the ordering unique
 ... OVER (PARTITION BY customer_id ORDER BY order_date, order_id)
+
 -- Fix B: state the frame explicitly and accept arbitrary tie order
 ... OVER (PARTITION BY customer_id ORDER BY order_date
-ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-Interview probe. Your running total repeats the same value for several consecutive rows. Why, and what are the
-two fixes? Strong answer. The default frame is RANGE ... CURRENT ROW, and under RANGE the current row in‐
-cludes all peers with the same ORDER BY value, so tied rows share one cumulative figure. Either extend ORDER BY
-with a tiebreaker so peers cannot exist, or switch to ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW. The
-first is preferable when the tie order must be reproducible across runs. Red flag. Candidate claims ROWS and
-RANGE are synonyms, or &quot;fixes&quot; it by adding DISTINCT.
-EXCLUDE trims the frame after it is computed: EXCLUDE CURRENT ROW, EXCLUDE GROUP (current row plus
-peers), EXCLUDE TIES (peers but not the current row), EXCLUDE NO OTHERS (the default). It is the clean way
-268</p></section><section id="page-269"><small>Page 269</small><p>Chapter 10. SQL Mastery
-to write leave-one-out aggregates such as &quot;average of the other sensors in this rack&quot; without subtracting the
-current value by hand and dividing by count - 1. Postgres, Oracle and DuckDB support it; Snowflake,
-BigQuery and Spark do not.
-When three columns share a window definition, name it once with a WINDOW clause. This is readability and, in
-some planners, a hint that one sort suffices.
-SELECT sensor_id, reading_ts, temp_c,
-AVG(temp_c) OVER w_7 AS avg_7,
-MAX(temp_c) OVER w_7 AS max_7,
-temp_c- LAG(temp_c) OVER w_ord AS delta
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)</code></pre><p>Interview probe. Your running total repeats the same value for several consecutive rows. Why, and what are the two fixes? Strong answer. The default frame is RANGE ... CURRENT ROW, and under RANGE the current row in‐ cludes all peers with the same ORDER BY value, so tied rows share one cumulative figure. Either extend ORDER BY with a tiebreaker so peers cannot exist, or switch to ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW. The first is preferable when the tie order must be reproducible across runs. Red flag. Candidate claims ROWS and RANGE are synonyms, or &quot;fixes&quot; it by adding DISTINCT.</p><p>EXCLUDE trims the frame after it is computed: EXCLUDE CURRENT ROW, EXCLUDE GROUP (current row plus peers), EXCLUDE TIES (peers but not the current row), EXCLUDE NO OTHERS (the default). It is the clean way</p><p>268</p></section><section id="page-269"><small>Page 269</small><p>Chapter 10. SQL Mastery</p><p>to write leave-one-out aggregates such as &quot;average of the other sensors in this rack&quot; without subtracting the current value by hand and dividing by count - 1. Postgres, Oracle and DuckDB support it; Snowflake, BigQuery and Spark do not.</p><p>When three columns share a window definition, name it once with a WINDOW clause. This is readability and, in some planners, a hint that one sort suffices.</p><pre class="fde-code"><code>SELECT sensor_id, reading_ts, temp_c,
+       AVG(temp_c) OVER w_7 AS avg_7,
+       MAX(temp_c) OVER w_7 AS max_7,
+       temp_c- LAG(temp_c) OVER w_ord AS delta
 FROM sensor_readings
-WINDOW w_ord AS (PARTITION BY sensor_id ORDER BY reading_ts),
-w_7 AS (w_ord ROWS BETWEEN 6 PRECEDING AND CURRENT ROW);
-Note that w_7 is defined by extending w_ord. A named window can inherit partitioning and ordering and add
-a frame; it cannot override them.
-</p><h3 id="the-function-families-342">The function families</h3><p>
-</p><h3 id="ranking-343">Ranking</h3><p>
-ROW_NUMBER assigns 1..n with no ties ever. RANK gives tied rows the same rank and then skips: 1, 2, 2, 4.
-DENSE_RANK gives the same rank and does not skip: 1, 2, 2, 3. PERCENT_RANK is (rank - 1) / (rows - 1), so
-the first row is always 0. CUME_DIST is the fraction of rows at or before the current peer group, so the last row
-is always 1. NTILE(k) splits the partition into k buckets as evenly as possible, putting the remainder in the
-earliest buckets — NTILE(4) over 10 rows gives buckets of 3, 3, 2, 2.
-score ROW_NUMBER RANK DENSE_RANK PERCENT_RANK CUME_DIST
-95 1 1 1 0.00 0.25
-88 2 2 2 0.33 0.75
-88 3 2 2 0.33 0.75
-70 4 4 3 1.00 1.00
-Ranking functions ignore any frame you write; they operate on the ordered partition. ROW_NUMBER without a
-fully deterministic ORDER BY is non-deterministic across runs, which is fatal for deduplication that feeds a
-downstream key — add a tiebreaker such as an ingestion timestamp or the primary key.
-</p><h3 id="offset-344">Offset</h3><p>
-LAG(expr, offset, default) and LEAD(expr, offset, default) read another row in the ordered partition.
-The third argument matters: without it you get NULL at partition edges, and NULL propagates through arith‐
-metic into silently missing metrics. LAG(revenue, 1, 0) makes the first period&#x27;s delta equal the revenue itself,
-which may or may not be what the metric definition wants — decide deliberately.
-FIRST_VALUE, LAST_VALUE and NTH_VALUE respect the frame, and this is the classic trap. With the default
-frame ending at the current row, LAST_VALUE returns the current row&#x27;s own value on every row.
-SELECT session_id, event_ts, page_url,
-FIRST_VALUE(page_url) OVER w AS landing_page,
-LAST_VALUE(page_url) OVER (PARTITION BY session_id ORDER BY event_ts
-269</p></section><section id="page-270"><small>Page 270</small><p>Chapter 10. SQL Mastery
-ROWS BETWEEN UNBOUNDED PRECEDING
-AND UNBOUNDED FOLLOWING) AS exit_page
+WINDOW w_ord AS (PARTITION BY sensor_id ORDER BY reading_ts),</code></pre><p>w_7 AS (w_ord ROWS BETWEEN 6 PRECEDING AND CURRENT ROW); Note that w_7 is defined by extending w_ord. A named window can inherit partitioning and ordering and add a frame; it cannot override them.</p><h2 id="the-function-families-342">The function families</h2><h3 id="ranking-343">Ranking</h3><p>ROW_NUMBER assigns 1..n with no ties ever. RANK gives tied rows the same rank and then skips: 1, 2, 2, 4. DENSE_RANK gives the same rank and does not skip: 1, 2, 2, 3. PERCENT_RANK is (rank - 1) / (rows - 1), so the first row is always 0. CUME_DIST is the fraction of rows at or before the current peer group, so the last row is always 1. NTILE(k) splits the partition into k buckets as evenly as possible, putting the remainder in the earliest buckets — NTILE(4) over 10 rows gives buckets of 3, 3, 2, 2. score ROW_NUMBER RANK DENSE_RANK PERCENT_RANK CUME_DIST 95 1 1 1 0.00 0.25 88 2 2 2 0.33 0.75 88 3 2 2 0.33 0.75 70 4 4 3 1.00 1.00 Ranking functions ignore any frame you write; they operate on the ordered partition. ROW_NUMBER without a fully deterministic ORDER BY is non-deterministic across runs, which is fatal for deduplication that feeds a downstream key — add a tiebreaker such as an ingestion timestamp or the primary key.</p><h3 id="offset-344">Offset</h3><p>LAG(expr, offset, default) and LEAD(expr, offset, default) read another row in the ordered partition. The third argument matters: without it you get NULL at partition edges, and NULL propagates through arith‐ metic into silently missing metrics. LAG(revenue, 1, 0) makes the first period&#x27;s delta equal the revenue itself, which may or may not be what the metric definition wants — decide deliberately.</p><p>FIRST_VALUE, LAST_VALUE and NTH_VALUE respect the frame, and this is the classic trap. With the default frame ending at the current row, LAST_VALUE returns the current row&#x27;s own value on every row.</p><pre class="fde-code"><code>SELECT session_id, event_ts, page_url,
+       FIRST_VALUE(page_url) OVER w AS landing_page,
+       LAST_VALUE(page_url) OVER (PARTITION BY session_id ORDER BY event_ts</code></pre><p>269</p></section><section id="page-270"><small>Page 270</small><p>Chapter 10. SQL Mastery</p><pre class="fde-code"><code>                                   ROWS BETWEEN UNBOUNDED PRECEDING
+                                            AND UNBOUNDED FOLLOWING) AS exit_page
 FROM web_events
-WINDOW w AS (PARTITION BY session_id ORDER BY event_ts);
-The alternative to widening the frame is FIRST_VALUE(page_url) OVER (PARTITION BY session_id ORDER BY
-event_ts DESC), which many reviewers find easier to read. NTH_VALUE(page_url, 2) supports FROM FIRST/
-FROM LAST, and all offset functions accept IGNORE NULLS in Postgres, Oracle, Snowflake and BigQuery —
-LAST_VALUE(price IGNORE NULLS) over an unbounded-preceding frame is the standard last-known-value
-forward fill.
-</p><h3 id="aggregate-windows-345">Aggregate windows</h3><p>
-Any aggregate becomes a window function with OVER, including COUNT(DISTINCT ...) in some engines
-(Postgres refuses it; Snowflake and BigQuery allow it with restrictions). The three shapes that cover most
-work: a running aggregate ( ORDER BY plus a frame ending at the current row), a moving aggregate (a
-bounded frame on both sides), and a partition total (no ORDER BY) used as the denominator for percent-of-
-total. FILTER (WHERE ...) composes with windows in Postgres: SUM(amount) FILTER (WHERE status =
-&#x27;settled&#x27;) OVER w.
-</p><h3 id="patterns-worth-internalising-346">Patterns worth internalising</h3><p>
--- True 7-day moving average, gap-safe, versus the 7-row version
+WINDOW w AS (PARTITION BY session_id ORDER BY event_ts);</code></pre><p>The alternative to widening the frame is FIRST_VALUE(page_url) OVER (PARTITION BY session_id ORDER BY event_ts DESC), which many reviewers find easier to read. NTH_VALUE(page_url, 2) supports FROM FIRST/ FROM LAST, and all offset functions accept IGNORE NULLS in Postgres, Oracle, Snowflake and BigQuery — LAST_VALUE(price IGNORE NULLS) over an unbounded-preceding frame is the standard last-known-value forward fill.</p><h3 id="aggregate-windows-345">Aggregate windows</h3><p>Any aggregate becomes a window function with OVER, including COUNT(DISTINCT ...) in some engines (Postgres refuses it; Snowflake and BigQuery allow it with restrictions). The three shapes that cover most work: a running aggregate ( ORDER BY plus a frame ending at the current row), a moving aggregate (a bounded frame on both sides), and a partition total (no ORDER BY) used as the denominator for percent-of- total. FILTER (WHERE ...) composes with windows in Postgres: SUM(amount) FILTER (WHERE status = &#x27;settled&#x27;) OVER w.</p><h2 id="patterns-worth-internalising-346">Patterns worth internalising</h2><pre class="fde-code"><code>-- True 7-day moving average, gap-safe, versus the 7-row version
 AVG(amount) OVER (PARTITION BY account_id ORDER BY txn_date
-RANGE BETWEEN INTERVAL &#x27;6 days&#x27; PRECEDING AND CURRENT ROW)
+                  RANGE BETWEEN INTERVAL &#x27;6 days&#x27; PRECEDING AND CURRENT ROW)
+
 -- Percent of partition total
 amount / NULLIF(SUM(amount) OVER (PARTITION BY region), 0)
+
 -- Difference from previous row and period-over-period growth
 amount- LAG(amount) OVER (PARTITION BY sku ORDER BY month)
+
 -- First and last event per entity in one pass, no self-join
 MIN(event_ts) OVER (PARTITION BY user_id) AS first_seen,
-MAX(event_ts) OVER (PARTITION BY user_id) AS last_seen
-Deduplication and top-N per group are the same query with a different predicate. Keep the newest row per
-natural key:
-WITH ranked AS (
-SELECT *,
-ROW_NUMBER() OVER (PARTITION BY account_id
-ORDER BY updated_at DESC, cdc_seq DESC) AS rn
+MAX(event_ts) OVER (PARTITION BY user_id) AS last_seen</code></pre><p>Deduplication and top-N per group are the same query with a different predicate. Keep the newest row per natural key:</p><pre class="fde-code"><code>WITH ranked AS (
+  SELECT *,
+         ROW_NUMBER() OVER (PARTITION BY account_id
+                            ORDER BY updated_at DESC, cdc_seq DESC) AS rn
+  FROM stg_account_cdc
+)
+SELECT * EXCEPT (rn) FROM ranked WHERE rn = 1;</code></pre><p>For top-3 products per category, swap ROW_NUMBER for RANK if ties should all be kept and the result may exceed three rows, or DENSE_RANK if you want the top three distinct revenue values. Which one an interviewer wants depends on the wording &quot;top 3 products&quot; versus &quot;top 3 revenue levels&quot; — say the ambiguity out loud and pick one.</p><p>270</p></section><section id="page-271"><small>Page 271</small><p>Chapter 10. SQL Mastery</p><h2 id="performance-347">Performance</h2><p>Each distinct PARTITION BY/ ORDER BY combination generally costs one sort. A query with PARTITION BY customer_id, PARTITION BY region ORDER BY order_date, and PARTITION BY customer_id ORDER BY order_date produces three window operators and up to three sorts; planners will chain compatible windows so that a sort on (customer_id, order_date) also serves the customer_id-only window, but they will not reorder incompatible ones for free. In Spark each distinct partitioning is also a shuffle: Window is pre‐ ceded by Exchange hashpartitioning(...), so five different partition keys mean five shuffles over the same data. Consolidate onto as few window definitions as you can, and reuse them via the WINDOW clause so the plan sees them as identical.</p><p>Partition cardinality matters in a distributed engine. PARTITION BY country over 200 countries on a 2 TB table produces heavy skew; one task holds the largest country&#x27;s entire partition, because a window frame cannot be split across tasks. PARTITION BY user_id over 300 million users is fine. If you must window on a skewed key, pre-aggregate first or salt and two-phase the computation. Chapter 17 covers skew in depth.</p><p>QUALIFY filters on a window result without the wrapping subquery:</p><pre class="fde-code"><code>SELECT account_id, updated_at, balance
 FROM stg_account_cdc
+QUALIFY ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY updated_at DESC) = 1;</code></pre><p>It is available in Snowflake, BigQuery, Databricks SQL, Teradata and DuckDB, and absent from Postgres and MySQL. It is syntax only — the plan is identical to the CTE form — but it removes a nesting level and the * EXCEPT (rn) dance.</p><p>Interview probe. You dedupe 4 billion CDC rows with ROW_NUMBER in Spark and the job spends 40 minutes in one task. What is happening and what would you change? Strong answer. The window forces a hash shuffle on the partition key and a sort within each partition; a hot key puts one partition&#x27;s whole history on a single task, and if the frame spans the partition it cannot spill cleanly. Check the key distribution first. If a small number of keys dominate, replace ROW_NUMBER = 1 with a semantically equivalent grouped aggregate — MAX_BY(payload, up‐ dated_at) GROUP BY account_id, or a MAX(struct(updated_at, payload)) trick — which is partially aggregat‐ able map-side and does not need a global sort per key. Enable AQE skew join handling only if the shuffle is a join, not a window. Red flag. Candidate reaches for repartition(2000) without inspecting key cardinality, or claims windows and GROUP BY cost the same.</p><h2 id="common-table-expressions-348">Common table expressions</h2><p>WITH name AS (SELECT ...) names a subquery for the duration of one statement. The value is readability and the ability to reference a result more than once. The trap is assuming it is a temp table.</p><p>271</p></section><section id="page-272"><small>Page 272</small><p>Chapter 10. SQL Mastery Engine Default behaviour Control Postgres 12+ Inlined if referenced once, is not recursive, and has no LIMIT or side ef‐ fects; otherwise materialised AS MATERIALIZED / AS NOT MATERIALIZED</p><p>Postgres 11 and earlier Always materialised — an optimisation fence None Snowflake Inlined as a view; multiple references may be recomputed, though identical subplans are sometimes reused Temp table or RESULT_SCAN BigQuery Inlined and re-evaluated per reference, and you pay bytes scanned each time Temp table or CREATE TEMP TABLE in a script Spark Inlined into the logical plan; identical shuffle subtrees may collapse into ReusedExchange but this is not guaranteed CACHE TABLE / df.persist()</p><p>The practical rule: a CTE referenced three times may be computed three times, because the optimiser substi‐ tutes its definition at each reference site. If the CTE is expensive — a scan of a large fact table, or a non- deterministic expression such as RANDOM() or CURRENT_TIMESTAMP — force materialisation. In Postgres, WITH heavy AS MATERIALIZED (...) also acts as an optimisation fence, blocking predicate pushdown into the CTE; that is occasionally what you want when the planner&#x27;s estimate is badly wrong, and occasionally the reason a query got 50 times slower after someone added the keyword.</p><p>Interview probe. Someone claims &quot;CTEs are always slower than subqueries in Postgres.&quot; Is that true? Strong answer. It was defensible before Postgres 12, when every CTE was materialised and acted as an optimisation fence, so predicates in the outer query could not push down. Since 12, a CTE referenced once and free of side effects is inlined and produces the same plan as an equivalent subquery. It is now false as a general claim, but still true for CTEs that are referenced multiple times, recursive, or explicitly marked MATERIALIZED. Red flag. Candid‐ ate says the two are always identical, or believes a CTE persists across statements.</p><h2 id="recursive-ctes-349">Recursive CTEs</h2><p>WITH RECURSIVE cte AS (anchor UNION ALL recursive_term). The anchor runs once and seeds a working table. The recursive term runs repeatedly against only the rows produced by the previous iteration, and the loop stops when an iteration returns zero rows. UNION instead of UNION ALL deduplicates against everything produced so far, which is one way to terminate on graphs but costs a distinct on every iteration. The recursive term may reference the CTE exactly once and may not use aggregates, ORDER BY, LIMIT or an outer join whose nullable side is the CTE.</p><p>Depth limits: Postgres has none, so an unterminated recursion runs until it exhausts memory or disk. Add an explicit level column and a WHERE level &lt; 50 guard on every production recursive query. BigQuery caps at 500 iterations, Snowflake at 100 by default, and Spark 4.0 exposes spark.sql.cte.recursion.level.limit with a default of 100.</p><p>Organisational hierarchy with a materialised path:</p><pre class="fde-code"><code>WITH RECURSIVE org AS (
+    SELECT employee_id, manager_id, full_name,
+           1 AS level,
+           full_name::TEXT AS path
+    FROM dim_employee
+    WHERE manager_id IS NULL
+  UNION ALL
+    SELECT e.employee_id, e.manager_id, e.full_name,
+           o.level + 1,</code></pre><p>272</p></section><section id="page-273"><small>Page 273</small><p>Chapter 10. SQL Mastery</p><pre class="fde-code"><code>           o.path || &#x27; &gt; &#x27; || e.full_name
+    FROM dim_employee e
+    JOIN org o ON e.manager_id= o.employee_id
+    WHERE o.level &lt; 20
 )
-SELECT * EXCEPT (rn) FROM ranked WHERE rn = 1;
-For top-3 products per category, swap ROW_NUMBER for RANK if ties should all be kept and the result may
-exceed three rows, or DENSE_RANK if you want the top three distinct revenue values. Which one an interviewer
-wants depends on the wording &quot;top 3 products&quot; versus &quot;top 3 revenue levels&quot; — say the ambiguity out loud
-and pick one.
-270</p></section><section id="page-271"><small>Page 271</small><p>Chapter 10. SQL Mastery
-</p><h3 id="performance-347">Performance</h3><p>
-Each distinct PARTITION BY/ ORDER BY combination generally costs one sort. A query with
-PARTITION BY customer_id, PARTITION BY region ORDER BY order_date, and PARTITION BY customer_id
-ORDER BY order_date produces three window operators and up to three sorts; planners will chain compatible
-windows so that a sort on (customer_id, order_date) also serves the customer_id-only window, but they
-will not reorder incompatible ones for free. In Spark each distinct partitioning is also a shuffle: Window is pre‐
-ceded by Exchange hashpartitioning(...), so five different partition keys mean five shuffles over the same
-data. Consolidate onto as few window definitions as you can, and reuse them via the WINDOW clause so the
-plan sees them as identical.
-Partition cardinality matters in a distributed engine. PARTITION BY country over 200 countries on a 2 TB
-table produces heavy skew; one task holds the largest country&#x27;s entire partition, because a window frame
-cannot be split across tasks. PARTITION BY user_id over 300 million users is fine. If you must window on a
-skewed key, pre-aggregate first or salt and two-phase the computation. Chapter 17 covers skew in depth.
-QUALIFY filters on a window result without the wrapping subquery:
-SELECT account_id, updated_at, balance
-FROM stg_account_cdc
-QUALIFY ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY updated_at DESC) = 1;
-It is available in Snowflake, BigQuery, Databricks SQL, Teradata and DuckDB, and absent from Postgres and
-MySQL. It is syntax only — the plan is identical to the CTE form — but it removes a nesting level and the *
-EXCEPT (rn) dance.
-Interview probe. You dedupe 4 billion CDC rows with ROW_NUMBER in Spark and the job spends 40 minutes in one
-task. What is happening and what would you change? Strong answer. The window forces a hash shuffle on the
-partition key and a sort within each partition; a hot key puts one partition&#x27;s whole history on a single task, and if
-the frame spans the partition it cannot spill cleanly. Check the key distribution first. If a small number of keys
-dominate, replace ROW_NUMBER = 1 with a semantically equivalent grouped aggregate — MAX_BY(payload, up‐
-dated_at) GROUP BY account_id, or a MAX(struct(updated_at, payload)) trick — which is partially aggregat‐
-able map-side and does not need a global sort per key. Enable AQE skew join handling only if the shuffle is a join,
-not a window. Red flag. Candidate reaches for repartition(2000) without inspecting key cardinality, or claims
-windows and GROUP BY cost the same.
-</p><h3 id="common-table-expressions-348">Common table expressions</h3><p>
-WITH name AS (SELECT ...) names a subquery for the duration of one statement. The value is readability
-and the ability to reference a result more than once. The trap is assuming it is a temp table.
-271</p></section><section id="page-272"><small>Page 272</small><p>Chapter 10. SQL Mastery
-Engine Default behaviour Control
-Postgres 12+ Inlined if referenced once, is not recursive, and has no LIMIT or side ef‐
-fects; otherwise materialised
-AS MATERIALIZED / AS NOT
-MATERIALIZED
-Postgres 11 and
-earlier
-Always materialised — an optimisation fence None
-Snowflake Inlined as a view; multiple references may be recomputed, though identical
-subplans are sometimes reused
-Temp table or RESULT_SCAN
-BigQuery Inlined and re-evaluated per reference, and you pay bytes scanned each
-time
-Temp table or CREATE TEMP
-TABLE in a script
-Spark Inlined into the logical plan; identical shuffle subtrees may collapse into
-ReusedExchange but this is not guaranteed
-CACHE TABLE / df.persist()
-The practical rule: a CTE referenced three times may be computed three times, because the optimiser substi‐
-tutes its definition at each reference site. If the CTE is expensive — a scan of a large fact table, or a non-
-deterministic expression such as RANDOM() or CURRENT_TIMESTAMP — force materialisation. In Postgres, WITH
-heavy AS MATERIALIZED (...) also acts as an optimisation fence, blocking predicate pushdown into the CTE;
-that is occasionally what you want when the planner&#x27;s estimate is badly wrong, and occasionally the reason a
-query got 50 times slower after someone added the keyword.
-Interview probe. Someone claims &quot;CTEs are always slower than subqueries in Postgres.&quot; Is that true? Strong
-answer. It was defensible before Postgres 12, when every CTE was materialised and acted as an optimisation
-fence, so predicates in the outer query could not push down. Since 12, a CTE referenced once and free of side
-effects is inlined and produces the same plan as an equivalent subquery. It is now false as a general claim, but still
-true for CTEs that are referenced multiple times, recursive, or explicitly marked MATERIALIZED. Red flag. Candid‐
-ate says the two are always identical, or believes a CTE persists across statements.
-</p><h3 id="recursive-ctes-349">Recursive CTEs</h3><p>
-WITH RECURSIVE cte AS (anchor UNION ALL recursive_term). The anchor runs once and seeds a working
-table. The recursive term runs repeatedly against only the rows produced by the previous iteration, and the
-loop stops when an iteration returns zero rows. UNION instead of UNION ALL deduplicates against everything
-produced so far, which is one way to terminate on graphs but costs a distinct on every iteration. The recursive
-term may reference the CTE exactly once and may not use aggregates, ORDER BY, LIMIT or an outer join
-whose nullable side is the CTE.
-Depth limits: Postgres has none, so an unterminated recursion runs until it exhausts memory or disk. Add an
-explicit level column and a WHERE level &lt; 50 guard on every production recursive query. BigQuery caps at
-500 iterations, Snowflake at 100 by default, and Spark 4.0 exposes spark.sql.cte.recursion.level.limit
-with a default of 100.
-Organisational hierarchy with a materialised path:
-WITH RECURSIVE org AS (
-SELECT employee_id, manager_id, full_name,
-1 AS level,
-full_name::TEXT AS path
-FROM dim_employee
-WHERE manager_id IS NULL
-UNION ALL
-SELECT e.employee_id, e.manager_id, e.full_name,
-o.level + 1,
-272</p></section><section id="page-273"><small>Page 273</small><p>Chapter 10. SQL Mastery
-o.path || &#x27; &gt; &#x27; || e.full_name
-FROM dim_employee e
-JOIN org o ON e.manager_id= o.employee_id
-WHERE o.level &lt; 20
+SELECT employee_id, full_name, level, path FROM org ORDER BY path;</code></pre><p>Date spine, useful for filling gaps before a LEFT JOIN to sparse facts:</p><pre class="fde-code"><code>WITH RECURSIVE calendar AS (
+    SELECT DATE &#x27;2026-01-01&#x27; AS d
+  UNION ALL
+
 )
-SELECT employee_id, full_name, level, path FROM org ORDER BY path;
-Date spine, useful for filling gaps before a LEFT JOIN to sparse facts:
-WITH RECURSIVE calendar AS (
-SELECT DATE &#x27;2026-01-01&#x27; AS d
-UNION ALL
-)
-SELECT d + INTERVAL &#x27;1 day&#x27; FROM calendar WHERE d &lt; DATE &#x27;2026-12-31&#x27;
-SELECT d FROM calendar;
-Prefer generate_series in Postgres or GENERATE_DATE_ARRAY plus UNNEST in BigQuery; the recursive form is
-the portable fallback and the one interviewers ask for when they want to see whether you understand termina‐
-tion.
-Graph traversal with cycle detection. In a service dependency graph, a cycle makes the naive query run
-forever:
-WITH RECURSIVE reachable AS (
-SELECT src_service AS service, 0 AS hops,
-ARRAY[src_service] AS visited
-FROM service_edges
-WHERE src_service= &#x27;checkout-api&#x27;
-UNION ALL
-SELECT e.dst_service, r.hops + 1,
-r.visited || e.dst_service
-FROM service_edges e
-JOIN reachable r ON e.src_service= r.service
-WHERE NOT e.dst_service= ANY(r.visited) AND r.hops &lt; 10
-)
+    SELECT d + INTERVAL &#x27;1 day&#x27; FROM calendar WHERE d &lt; DATE &#x27;2026-12-31&#x27;
+
+SELECT d FROM calendar;</code></pre><p>Prefer generate_series in Postgres or GENERATE_DATE_ARRAY plus UNNEST in BigQuery; the recursive form is the portable fallback and the one interviewers ask for when they want to see whether you understand termina‐ tion.</p><p>Graph traversal with cycle detection. In a service dependency graph, a cycle makes the naive query run forever:</p><pre class="fde-code"><code>WITH RECURSIVE reachable AS (
+    SELECT src_service AS service, 0 AS hops,
+           ARRAY[src_service] AS visited
+    FROM service_edges
+    WHERE src_service= &#x27;checkout-api&#x27;
+  UNION ALL
+    SELECT e.dst_service, r.hops + 1,
+           r.visited || e.dst_service
+    FROM service_edges e
+    JOIN reachable r ON e.src_service= r.service</code></pre><p>WHERE NOT e.dst_service= ANY(r.visited) AND r.hops &lt; 10</p><pre class="fde-code"><code>)
 SELECT DISTINCT service, MIN(hops) AS shortest_hops
 FROM reachable GROUP BY service;
--- prune before revisiting
-The visited array is carried per path, so a node reachable by two different routes is still explored twice —
-correct for path enumeration, exponential on dense graphs. Postgres 14+ offers CYCLE service SET is_cycle
-USING path as declarative sugar for exactly this array. If you need shortest paths rather than all paths, add a
-bound on hops and deduplicate per iteration, or accept that a graph database is the better tool past a few
-million edges.
-</p><h3 id="semi-structured-data-variant-json-struct-array-map-350">Semi-structured data: VARIANT, JSON, STRUCT, ARRAY, MAP</h3><p>
-Two families, different physics. Self-describing scalar types — Snowflake and Databricks VARIANT, Postgres
-JSONB, BigQuery JSON, Trino JSON — hold an arbitrary tree in one column. Snowflake stores VARIANT in a
-binary, partially shredded form: at write time it promotes frequently seen scalar paths into hidden typed sub-
-columns and packs the rest. That is why payload:user.id::NUMBER on a stable feed is nearly as fast as a real
-column, and why the same expression on a polymorphic feed is not. Postgres JSONB does no shredding; every
-access walks the document.
-273</p></section><section id="page-274"><small>Page 274</small><p>Chapter 10. SQL Mastery
-Typed nested types — STRUCT, ARRAY&lt;T&gt;, MAP&lt;K,V&gt; — are declared in the schema and stored columnar in
-Parquet through repetition and definition levels, so SELECT device.os reads only that leaf. This is the lake‐
-house default; Iceberg and Delta both carry nested schemas with field IDs.
-Path syntax diverges more than anything else in SQL:
--- Snowflake
+                                               -- prune before revisiting</code></pre><p>The visited array is carried per path, so a node reachable by two different routes is still explored twice — correct for path enumeration, exponential on dense graphs. Postgres 14+ offers CYCLE service SET is_cycle USING path as declarative sugar for exactly this array. If you need shortest paths rather than all paths, add a bound on hops and deduplicate per iteration, or accept that a graph database is the better tool past a few million edges.</p><h2 id="semi-structured-data-variant-json-struct-array-map-350">Semi-structured data: VARIANT, JSON, STRUCT, ARRAY, MAP</h2><p>Two families, different physics. Self-describing scalar types — Snowflake and Databricks VARIANT, Postgres JSONB, BigQuery JSON, Trino JSON — hold an arbitrary tree in one column. Snowflake stores VARIANT in a binary, partially shredded form: at write time it promotes frequently seen scalar paths into hidden typed sub- columns and packs the rest. That is why payload:user.id::NUMBER on a stable feed is nearly as fast as a real column, and why the same expression on a polymorphic feed is not. Postgres JSONB does no shredding; every access walks the document.</p><p>273</p></section><section id="page-274"><small>Page 274</small><p>Chapter 10. SQL Mastery</p><p>Typed nested types — STRUCT, ARRAY&lt;T&gt;, MAP&lt;K,V&gt; — are declared in the schema and stored columnar in Parquet through repetition and definition levels, so SELECT device.os reads only that leaf. This is the lake‐ house default; Iceberg and Delta both carry nested schemas with field IDs.</p><p>Path syntax diverges more than anything else in SQL:</p><pre class="fde-code"><code>-- Snowflake
 SELECT payload:user.id::NUMBER AS user_id, payload:items[0].sku::STRING AS sku
 FROM raw.events;
 -- BigQuery JSON type
@@ -989,316 +194,26 @@ FROM raw.events;
 SELECT (payload-&gt;&#x27;user&#x27;-&gt;&gt;&#x27;id&#x27;)::BIGINT AS user_id, payload#&gt;&gt;&#x27;{items,0,sku}&#x27; AS sku
 FROM raw.events;
 -- Spark SQL over a STRING column
-SELECT get_json_object(payload,&#x27;$.user.id&#x27;) AS user_id FROM raw.events;
-Two traps. In Snowflake payload:user.id yields a VARIANT, and a VARIANT string prints with quotes —
-::STRING or TO_VARCHAR unwraps it. And a missing path returns NULL everywhere, but a malformed value
-behaves differently: BigQuery&#x27;s typed accessors return NULL on mismatch while CAST raises, so prefer
-SAFE_CAST and JSON_VALUE.
-</p><h3 id="flattening-lateral-flatten-unnest-explode-351">Flattening: LATERAL FLATTEN, UNNEST, explode</h3><p>
-An array becomes rows through a lateral join: the table function runs once per outer row and its output is
-cross-joined back, so each input row becomes N output rows. That row multiplication is what silently turns
-a 10M-row fact into 400M and breaks every downstream count.
--- Snowflake: index gives position, OUTER keeps rows with empty arrays
-SELECT o.order_id, f.index AS line_no, f.value:sku::STRING AS sku
-FROM raw.orders o, LATERAL FLATTEN(input =&gt; o.payload:items, OUTER =&gt; TRUE) f;
--- BigQuery and Trino
-SELECT o.order_id, off AS line_no, item.sku
-FROM raw.orders o, UNNEST(o.items) AS item WITH OFFSET AS off; -- Trino: WITH ORDINALITY
--- Spark SQL
-SELECT order_id, pos AS line_no, item.sku
-FROM raw.orders LATERAL VIEW posexplode_outer(items) t AS pos, item;
-Position matters more than people expect. JSON arrays are ordered and that order is usually semantic — event
-sequence, ranked recommendations, address priority. Plain explode discards it and no shuffle will give it back.
-The inverse is ARRAY_AGG (Postgres, Snowflake, BigQuery, Trino, Spark 3.5+) or COLLECT_LIST/ COLLECT_SET.
-ARRAY_AGG(x ORDER BY seq) is deterministic; COLLECT_LIST is not, because it aggregates in partition arrival
-order. Rebuilding an array of structs is ARRAY_AGG(STRUCT(line_no, sku, qty) ORDER BY line_no).
-274</p></section><section id="page-275"><small>Page 275</small><p>Chapter 10. SQL Mastery
-</p><h3 id="shred-or-keep-raw-352">Shred or keep raw</h3><p>
-Dimension Query the JSON blob Shred to columns at ingestion
-Scan cost Whole document per row Only referenced leaves; often 5-20x less I/O
-Pushdown None; no min/max stats per path Full pruning, clustering, Z-order
-Schema change Free; producers cannot break you Needs ALTER or an evolving contract
-Late fields Already present historically Backfill required
-CPU Parse per row per query, forever Parse once at write
-The rule: land raw, serve shredded. Bronze keeps the untouched payload plus ingestion metadata so any
-parsing bug is replayable. Silver shreds the fields named in the data contract into typed columns and keeps the
-residual tree in one VARIANT column for the long tail. Shred a path when it is filtered on, joined on, queried
-daily, or has an SLA. Keep it raw when it is exploratory, sparse, or owned by a team that changes it weekly.
-Shredding 300 fields because &quot;columns are faster&quot; produces a table nobody can evolve.
-Interview probe. A JSON events table costs 40 dollars per query and analysts run it hourly. What do you change
-first, and how do you prove it worked? Strong answer. Sample the query history for the ten most-referenced
-paths, shred exactly those into a silver table partitioned on event date and clustered on the common filter, keep
-the raw payload for replay, repoint the analysts. Prove it with bytes scanned per query before and after, not wall
-clock, because result caching makes wall clock a liar. Red flag. Candidate shreds every field, or proposes an in‐
-dex on a Snowflake table, or resizes the warehouse before looking at bytes scanned.
-</p><h3 id="schema-evolution-of-nested-fields-353">Schema evolution of nested fields</h3><p>
-Adding a field inside a STRUCT is metadata-only in Iceberg and Delta because columns are tracked by field ID;
-old files read NULL. Renames are safe by ID too, but only if the reader resolves by ID — Spark reading Parquet
-with spark.sql.parquet.fieldId.read.enabled=false falls back to name matching, and a rename silently
-nulls the column. Widening INT to BIGINT is allowed, narrowing is not, and reordering struct fields breaks
-positional readers, which is why MERGE and INSERT against nested schemas must name columns.
-275</p></section><section id="page-276"><small>Page 276</small><p>Chapter 10. SQL Mastery
-Raw JSON payload in
-bronze
-Parse and validate
-against contract
-Typed columns for
-contracted paths
-Residual VARIANT for
-long tail
-Silver table with stats
-and pruning
-Exploded line-level fact
-ARRAY
-AGG back for
-_
-serving
-Figure 10.4 — Schema evolution of nested fields
-</p><h3 id="dates-times-and-time-zones-354">Dates, times and time zones</h3><p>
-This causes more production incidents than joins, windows and NULLs combined, because the bugs are silent
-and wrong for one hour a year or one region.
-Type Stores Gotcha
-DATE Calendar day Comparison to a timestamp casts to midnight
-TIMESTAMP / TIMESTAMP_NTZ Wall clock, no zone Rows written in Tokyo and Dublin are incomparable
-TIMESTAMPTZ / TIMESTAMP_TZ An absolute instant Postgres stores UTC and discards the input offset; Snowflake
-keeps it
-TIMESTAMP_LTZ Instant rendered in session
-zone
-Same query, two users, two answers, by design
-BigQuery TIMESTAMP vs DATE‐
-TIME
-Absolute vs wall clock Joining them needs explicit TIMESTAMP(dt, zone)
-Store UTC, convert at the edge. Pipeline columns are UTC-absolute; conversion to a local calendar happens
-in the presentation layer or in an explicit report_date_local column computed with a named IANA zone
-276</p></section><section id="page-277"><small>Page 277</small><p>Chapter 10. SQL Mastery
-( America/Los_Angeles, never PST, never a fixed -08:00). When the zone varies per store or per user, store it
-as data and convert with it.
-DST breaks two invariants. On spring-forward, 2026-03-08 02:30 in America/New_York does not exist, so an
-hourly spine yields 23 rows. On fall-back, 2026-11-01 01:30 occurs twice, so a local-time dedupe key collides
-and the local day has 25 hours. Every day-over-day metric bucketed on local wall clock shows a spike one day
-and a dip another.
-Truncation: DATE_TRUNC(&#x27;week&#x27;, ts) is Monday-based in Postgres and Spark and follows WEEK_START in
-Snowflake, while BigQuery is Sunday-based unless you write WEEK(MONDAY). Report ISO year and ISO week
-together or the boundary weeks double-count. For arithmetic, use intervals: ts + INTERVAL &#x27;1 month&#x27;
-clamps January 31 to February 28; ts + 30 does not, and MySQL integer-adds on a DATE and returns
-garbage.
-A date spine turns gaps into zeros:
-WITH spine AS (
-SELECT DATEADD(day, SEQ4(), DATE &#x27;2024-01-01&#x27;) AS d -- Snowflake
-FROM TABLE(GENERATOR(ROWCOUNT =&gt; 1096))
+SELECT get_json_object(payload,&#x27;$.user.id&#x27;) AS user_id FROM raw.events;</code></pre><p>Two traps. In Snowflake payload:user.id yields a VARIANT, and a VARIANT string prints with quotes — ::STRING or TO_VARCHAR unwraps it. And a missing path returns NULL everywhere, but a malformed value behaves differently: BigQuery&#x27;s typed accessors return NULL on mismatch while CAST raises, so prefer SAFE_CAST and JSON_VALUE.</p><h3 id="flattening-lateral-flatten-unnest-explode-351">Flattening: LATERAL FLATTEN, UNNEST, explode</h3><p>An array becomes rows through a lateral join: the table function runs once per outer row and its output is cross-joined back, so each input row becomes N output rows. That row multiplication is what silently turns a 10M-row fact into 400M and breaks every downstream count.</p><pre class="fde-code"><code>-- Snowflake: index gives position, OUTER keeps rows with empty arrays
+SELECT o.order_id, f.index AS line_no, f.value:sku::STRING AS sku</code></pre><p>FROM raw.orders o, LATERAL FLATTEN(input =&gt; o.payload:items, OUTER =&gt; TRUE) f;</p><pre class="fde-code"><code>-- BigQuery and Trino
+SELECT o.order_id, off AS line_no, item.sku</code></pre><p>FROM raw.orders o, UNNEST(o.items) AS item WITH OFFSET AS off; -- Trino: WITH ORDINALITY</p><pre class="fde-code"><code>-- Spark SQL
+SELECT order_id, pos AS line_no, item.sku</code></pre><p>FROM raw.orders LATERAL VIEW posexplode_outer(items) t AS pos, item; Position matters more than people expect. JSON arrays are ordered and that order is usually semantic — event sequence, ranked recommendations, address priority. Plain explode discards it and no shuffle will give it back. The inverse is ARRAY_AGG (Postgres, Snowflake, BigQuery, Trino, Spark 3.5+) or COLLECT_LIST/ COLLECT_SET. ARRAY_AGG(x ORDER BY seq) is deterministic; COLLECT_LIST is not, because it aggregates in partition arrival order. Rebuilding an array of structs is ARRAY_AGG(STRUCT(line_no, sku, qty) ORDER BY line_no).</p><p>274</p></section><section id="page-275"><small>Page 275</small><p>Chapter 10. SQL Mastery</p><h3 id="shred-or-keep-raw-352">Shred or keep raw</h3><p>Dimension Query the JSON blob Shred to columns at ingestion Scan cost Whole document per row Only referenced leaves; often 5-20x less I/O Pushdown None; no min/max stats per path Full pruning, clustering, Z-order Schema change Free; producers cannot break you Needs ALTER or an evolving contract Late fields Already present historically Backfill required CPU Parse per row per query, forever Parse once at write The rule: land raw, serve shredded. Bronze keeps the untouched payload plus ingestion metadata so any parsing bug is replayable. Silver shreds the fields named in the data contract into typed columns and keeps the residual tree in one VARIANT column for the long tail. Shred a path when it is filtered on, joined on, queried daily, or has an SLA. Keep it raw when it is exploratory, sparse, or owned by a team that changes it weekly. Shredding 300 fields because &quot;columns are faster&quot; produces a table nobody can evolve.</p><p>Interview probe. A JSON events table costs 40 dollars per query and analysts run it hourly. What do you change first, and how do you prove it worked? Strong answer. Sample the query history for the ten most-referenced paths, shred exactly those into a silver table partitioned on event date and clustered on the common filter, keep the raw payload for replay, repoint the analysts. Prove it with bytes scanned per query before and after, not wall clock, because result caching makes wall clock a liar. Red flag. Candidate shreds every field, or proposes an in‐ dex on a Snowflake table, or resizes the warehouse before looking at bytes scanned.</p><h3 id="schema-evolution-of-nested-fields-353">Schema evolution of nested fields</h3><p>Adding a field inside a STRUCT is metadata-only in Iceberg and Delta because columns are tracked by field ID; old files read NULL. Renames are safe by ID too, but only if the reader resolves by ID — Spark reading Parquet with spark.sql.parquet.fieldId.read.enabled=false falls back to name matching, and a rename silently nulls the column. Widening INT to BIGINT is allowed, narrowing is not, and reordering struct fields breaks positional readers, which is why MERGE and INSERT against nested schemas must name columns.</p><p>275</p></section><section id="page-276"><small>Page 276</small><p>Chapter 10. SQL Mastery</p><p>Raw JSON payload in bronze</p><p>Parse and validate against contract</p><p>Typed columns for contracted paths Residual VARIANT for long tail</p><p>Silver table with stats and pruning</p><p>Exploded line-level fact</p><p>ARRAY AGG back for _ serving</p><p>Figure 10.4 — Schema evolution of nested fields</p><h2 id="dates-times-and-time-zones-354">Dates, times and time zones</h2><p>This causes more production incidents than joins, windows and NULLs combined, because the bugs are silent and wrong for one hour a year or one region. Type Stores Gotcha DATE Calendar day Comparison to a timestamp casts to midnight TIMESTAMP / TIMESTAMP_NTZ Wall clock, no zone Rows written in Tokyo and Dublin are incomparable TIMESTAMPTZ / TIMESTAMP_TZ An absolute instant Postgres stores UTC and discards the input offset; Snowflake keeps it TIMESTAMP_LTZ Instant rendered in session zone Same query, two users, two answers, by design</p><p>BigQuery TIMESTAMP vs DATE‐ TIME Absolute vs wall clock Joining them needs explicit TIMESTAMP(dt, zone) Store UTC, convert at the edge. Pipeline columns are UTC-absolute; conversion to a local calendar happens in the presentation layer or in an explicit report_date_local column computed with a named IANA zone</p><p>276</p></section><section id="page-277"><small>Page 277</small><p>Chapter 10. SQL Mastery</p><p>( America/Los_Angeles, never PST, never a fixed -08:00). When the zone varies per store or per user, store it as data and convert with it.</p><p>DST breaks two invariants. On spring-forward, 2026-03-08 02:30 in America/New_York does not exist, so an hourly spine yields 23 rows. On fall-back, 2026-11-01 01:30 occurs twice, so a local-time dedupe key collides and the local day has 25 hours. Every day-over-day metric bucketed on local wall clock shows a spike one day and a dip another.</p><p>Truncation: DATE_TRUNC(&#x27;week&#x27;, ts) is Monday-based in Postgres and Spark and follows WEEK_START in Snowflake, while BigQuery is Sunday-based unless you write WEEK(MONDAY). Report ISO year and ISO week together or the boundary weeks double-count. For arithmetic, use intervals: ts + INTERVAL &#x27;1 month&#x27; clamps January 31 to February 28; ts + 30 does not, and MySQL integer-adds on a DATE and returns garbage.</p><p>A date spine turns gaps into zeros:</p><pre class="fde-code"><code>WITH spine AS (</code></pre><p>SELECT DATEADD(day, SEQ4(), DATE &#x27;2024-01-01&#x27;) AS d -- Snowflake</p><pre class="fde-code"><code>  FROM TABLE(GENERATOR(ROWCOUNT =&gt; 1096))
 )
 SELECT s.d, COALESCE(SUM(o.gross_amount), 0) AS gross_amount
-FROM spine s
-LEFT JOIN analytics.orders o ON o.order_date= s.d
-GROUP BY s.d;
-Postgres uses generate_series, BigQuery UNNEST(GENERATE_DATE_ARRAY(...)), Spark ex‐
-plode(sequence(...)), Trino UNNEST(sequence(...)). For anything recurring, build a physical dim_date
-carrying fiscal periods, holiday flags and the 4-4-5 retail calendar. Fiscal calendars are data, not logic; an inline
-CASE WHEN month &gt;= 7 THEN year + 1 breaks the year Finance moves the year end.
-Task Postgres Snowflake BigQuery Spark SQL
-Trun‐
-cate
-DATE_TRUNC(&#x27;month&#x27;,ts) DATE_TRUNC(&#x27;month&#x27;,ts) DATE_TRUNC(d,MONTH) DATE_TRUNC(&#x27;MONTH&#x27;,ts)
-Add ts + INTERVAL &#x27;7 day&#x27; DATEADD(day,7,ts) DATE_ADD(d,INTERVAL
-7 DAY)
-ts + INTERVAL 7 DAYS
-Differ‐
-ence
-subtraction DATEDIFF(day,a,b) DATE_DIFF(b,a,DAY) DATEDIFF(b,a)
-Part EXTRACT(DOW FROM ts) DAYOFWEEK(ts) EXTRACT(DAYOFWEEK
-FROM d)
-DAYOFWEEK(ts)
-Format TO_CHAR(ts,&#x27;YYYY-MM&#x27;) TO_CHAR(ts,&#x27;YYYY-MM&#x27;) FORMAT_DATE(&#x27;%Y-
-%m&#x27;,d)
-DATE_FORMAT(ts,&#x27;yyyy-MM&#x27;)
-Zone
-convert
-ts AT TIME ZONE &#x27;Asia/
-Tokyo&#x27;
-CONVERT_TIMEZONE(&#x27;Asia/
-Tokyo&#x27;,ts)
-DATETIME(ts,&#x27;Asia/
-Tokyo&#x27;)
-FROM_UTC_TIMESTAMP(ts,&#x27;Asia/
-Tokyo&#x27;)
-Note the reversed arguments: Snowflake DATEDIFF(part, start, end) versus BigQuery DATE_DIFF(end,
-start, part). A sign flip on a churn metric is a classic silent bug.
-Interview probe. A daily revenue dashboard spikes 4 percent every year on the first Sunday of November, US
-region only. Why? Strong answer. Fall-back DST gives that local day 25 hours, and the job buckets on local wall
-clock. Fix it by aggregating UTC instants and defining the local day as the half-open UTC interval between
-successive local midnights for that store&#x27;s IANA zone. Red flag. Candidate blames a batch re-run, or proposes
-storing a fixed UTC offset per region.
-277</p></section><section id="page-278"><small>Page 278</small><p>Chapter 10. SQL Mastery
-</p><h3 id="text-355">Text</h3><p>
-LIKE is case-sensitive except in MySQL, where collation usually makes it insensitive. ILIKE exists in Postgres,
-Snowflake, Trino and Spark 3.3+; BigQuery has none, so use LOWER() on both sides or REGEXP_CONTAINS(s,
-r&#x27;(?i)pat&#x27;). To match a literal percent, LIKE &#x27;%100\%%&#x27; ESCAPE &#x27;\&#x27; — and double the backslash where it is
-also a string escape. A leading-wildcard LIKE &#x27;%foo%&#x27; defeats every b-tree index and every min/max file-skip‐
-ping statistic, which in a warehouse means a full scan, always.
-Regex splits three ways: Postgres operators (~
-, ~*), the REGEXP_LIKE/ REGEXP_SUBSTR/ REGEXP_REPLACE fam‐
-ily in Snowflake, Spark and Redshift, and REGEXP_CONTAINS/ REGEXP_EXTRACT in BigQuery. Snowflake&#x27;s REG‐
-EXP_LIKE is implicitly anchored to the whole string, so a search needs .*x.*. BigQuery and Spark use RE2:
-no backreferences or lookahead, but guaranteed linear time, which at scale is a feature.
-Splitting is SPLIT_PART(s, &#x27;,&#x27;, 2) or SPLIT returning an array; joining is ARRAY_JOIN, ARRAY_TO_STRING or
-CONCAT_WS, and across rows STRING_AGG / LISTAGG, which needs an inner ORDER BY to be deterministic. Nor‐
-malisation is where dedupe pipelines die: TRIM, LOWER, collapse whitespace with
-REGEXP_REPLACE(s,&#x27;\\s+&#x27;,&#x27; &#x27;), and Unicode-normalise ( NORMALIZE(s, NFKC)) before hashing a natural
-key. Collation decides whether &#x27;Straße&#x27; = &#x27;STRASSE&#x27;; a utf8mb4_general_ci MySQL source joined to a bin‐
-ary-collated warehouse column matches a different row set, so materialise an explicit *_key column instead of
-trusting collation. Real full-text search exists only in Postgres ( tsvector with GIN) and as SEARCH in BigQuery
-and Snowflake; if you need relevance ranking, that workload belongs in OpenSearch.
-</p><h3 id="data-modifying-sql-and-merge-356">Data-modifying SQL and MERGE</h3><p>
-INSERT ... ON CONFLICT DO UPDATE (Postgres) and ON DUPLICATE KEY UPDATE (MySQL) are OLTP upserts
-requiring a unique constraint that warehouses do not enforce. UPDATE ... FROM (Postgres, Snowflake,
-Redshift) and UPDATE ... JOIN (MySQL) update by join; DELETE ... USING or DELETE WHERE EXISTS de‐
-letes by join. Note that a multi-match UPDATE ... FROM in Postgres silently picks an arbitrary source row
-rather than erroring.
-MERGE is the lakehouse upsert, implemented by Iceberg, Delta and Hudi in copy-on-write (rewrite touched
-files) or merge-on-read (write delete vectors) mode. The critical semantic: if one target row matches several
-source rows the result is undefined, and Delta, Iceberg and Snowflake raise Cannot perform Merge as mul‐
-tiple source rows matched and attempted to modify the same target row. Snowflake will let it pass if
-ERROR_ON_NONDETERMINISTIC_MERGE = FALSE, which is a footgun. The cure is always to deduplicate the
-source first.
-A complete idempotent CDC merge — replayable, ordered by log sequence number, handling inserts, updates
-and tombstones:
-MERGE INTO warehouse.dim_customer AS t
+FROM spine s</code></pre><p>LEFT JOIN analytics.orders o ON o.order_date= s.d</p><pre class="fde-code"><code>GROUP BY s.d;</code></pre><p>Postgres uses generate_series, BigQuery UNNEST(GENERATE_DATE_ARRAY(...)), Spark ex‐ plode(sequence(...)), Trino UNNEST(sequence(...)). For anything recurring, build a physical dim_date carrying fiscal periods, holiday flags and the 4-4-5 retail calendar. Fiscal calendars are data, not logic; an inline CASE WHEN month &gt;= 7 THEN year + 1 breaks the year Finance moves the year end. Task Postgres Snowflake BigQuery Spark SQL Trun‐ cate DATE_TRUNC(&#x27;month&#x27;,ts) DATE_TRUNC(&#x27;month&#x27;,ts) DATE_TRUNC(d,MONTH) DATE_TRUNC(&#x27;MONTH&#x27;,ts) Add ts + INTERVAL &#x27;7 day&#x27; DATEADD(day,7,ts) DATE_ADD(d,INTERVAL 7 DAY) ts + INTERVAL 7 DAYS</p><p>Differ‐ ence subtraction DATEDIFF(day,a,b) DATE_DIFF(b,a,DAY) DATEDIFF(b,a) Part EXTRACT(DOW FROM ts) DAYOFWEEK(ts) EXTRACT(DAYOFWEEK FROM d) DAYOFWEEK(ts) Format TO_CHAR(ts,&#x27;YYYY-MM&#x27;) TO_CHAR(ts,&#x27;YYYY-MM&#x27;) FORMAT_DATE(&#x27;%Y- %m&#x27;,d) DATE_FORMAT(ts,&#x27;yyyy-MM&#x27;)</p><p>Zone convert ts AT TIME ZONE &#x27;Asia/ Tokyo&#x27; CONVERT_TIMEZONE(&#x27;Asia/ Tokyo&#x27;,ts) DATETIME(ts,&#x27;Asia/ Tokyo&#x27;) FROM_UTC_TIMESTAMP(ts,&#x27;Asia/ Tokyo&#x27;)</p><p>Note the reversed arguments: Snowflake DATEDIFF(part, start, end) versus BigQuery DATE_DIFF(end, start, part). A sign flip on a churn metric is a classic silent bug.</p><p>Interview probe. A daily revenue dashboard spikes 4 percent every year on the first Sunday of November, US region only. Why? Strong answer. Fall-back DST gives that local day 25 hours, and the job buckets on local wall clock. Fix it by aggregating UTC instants and defining the local day as the half-open UTC interval between successive local midnights for that store&#x27;s IANA zone. Red flag. Candidate blames a batch re-run, or proposes storing a fixed UTC offset per region.</p><p>277</p></section><section id="page-278"><small>Page 278</small><p>Chapter 10. SQL Mastery</p><h2 id="text-355">Text</h2><p>LIKE is case-sensitive except in MySQL, where collation usually makes it insensitive. ILIKE exists in Postgres, Snowflake, Trino and Spark 3.3+; BigQuery has none, so use LOWER() on both sides or REGEXP_CONTAINS(s, r&#x27;(?i)pat&#x27;). To match a literal percent, LIKE &#x27;%100\%%&#x27; ESCAPE &#x27;\&#x27; — and double the backslash where it is also a string escape. A leading-wildcard LIKE &#x27;%foo%&#x27; defeats every b-tree index and every min/max file-skip‐ ping statistic, which in a warehouse means a full scan, always.</p><p>Regex splits three ways: Postgres operators (~ , ~*), the REGEXP_LIKE/ REGEXP_SUBSTR/ REGEXP_REPLACE fam‐ ily in Snowflake, Spark and Redshift, and REGEXP_CONTAINS/ REGEXP_EXTRACT in BigQuery. Snowflake&#x27;s REG‐ EXP_LIKE is implicitly anchored to the whole string, so a search needs .*x.*. BigQuery and Spark use RE2: no backreferences or lookahead, but guaranteed linear time, which at scale is a feature.</p><p>Splitting is SPLIT_PART(s, &#x27;,&#x27;, 2) or SPLIT returning an array; joining is ARRAY_JOIN, ARRAY_TO_STRING or CONCAT_WS, and across rows STRING_AGG / LISTAGG, which needs an inner ORDER BY to be deterministic. Nor‐ malisation is where dedupe pipelines die: TRIM, LOWER, collapse whitespace with REGEXP_REPLACE(s,&#x27;\\s+&#x27;,&#x27; &#x27;), and Unicode-normalise ( NORMALIZE(s, NFKC)) before hashing a natural key. Collation decides whether &#x27;Straße&#x27; = &#x27;STRASSE&#x27;; a utf8mb4_general_ci MySQL source joined to a bin‐ ary-collated warehouse column matches a different row set, so materialise an explicit *_key column instead of trusting collation. Real full-text search exists only in Postgres ( tsvector with GIN) and as SEARCH in BigQuery and Snowflake; if you need relevance ranking, that workload belongs in OpenSearch.</p><h2 id="data-modifying-sql-and-merge-356">Data-modifying SQL and MERGE</h2><p>INSERT ... ON CONFLICT DO UPDATE (Postgres) and ON DUPLICATE KEY UPDATE (MySQL) are OLTP upserts requiring a unique constraint that warehouses do not enforce. UPDATE ... FROM (Postgres, Snowflake, Redshift) and UPDATE ... JOIN (MySQL) update by join; DELETE ... USING or DELETE WHERE EXISTS de‐ letes by join. Note that a multi-match UPDATE ... FROM in Postgres silently picks an arbitrary source row rather than erroring.</p><p>MERGE is the lakehouse upsert, implemented by Iceberg, Delta and Hudi in copy-on-write (rewrite touched files) or merge-on-read (write delete vectors) mode. The critical semantic: if one target row matches several source rows the result is undefined, and Delta, Iceberg and Snowflake raise Cannot perform Merge as mul‐ tiple source rows matched and attempted to modify the same target row. Snowflake will let it pass if ERROR_ON_NONDETERMINISTIC_MERGE = FALSE, which is a footgun. The cure is always to deduplicate the source first.</p><p>A complete idempotent CDC merge — replayable, ordered by log sequence number, handling inserts, updates and tombstones:</p><pre class="fde-code"><code>MERGE INTO warehouse.dim_customer AS t
 USING (
-FROM (
-SELECT customer_id, op, lsn, commit_ts, email, country_code, status
-SELECT c.*,
-ROW_NUMBER() OVER (PARTITION BY c.customer_id ORDER BY c.lsn DESC) AS rn
-FROM staging.customer_cdc c
-WHERE c.batch_id= :batch_id -- bounded, deterministic input
-)
-WHERE rn = 1 ) AS s
-ON t.customer_id= s.customer_id
+
+  FROM (
+  SELECT customer_id, op, lsn, commit_ts, email, country_code, status
+
+    SELECT c.*,
+           ROW_NUMBER() OVER (PARTITION BY c.customer_id ORDER BY c.lsn DESC) AS rn
+    FROM staging.customer_cdc c</code></pre><p>WHERE c.batch_id= :batch_id -- bounded, deterministic input</p><pre class="fde-code"><code>  )</code></pre><p>WHERE rn = 1 ) AS s</p><pre class="fde-code"><code>ON t.customer_id= s.customer_id
 WHEN MATCHED AND s.op = &#x27;D&#x27; AND s.lsn &gt; t.lsn
-THEN DELETE
--- one row per key: no nondeterministic merge
-278</p></section><section id="page-279"><small>Page 279</small><p>Chapter 10. SQL Mastery
-WHEN MATCHED AND s.op IN (&#x27;I&#x27;,&#x27;U&#x27;) AND s.lsn &gt; t.lsn
-THEN UPDATE SET t.email = s.email, t.country_code= s.country_code,
-t.status = s.status, t.lsn = s.lsn, t.updated_at= s.commit_ts
+  THEN DELETE
+                                             -- one row per key: no nondeterministic merge</code></pre><p>278</p></section><section id="page-279"><small>Page 279</small><p>Chapter 10. SQL Mastery</p><pre class="fde-code"><code>WHEN MATCHED AND s.op IN (&#x27;I&#x27;,&#x27;U&#x27;) AND s.lsn &gt; t.lsn
+  THEN UPDATE SET t.email = s.email, t.country_code= s.country_code,
+                  t.status = s.status, t.lsn = s.lsn, t.updated_at= s.commit_ts
 WHEN NOT MATCHED AND s.op &lt;&gt; &#x27;D&#x27;
-THEN INSERT (customer_id, email, country_code, status, lsn, updated_at)
-VALUES (s.customer_id, s.email, s.country_code, s.status, s.lsn, s.commit_ts);
-Idempotency comes from three things: a deterministic batch_id filter, a dedupe to the highest lsn per key,
-and an s.lsn &gt; t.lsn guard on every mutating clause so replaying an old batch is a no-op. Add WHEN NOT
-MATCHED BY SOURCE THEN UPDATE SET is_deleted = TRUE only for full-snapshot loads; on incremental CDC it
-soft-deletes your whole dimension on the first partial batch.
-Interview probe. A nightly MERGE went from minutes to 6 hours once the target reached 4 TB, though the source
-batch is 2 GB. Why? Strong answer. It is rewriting far more than it changes. Without a partition or clustering
-predicate on the join key the engine scans and rewrites whole files. Push a range predicate on the target&#x27;s
-partition column derived from the batch, cluster the target on the merge key, and move to merge-on-read with
-scheduled compaction. Then check small-file count and delete-vector accumulation. Red flag. Candidate scales
-the cluster, or swaps MERGE for DELETE plus INSERT without addressing the scan.
-</p><h3 id="transactions-ddl-and-udfs-357">Transactions, DDL and UDFs</h3><p>
-Postgres has fully transactional DDL, so a migration can BEGIN; ALTER TABLE ...; ROLLBACK; atomically.
-MySQL and Oracle implicitly commit on DDL and leave failed migrations half-applied; Snowflake DDL auto-
-commits. Iceberg and Delta give atomic single-table commits through optimistic concurrency on a metadata
-pointer, with multi-table transactions only where the catalog supports them.
-CREATE TABLE AS SELECT creates and populates atomically and infers types — right for full rebuilds. INSERT
-INTO ... SELECT appends into a schema you control — right for incremental loads. CREATE OR REPLACE
-TABLE swaps atomically and preserves Time Travel; TRUNCATE plus INSERT leaves a window where readers see
-an empty table. Temporary tables are session-scoped; Snowflake transient tables persist but have no Fail-safe
-and at most one day of Time Travel, which makes them the correct, cheaper choice for staging. Views are
-macros evaluated at query time; materialized views are engine-maintained results with hard shape limits
-(Snowflake: single table, no joins or window functions). If your materialized view needs a join, what you want
-is a scheduled table build.
-Constraints: Postgres and MySQL enforce PRIMARY KEY, UNIQUE and FOREIGN KEY; Snowflake, Redshift and
-BigQuery enforce only NOT NULL and treat the rest as informational hints for the optimizer. Assuming a ware‐
-house primary key prevents duplicates is how duplicate dimensions ship. Enforce uniqueness with a dbt test or
-a post-load assertion. Identity columns are gapped, not gapless, and BigQuery has none — use GENER‐
-ATE_UUID() or a hash key.
-UDFs come as scalar, table-valued, aggregate and window functions. Language decides cost: a SQL UDF is
-inlined into the plan and is effectively free, while a Python, Java or JavaScript UDF crosses a serialization
-boundary per row. A Spark Python UDF is commonly 10-100x slower than the native expression; @pandas_udf
-batches thousands of rows over Arrow and recovers most of it. Never put a scalar UDF in a join condition or a
-WHERE clause on a large table — it blocks predicate pushdown on top of the per-row cost.
-279</p></section><section id="page-280"><small>Page 280</small><p>Chapter 10. SQL Mastery
-</p><h3 id="dialect-differences-candidates-get-wrong-358">Dialect differences candidates get wrong</h3><p>
-Construct Postgres MySQL Snowflake BigQuery Spark SQL Trino Redshift
-Unquoted
-identifiers
-lower platform UPPER sensitive insensitive lower lower
-Concat oper‐
-ator
-yes CONCAT yes yes yes yes yes
-5/2 2 2.5 2.5 2 2 2 2
-NULL-safe
-equal
-IS NOT DIS‐
-TINCT
-&lt;=&gt; IS DISTINCT IS DISTINCT &lt;=&gt; IS DISTINCT IS DIS‐
-TINCT
-QUALIFY no no yes yes 3.4+ no no
-Alias in
-WHERE
-no yes no no no no no
-GROUP BY ALL no no yes yes 3.4+ no no
-SELECT * EX‐
-CEPT
-no no EXCLUDE EXCEPT EXCEPT no no
-Case-insens‐
-itive like
-ILIKE LIKE ILIKE LOWER ILIKE LOWER ILIKE
-Regex predic‐
-ate
-~ REGEXP anchored REG‐
-EXP_CONTAINS
-RLIKE regexp_like ~
-Array literal ARRAY[1,2] none AR‐
-RAY_CON‐
-STRUCT
-[1,2] array ARRAY[1,2] SUPER
-Flatten unnest none LATERAL
-FLATTEN
-UNNEST explode UNNEST SUPER
-JSON path -&gt;&gt; -&gt;&gt; :path JSON_VALUE get_json_object json_ex‐
-tract
-dot
-Array position WITH ORDIN‐
-ALITY
-none .index WITH OFFSET posexplode WITH ORDIN‐
-ALITY
-none
-MERGE 15+ no yes yes Delta and Iceberg Iceberg yes
-LIMIT/ FETCH both LIMIT both LIMIT LIMIT both LIMIT
-Transactional
-DDL
-yes no no no per table per table yes
-Enforced PK yes yes no no no no no
-Week start Monday Sunday configurable Sunday Monday Monday Sunday
-String size
-limit
-1 GB 64 KB
-row
-16 MB unbounded unbounded unbounded 65 KB
-</p><h3 id="chapter-10-checklist-359">Chapter 10 checklist</h3><p>
-•
-•
-Land raw payloads, serve shredded columns; shred a path when it is filtered, joined, or contracted.
-Capture array position with WITH OFFSET, posexplode or FLATTEN.index whenever order is semantic.
-280</p></section><section id="page-281"><small>Page 281</small><p>Chapter 10. SQL Mastery
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Exploding multiplies rows; check the downstream aggregate before shipping.
-Store UTC, convert with named IANA zones at the edge, never with a fixed offset.
-Expect 23-hour and 25-hour local days; wall-clock buckets break on both.
-Use intervals for date arithmetic and a physical dim_date for fiscal and ISO calendars.
-Left-join a date spine so missing days read as zero, not as absent.
-Deduplicate the MERGE source to one row per key or the engine errors on nondeterministic match.
-Guard every MERGE clause with a sequence comparison so replays are no-ops.
-Warehouse primary keys are informational; test uniqueness, do not trust the DDL.
-Keep UDFs out of predicates and join keys; vectorise if you must leave SQL.
-Name your dialect before you write, and say how it differs from ANSI.
-281</p></section><footer><a href="../chapter-9-nosql-caches-and-specialized-data-stores/">← Previous chapter</a><a href="../chapter-11-the-sql-problem-bank/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+  THEN INSERT (customer_id, email, country_code, status, lsn, updated_at)
+       VALUES (s.customer_id, s.email, s.country_code, s.status, s.lsn, s.commit_ts);</code></pre><p>Idempotency comes from three things: a deterministic batch_id filter, a dedupe to the highest lsn per key, and an s.lsn &gt; t.lsn guard on every mutating clause so replaying an old batch is a no-op. Add WHEN NOT MATCHED BY SOURCE THEN UPDATE SET is_deleted = TRUE only for full-snapshot loads; on incremental CDC it soft-deletes your whole dimension on the first partial batch.</p><p>Interview probe. A nightly MERGE went from minutes to 6 hours once the target reached 4 TB, though the source batch is 2 GB. Why? Strong answer. It is rewriting far more than it changes. Without a partition or clustering predicate on the join key the engine scans and rewrites whole files. Push a range predicate on the target&#x27;s partition column derived from the batch, cluster the target on the merge key, and move to merge-on-read with scheduled compaction. Then check small-file count and delete-vector accumulation. Red flag. Candidate scales the cluster, or swaps MERGE for DELETE plus INSERT without addressing the scan.</p><h2 id="transactions-ddl-and-udfs-357">Transactions, DDL and UDFs</h2><p>Postgres has fully transactional DDL, so a migration can BEGIN; ALTER TABLE ...; ROLLBACK; atomically. MySQL and Oracle implicitly commit on DDL and leave failed migrations half-applied; Snowflake DDL auto- commits. Iceberg and Delta give atomic single-table commits through optimistic concurrency on a metadata pointer, with multi-table transactions only where the catalog supports them.</p><p>CREATE TABLE AS SELECT creates and populates atomically and infers types — right for full rebuilds. INSERT INTO ... SELECT appends into a schema you control — right for incremental loads. CREATE OR REPLACE TABLE swaps atomically and preserves Time Travel; TRUNCATE plus INSERT leaves a window where readers see an empty table. Temporary tables are session-scoped; Snowflake transient tables persist but have no Fail-safe and at most one day of Time Travel, which makes them the correct, cheaper choice for staging. Views are macros evaluated at query time; materialized views are engine-maintained results with hard shape limits (Snowflake: single table, no joins or window functions). If your materialized view needs a join, what you want is a scheduled table build.</p><p>Constraints: Postgres and MySQL enforce PRIMARY KEY, UNIQUE and FOREIGN KEY; Snowflake, Redshift and BigQuery enforce only NOT NULL and treat the rest as informational hints for the optimizer. Assuming a ware‐ house primary key prevents duplicates is how duplicate dimensions ship. Enforce uniqueness with a dbt test or a post-load assertion. Identity columns are gapped, not gapless, and BigQuery has none — use GENER‐ ATE_UUID() or a hash key.</p><p>UDFs come as scalar, table-valued, aggregate and window functions. Language decides cost: a SQL UDF is inlined into the plan and is effectively free, while a Python, Java or JavaScript UDF crosses a serialization boundary per row. A Spark Python UDF is commonly 10-100x slower than the native expression; @pandas_udf batches thousands of rows over Arrow and recovers most of it. Never put a scalar UDF in a join condition or a WHERE clause on a large table — it blocks predicate pushdown on top of the per-row cost.</p><p>279</p></section><section id="page-280"><small>Page 280</small><p>Chapter 10. SQL Mastery</p><h2 id="dialect-differences-candidates-get-wrong-358">Dialect differences candidates get wrong</h2><p>Construct Postgres MySQL Snowflake BigQuery Spark SQL Trino Redshift Unquoted identifiers lower platform UPPER sensitive insensitive lower lower Concat oper‐ ator yes CONCAT yes yes yes yes yes 5/2 2 2.5 2.5 2 2 2 2 NULL-safe equal IS NOT DIS‐ TINCT &lt;=&gt; IS DISTINCT IS DISTINCT &lt;=&gt; IS DISTINCT IS DIS‐ TINCT QUALIFY no no yes yes 3.4+ no no Alias in WHERE no yes no no no no no GROUP BY ALL no no yes yes 3.4+ no no SELECT * EX‐ CEPT no no EXCLUDE EXCEPT EXCEPT no no Case-insens‐ itive like ILIKE LIKE ILIKE LOWER ILIKE LOWER ILIKE Regex predic‐ ate ~ REGEXP anchored REG‐ EXP_CONTAINS RLIKE regexp_like ~ Array literal ARRAY[1,2] none AR‐ RAY_CON‐ STRUCT [1,2] array ARRAY[1,2] SUPER Flatten unnest none LATERAL FLATTEN UNNEST explode UNNEST SUPER JSON path -&gt;&gt; -&gt;&gt; :path JSON_VALUE get_json_object json_ex‐ tract dot Array position WITH ORDIN‐ ALITY none .index WITH OFFSET posexplode WITH ORDIN‐ ALITY none MERGE 15+ no yes yes Delta and Iceberg Iceberg yes LIMIT/ FETCH both LIMIT both LIMIT LIMIT both LIMIT Transactional DDL yes no no no per table per table yes Enforced PK yes yes no no no no no Week start Monday Sunday configurable Sunday Monday Monday Sunday String size limit 1 GB 64 KB row 16 MB unbounded unbounded unbounded 65 KB</p><h2 id="chapter-10-checklist-359">Chapter 10 checklist</h2><p>• • Land raw payloads, serve shredded columns; shred a path when it is filtered, joined, or contracted. Capture array position with WITH OFFSET, posexplode or FLATTEN.index whenever order is semantic.</p><p>280</p></section><section id="page-281"><small>Page 281</small><p>Chapter 10. SQL Mastery</p><p>• • • • • • • • • • Exploding multiplies rows; check the downstream aggregate before shipping. Store UTC, convert with named IANA zones at the edge, never with a fixed offset. Expect 23-hour and 25-hour local days; wall-clock buckets break on both. Use intervals for date arithmetic and a physical dim_date for fiscal and ISO calendars. Left-join a date spine so missing days read as zero, not as absent. Deduplicate the MERGE source to one row per key or the engine errors on nondeterministic match. Guard every MERGE clause with a sequence comparison so replays are no-ops. Warehouse primary keys are informational; test uniqueness, do not trust the DDL. Keep UDFs out of predicates and join keys; vectorise if you must leave SQL. Name your dialect before you write, and say how it differs from ANSI.</p><p>281</p></section><footer><a href="../chapter-9-nosql-caches-and-specialized-data-stores/">← Previous chapter</a><a href="../chapter-11-the-sql-problem-bank/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

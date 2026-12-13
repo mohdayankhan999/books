@@ -1,899 +1,98 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 9. NoSQL, Caches and Specialized Data Stores</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 9. NoSQL, Caches and Specialized Data Stores</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=229">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-nosql-bargain-stated-honestly-291">The NoSQL bargain, stated honestly</a><a href="#dynamodb-the-physical-model-292">DynamoDB: the physical model</a><a href="#access-pattern-first-modeling-in-dynamodb-293">Access-pattern-first modeling in DynamoDB</a><a href="#dynamodb-in-a-pipeline-294">DynamoDB in a pipeline</a><a href="#cassandra-and-scylladb-295">Cassandra and ScyllaDB</a><a href="#bigtable-and-hbase-296">Bigtable and HBase</a><a href="#mongodb-for-data-engineers-297">MongoDB for data engineers</a><a href="#embedding-versus-referencing-298">Embedding versus referencing</a><a href="#wiredtiger-and-indexes-299">WiredTiger and indexes</a><a href="#the-aggregation-pipeline-300">The aggregation pipeline</a><a href="#sharding-replica-sets-read-preferences-301">Sharding, replica sets, read preferences</a><a href="#change-streams-as-a-cdc-source-302">Change streams as a CDC source</a><a href="#elasticsearch-and-opensearch-internals-303">Elasticsearch and OpenSearch internals</a><a href="#query-and-aggregation-semantics-304">Query and aggregation semantics</a><a href="#where-it-belongs-and-where-it-does-not-305">Where it belongs, and where it does not</a><a href="#redis-306">Redis</a><a href="#caching-as-a-design-topic-307">Caching as a design topic</a><a href="#time-series-databases-308">Time-series databases</a><a href="#downsampling-and-retention-worked-309">Downsampling and retention, worked</a><a href="#graph-databases-310">Graph databases</a><a href="#vector-databases-and-similarity-search-311">Vector databases and similarity search</a><a href="#object-storage-as-the-database-312">Object storage as the database</a><a href="#polyglot-persistence-and-the-cost-of-another-store-313">Polyglot persistence and the cost of another store</a><a href="#master-decision-table-314">Master decision table</a><a href="#twelve-interview-questions-315">Twelve interview questions</a><a href="#chapter-9-checklist-316">Chapter 9 checklist</a></nav></details></aside><article><section id="page-229"><small>Page 229</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-Chapter 9. NoSQL, Caches and Specialized
-Data Stores
-This chapter covers the operational stores a data engineer must read from, write to, and reason about under
-load: key-value and wide-column engines, document and search stores, caches, and the specialized engines for
-time-series, graph and vector workloads. It is graded because senior loops assume you have opinions about
-serving layers, not just batch pipelines — the system design round almost always ends with &quot;and where do the
-results live so the product can read them in 10 ms?&quot;. The failure modes here are unforgiving and specific: a
-hot partition, a tombstone storm, a monotonically increasing row key. This part covers key-value and wide-
-column stores: DynamoDB, Cassandra and ScyllaDB, and Bigtable with HBase.
-</p><h3 id="the-nosql-bargain-stated-honestly-291">The NoSQL bargain, stated honestly</h3><p>
-A relational database lets you write any query you can express and pays for that flexibility with a query
-planner, joins, and latency that depends on data volume and plan quality. These stores make the opposite
-trade. You get a small, fixed set of physical access paths — usually &quot;give me one key&quot; and &quot;give me a
-contiguous range of keys&quot; — and in exchange you get latency that is roughly independent of table size, and
-throughput that scales by adding nodes. There is no join, no ad-hoc predicate that is cheap unless you built an
-index for it, and no query optimizer to save you from a bad schema.
-The consequence is the single most important sentence in this part: you enumerate access patterns first,
-then design storage to serve them. In a warehouse you model the domain and let SQL find its way. Here, an
-access pattern you did not anticipate is not a slow query, it is a full table scan or a schema migration.
-A data engineer meets these systems twice. As a source, you pull change streams out of them into the lake‐
-house — Chapter 12 covers CDC mechanics, but the physical model you are about to see determines what the
-change stream can tell you. As a serving layer, you push aggregates computed in Spark or Flink into them so
-an application can read a precomputed answer at low latency: customer 360 profiles, feature vectors, session
-state, denormalized order history. Getting the serving-side key design wrong is how a good pipeline produces
-an unusable product surface.
-</p><h3 id="dynamodb-the-physical-model-292">DynamoDB: the physical model</h3><p>
-DynamoDB is a managed key-value and document store. Every item lives in a table with a primary key that is
-either a single partition key (hash key) or a partition key plus a sort key (range key). The partition key is
-hashed to place the item on a physical partition; the sort key orders items within that partition. All items
-sharing a partition key form an item collection, stored contiguously and sorted by sort key. That is the entire
-physical model, and every design trick below is a consequence of it.
-Partitions are derived from two independent limits. A partition holds at most 10 GB of data and sustains
-roughly 3,000 read capacity units and 1,000 write capacity units per second. Exceed either and DynamoDB
-splits the partition — by size, or by throughput along key boundaries. Splits are one-way; a table that briefly
-took heavy traffic keeps its partition count, which is why an old table can suddenly throttle at low provisioned
-throughput (each partition gets a slice of the total).
-A hot partition is a single partition key absorbing traffic beyond the per-partition ceiling. Adaptive capacity
-mitigates this: DynamoDB reallocates unused throughput toward hot partitions within seconds and can isolate
-229</p></section><section id="page-230"><small>Page 230</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-a frequently accessed key onto its own partition. It cannot rescue you from a single key exceeding ~3,000
-RCU/1,000 WCU, because one key cannot be split.
-Capacity accounting matters in interviews because it is arithmetic, not opinion:
-•
-•
-•
-1 WCU = one write of up to 1 KB per second. A 3.2 KB item costs 4 WCU. Transactional writes cost double.
-1 RCU = one strongly consistent read of up to 4 KB per second, or two eventually consistent reads.
-Transactional reads cost double. A 2 KB eventually consistent read costs 0.5 RCU.
-Items are capped at 400 KB including attribute names. Store large payloads in object storage and keep the
-pointer in the item.
-Provisioned versus on-demand is a utilization calculation. In us-east-1, on-demand runs about $0.625 per
-million write request units and $0.125 per million read request units, while a provisioned WCU costs about
-$0.00065 per hour — roughly $0.18 per million writes if you actually use every unit. Break-even sits near 30
-percent sustained utilization. Below that, or for spiky and unpredictable traffic, on-demand wins and removes
-an operational burden. Above it, with a predictable diurnal shape, provisioned with auto-scaling and a
-reserved-capacity commitment is materially cheaper. On-demand tables also warm up: they absorb double the
-previous peak instantly, so a cold table pushed to 10x peak still throttles.
-Two write primitives keep application logic out of a distributed lock. Conditional writes apply an item-level
-predicate atomically, giving you optimistic concurrency and idempotent upserts. Atomic counters via ADD in‐
-crement without a read.
-from typing import Any
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 9. NoSQL, Caches and Specialized Data Stores</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 9. NoSQL, Caches and Specialized Data Stores</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=229">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#the-nosql-bargain-stated-honestly-291">The NoSQL bargain, stated honestly</a><a data-depth="1" href="#dynamodb-the-physical-model-292">DynamoDB: the physical model</a><a data-depth="1" href="#access-pattern-first-modeling-in-dynamodb-293">Access-pattern-first modeling in DynamoDB</a><a data-depth="1" href="#dynamodb-in-a-pipeline-294">DynamoDB in a pipeline</a><a data-depth="1" href="#cassandra-and-scylladb-295">Cassandra and ScyllaDB</a><a data-depth="1" href="#bigtable-and-hbase-296">Bigtable and HBase</a><a data-depth="1" href="#mongodb-for-data-engineers-297">MongoDB for data engineers</a><a data-depth="2" href="#embedding-versus-referencing-298">Embedding versus referencing</a><a data-depth="2" href="#wiredtiger-and-indexes-299">WiredTiger and indexes</a><a data-depth="2" href="#the-aggregation-pipeline-300">The aggregation pipeline</a><a data-depth="2" href="#sharding-replica-sets-read-preferences-301">Sharding, replica sets, read preferences</a><a data-depth="2" href="#change-streams-as-a-cdc-source-302">Change streams as a CDC source</a><a data-depth="1" href="#elasticsearch-and-opensearch-internals-303">Elasticsearch and OpenSearch internals</a><a data-depth="2" href="#query-and-aggregation-semantics-304">Query and aggregation semantics</a><a data-depth="2" href="#where-it-belongs-and-where-it-does-not-305">Where it belongs, and where it does not</a><a data-depth="1" href="#redis-306">Redis</a><a data-depth="1" href="#caching-as-a-design-topic-307">Caching as a design topic</a><a data-depth="1" href="#time-series-databases-308">Time-series databases</a><a data-depth="2" href="#downsampling-and-retention-worked-309">Downsampling and retention, worked</a><a data-depth="1" href="#graph-databases-310">Graph databases</a><a data-depth="1" href="#vector-databases-and-similarity-search-311">Vector databases and similarity search</a><a data-depth="1" href="#object-storage-as-the-database-312">Object storage as the database</a><a data-depth="1" href="#polyglot-persistence-and-the-cost-of-another-store-313">Polyglot persistence and the cost of another store</a><a data-depth="1" href="#master-decision-table-314">Master decision table</a><a data-depth="1" href="#twelve-interview-questions-315">Twelve interview questions</a><a data-depth="1" href="#chapter-9-checklist-316">Chapter 9 checklist</a></nav></details></aside><article><section id="page-229"><small>Page 229</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>Chapter 9. NoSQL, Caches and Specialized</p><p>Data Stores</p><p>This chapter covers the operational stores a data engineer must read from, write to, and reason about under load: key-value and wide-column engines, document and search stores, caches, and the specialized engines for time-series, graph and vector workloads. It is graded because senior loops assume you have opinions about serving layers, not just batch pipelines — the system design round almost always ends with &quot;and where do the results live so the product can read them in 10 ms?&quot;. The failure modes here are unforgiving and specific: a hot partition, a tombstone storm, a monotonically increasing row key. This part covers key-value and wide- column stores: DynamoDB, Cassandra and ScyllaDB, and Bigtable with HBase.</p><h2 id="the-nosql-bargain-stated-honestly-291">The NoSQL bargain, stated honestly</h2><p>A relational database lets you write any query you can express and pays for that flexibility with a query planner, joins, and latency that depends on data volume and plan quality. These stores make the opposite trade. You get a small, fixed set of physical access paths — usually &quot;give me one key&quot; and &quot;give me a contiguous range of keys&quot; — and in exchange you get latency that is roughly independent of table size, and throughput that scales by adding nodes. There is no join, no ad-hoc predicate that is cheap unless you built an index for it, and no query optimizer to save you from a bad schema.</p><p>The consequence is the single most important sentence in this part: you enumerate access patterns first, then design storage to serve them. In a warehouse you model the domain and let SQL find its way. Here, an access pattern you did not anticipate is not a slow query, it is a full table scan or a schema migration.</p><p>A data engineer meets these systems twice. As a source, you pull change streams out of them into the lake‐ house — Chapter 12 covers CDC mechanics, but the physical model you are about to see determines what the change stream can tell you. As a serving layer, you push aggregates computed in Spark or Flink into them so an application can read a precomputed answer at low latency: customer 360 profiles, feature vectors, session state, denormalized order history. Getting the serving-side key design wrong is how a good pipeline produces an unusable product surface.</p><h2 id="dynamodb-the-physical-model-292">DynamoDB: the physical model</h2><p>DynamoDB is a managed key-value and document store. Every item lives in a table with a primary key that is either a single partition key (hash key) or a partition key plus a sort key (range key). The partition key is hashed to place the item on a physical partition; the sort key orders items within that partition. All items sharing a partition key form an item collection, stored contiguously and sorted by sort key. That is the entire physical model, and every design trick below is a consequence of it.</p><p>Partitions are derived from two independent limits. A partition holds at most 10 GB of data and sustains roughly 3,000 read capacity units and 1,000 write capacity units per second. Exceed either and DynamoDB splits the partition — by size, or by throughput along key boundaries. Splits are one-way; a table that briefly took heavy traffic keeps its partition count, which is why an old table can suddenly throttle at low provisioned throughput (each partition gets a slice of the total).</p><p>A hot partition is a single partition key absorbing traffic beyond the per-partition ceiling. Adaptive capacity mitigates this: DynamoDB reallocates unused throughput toward hot partitions within seconds and can isolate</p><p>229</p></section><section id="page-230"><small>Page 230</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>a frequently accessed key onto its own partition. It cannot rescue you from a single key exceeding ~3,000 RCU/1,000 WCU, because one key cannot be split.</p><p>Capacity accounting matters in interviews because it is arithmetic, not opinion:</p><p>• •</p><p>• 1 WCU = one write of up to 1 KB per second. A 3.2 KB item costs 4 WCU. Transactional writes cost double. 1 RCU = one strongly consistent read of up to 4 KB per second, or two eventually consistent reads. Transactional reads cost double. A 2 KB eventually consistent read costs 0.5 RCU. Items are capped at 400 KB including attribute names. Store large payloads in object storage and keep the pointer in the item.</p><p>Provisioned versus on-demand is a utilization calculation. In us-east-1, on-demand runs about $0.625 per million write request units and $0.125 per million read request units, while a provisioned WCU costs about $0.00065 per hour — roughly $0.18 per million writes if you actually use every unit. Break-even sits near 30 percent sustained utilization. Below that, or for spiky and unpredictable traffic, on-demand wins and removes an operational burden. Above it, with a predictable diurnal shape, provisioned with auto-scaling and a reserved-capacity commitment is materially cheaper. On-demand tables also warm up: they absorb double the previous peak instantly, so a cold table pushed to 10x peak still throttles.</p><p>Two write primitives keep application logic out of a distributed lock. Conditional writes apply an item-level predicate atomically, giving you optimistic concurrency and idempotent upserts. Atomic counters via ADD in‐ crement without a read.</p><pre class="fde-code"><code>from typing import Any
 import boto3
 from botocore.exceptions import ClientError
+
 table = boto3.resource(&quot;dynamodb&quot;).Table(&quot;orders&quot;)
+
 def claim_order(order_id: str, worker_id: str, epoch_ms: int) -&gt; bool:
-&quot;&quot;&quot;Idempotent claim. Succeeds only if unclaimed or the prior lease expired.&quot;&quot;&quot;
-try:
-table.update_item(
-Key={&quot;pk&quot;: f&quot;ORDER#{order_id}&quot;
-, &quot;sk&quot;: &quot;META&quot;},
-UpdateExpression=&quot;SET claimed_by = :w, lease_until = :l ADD attempts :one&quot;,
-ConditionExpression=(
-&quot;attribute_not_exists(claimed_by) OR lease_until &lt; :now&quot;
-),
-ExpressionAttributeValues={
-&quot;:w&quot;: worker_id, &quot;:l&quot;: epoch_ms + 30_000,
-&quot;:now&quot;: epoch_ms, &quot;:one&quot;: 1,
-},
-)
-return True
-except ClientError as e:
-if e.response[&quot;Error&quot;][&quot;Code&quot;] == &quot;ConditionalCheckFailedException&quot;:
-return False
-raise
-</p><h3 id="access-pattern-first-modeling-in-dynamodb-293">Access-pattern-first modeling in DynamoDB</h3><p>
-Single-table design puts multiple entity types in one table with overloaded keys: pk and sk hold different
-meanings per item type, and a type attribute disambiguates. The point is not saving tables; it is that one
-Query on an item collection can return a parent and its children together, replacing a join.
-230</p></section><section id="page-231"><small>Page 231</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-Start from access patterns. For an order service:
-1.
-2.
-3.
-4.
-5.
-6.
-Get a customer profile by customer id.
-List a customer&#x27;s orders, newest first, paginated.
-Get one order with all its line items in a single request.
-List orders in a given status for an operations queue.
-Find an order by external payment reference.
-Expire abandoned carts after 30 days.
-Entity pk sk GSI1PK GSI1SK
-Customer CUST#c-8812 PROFILE— —
-Order CUST#c-8812 ORDER#2026-08-14#o-5501 STATUS#PICKING 2026-08-14T09:12Z
-Line item ORDER#o-5501 ITEM#000317— —
-Payment ref PAY#stripe_pi_3Q1 ORDER#o-5501— —
-Pattern 1 is a GetItem. Pattern 2 is a Query on pk = CUST#c-8812 with begins_with(sk, &quot;ORDER#&quot;) and
-ScanIndexForward=false — the composite sort key ORDER#&lt;date&gt;#&lt;id&gt; gives hierarchical access, so be‐
-gins_with(sk, &quot;ORDER#2026-08&quot;) filters a month without an index. Pattern 3 is one Query on pk = OR‐
-DER#o-5501. Pattern 5 is a GetItem on the overloaded lookup item.
-Pattern 4 uses GSI overloading: a single global secondary index whose keys carry generic names ( GSI1PK,
-GSI1SK) and different semantics per item type, so one index serves several patterns. It is also a sparse index:
-only items that write GSI1PK are projected, so terminal orders that clear the attribute drop out of the index
-automatically, keeping the operations queue small and cheap.
-Know the index distinctions cold. A local secondary index shares the table&#x27;s partition key, adds an alternate
-sort key, supports strongly consistent reads, shares the table&#x27;s throughput, must be created with the table, and
-caps any item collection at 10 GB. A GSI has an independent partition key, is always eventually consistent
-(replication lag typically under a second), has its own capacity, and can be added later. The dangerous
-property: if a GSI throttles, DynamoDB cannot apply base-table writes that must propagate, so GSI throttling
-backpressures writes to the base table.
-Write sharding handles keys that are hot by nature — a leaderboard, a per-day counter. Append a suffix
-#&lt;hash(user) % 20&gt; to the partition key, spreading writes across 20 partitions, and scatter-gather 20 queries
-on read. You pay read amplification to buy write headroom, so shard only what is genuinely hot.
-TTL deletes items within roughly 48 hours of the epoch-seconds timestamp in a designated attribute,
-consumes no write capacity, and emits a REMOVE record to Streams with userIdentity.principalId = &quot;dy‐
-namodb.amazonaws.com&quot; — which is how a downstream pipeline distinguishes an expiry from a real delete.
-TTL is best-effort, so filter on the timestamp at read time too.
-Interview probe. Your DynamoDB table is provisioned at 40,000 WCU and consumed capacity sits near 12,000,
-yet you see sustained ProvisionedThroughputExceededException. What is happening and how do you confirm it?
-Strong answer. Aggregate consumption hides a per-partition ceiling. Either one partition key is hot beyond
-~1,000 WCU, or the table has split into many partitions and traffic concentrates in few of them. Confirm with
-CloudWatch Contributor Insights for DynamoDB, which ranks the most-accessed and most-throttled partition
-keys, and check whether throttles correlate with a GSI rather than the base table. Fix with write sharding on the
-hot key, or by moving the counter to a store built for it. Red flag. Candidate raises provisioned capacity, or claims
-adaptive capacity makes hot keys impossible.
-231</p></section><section id="page-232"><small>Page 232</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-</p><h3 id="dynamodb-in-a-pipeline-294">DynamoDB in a pipeline</h3><p>
-DynamoDB Streams is the CDC feed: an ordered, per-item-key log of INSERT, MODIFY, REMOVE records with
-24-hour retention, configurable to include OLD_IMAGE, NEW_IMAGE, both, or keys only. Shards mirror partitions
-and split as the table splits. It is designed for a small number of consumers — roughly two per shard before
-read contention — and is typically drained by Lambda or Kinesis Client Library.
-The Kinesis Data Streams for DynamoDB integration writes the same change feed into a Kinesis stream you
-own: retention up to 365 days, enhanced fan-out, many consumers, and a Flink or Spark job as the reader. The
-trade-off is delivery semantics — records can be duplicated and can arrive out of order relative to item
-changes. Consumers must be idempotent and reconcile using ApproximateCreationDateTime or a version at‐
-tribute maintained in the item.
-For analytics, use export to S3. It is backed by point-in-time recovery, exports the table as of any second in the
-retention window, writes DynamoDB JSON or Ion to object storage, consumes zero read capacity, and does not
-touch table performance. Incremental exports emit only the changes in a time window, which makes a daily
-merge into an Iceberg table straightforward.
-Scanning a DynamoDB table for analytics is an anti-pattern. A Scan reads every item, burns read capacity
-proportional to table size, competes with production traffic, and its FilterExpression runs after the read, so
-filtering saves nothing on cost. A parallel scan is the same cost delivered faster and hurts more. Export to
-object storage and query with Athena, Trino or Spark.
-</p><h3 id="cassandra-and-scylladb-295">Cassandra and ScyllaDB</h3><p>
-Cassandra is a leaderless, masterless wide-column store. The cluster forms a token ring: Murmur3Partitioner
-hashes the partition key into a 64-bit token, and each node owns token ranges. Virtual nodes give each node
-many small ranges — num_tokens defaults to 16 in Cassandra 4.x and 5.x, down from 256, because fewer
-tokens reduce the probability that any quorum-sized node failure loses a range while still spreading streaming
-load on rebuild.
-Replication factor is set per keyspace per datacentre with NetworkTopologyStrategy. The snitch reports each
-node&#x27;s rack and datacentre, and the replica placement walks the ring choosing nodes in distinct racks first, so a
-rack loss does not take out a quorum. Consistency is tunable per query: ONE, QUORUM, LOCAL_QUORUM, ALL.
-The invariant to quote is R + W &gt; RF for read-your-writes. In multi-datacentre deployments the working
-default is LOCAL_QUORUM for both, which is strongly consistent within a datacentre and avoids cross-region
-latency; QUORUM across two datacentres with RF 3 each means waiting for a remote node on every operation.
-Two repair mechanisms fill gaps. Hinted handoff stores writes destined for a temporarily down replica on the
-coordinator and replays them when it returns, bounded by max_hint_window (three hours by default) — bey‐
-ond that, hints are dropped and only repair fixes the divergence. Read repair happens when a read at quorum
-finds digest mismatches: the coordinator reconciles by timestamp and pushes the merged value back before
-answering. Neither replaces scheduled nodetool repair, which must complete within gc_grace_seconds or
-deleted data can resurrect.
-232</p></section><section id="page-233"><small>Page 233</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-Client write at
-LOCAL
-QUORUM
-_
-Coordinator hashes
-partition key and
-selects replicas
-Replica appends mutation
-to commit log
-Replica unreachable so
-coordinator stores a
-hint
-Replica applies mutation
-to memtable
-Hinted handoff replays
-the mutation on recovery
-Replica acks the
-coordinator
-Memtable flushes to an
-immutable SSTable
-Coordinator acks client
-after two of three
-replicas ack
-Compaction merges
-SSTables and purges
-tombstones past gc grace
-Figure 9.1 — Cassandra and ScyllaDB
-The write path is append-only, which is why Cassandra writes are fast and uniform: commit log append,
-memtable update, acknowledge. No read is required to write. Reads pay for that by merging a memtable with
-several SSTables, filtered by bloom filters and partition indexes. Compaction strategy is the main tuning
-knob: SizeTieredCompactionStrategy for write-heavy workloads, LeveledCompactionStrategy when reads
-must touch few SSTables and you can afford write amplification, TimeWindowCompactionStrategy for time-
-series with TTL because whole SSTables expire and drop, and the Unified Compaction Strategy in Cassandra
-5.0 which spans the size-tiered to leveled spectrum with one parameter.
-Data modeling is query-first. The primary key is a partition key plus clustering columns that define on-disk
-sort order within the partition. You denormalize the same facts into one table per access pattern and write to
-all of them.
-CREATE TABLE rides_by_driver_day (
-driver_id uuid,
-ride_day date,
-started_at timestamp,
-ride_id uuid,
-fare_cents int,
-PRIMARY KEY ((driver_id, ride_day), started_at, ride_id)
+    &quot;&quot;&quot;Idempotent claim. Succeeds only if unclaimed or the prior lease expired.&quot;&quot;&quot;
+    try:
+        table.update_item(
+            Key={&quot;pk&quot;: f&quot;ORDER#{order_id}&quot;
+                                          , &quot;sk&quot;: &quot;META&quot;},
+            UpdateExpression=&quot;SET claimed_by = :w, lease_until = :l ADD attempts :one&quot;,
+            ConditionExpression=(
+                &quot;attribute_not_exists(claimed_by) OR lease_until &lt; :now&quot;
+            ),
+            ExpressionAttributeValues={
+                &quot;:w&quot;: worker_id, &quot;:l&quot;: epoch_ms + 30_000,
+                &quot;:now&quot;: epoch_ms, &quot;:one&quot;: 1,
+            },
+        )
+        return True
+    except ClientError as e:
+        if e.response[&quot;Error&quot;][&quot;Code&quot;] == &quot;ConditionalCheckFailedException&quot;:
+            return False
+        raise</code></pre><h2 id="access-pattern-first-modeling-in-dynamodb-293">Access-pattern-first modeling in DynamoDB</h2><p>Single-table design puts multiple entity types in one table with overloaded keys: pk and sk hold different meanings per item type, and a type attribute disambiguates. The point is not saving tables; it is that one Query on an item collection can return a parent and its children together, replacing a join.</p><p>230</p></section><section id="page-231"><small>Page 231</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>Start from access patterns. For an order service:</p><p>1. 2. 3. 4. 5. 6. Get a customer profile by customer id. List a customer&#x27;s orders, newest first, paginated. Get one order with all its line items in a single request. List orders in a given status for an operations queue. Find an order by external payment reference. Expire abandoned carts after 30 days. Entity pk sk GSI1PK GSI1SK Customer CUST#c-8812 PROFILE— — Order CUST#c-8812 ORDER#2026-08-14#o-5501 STATUS#PICKING 2026-08-14T09:12Z Line item ORDER#o-5501 ITEM#000317— — Payment ref PAY#stripe_pi_3Q1 ORDER#o-5501— — Pattern 1 is a GetItem. Pattern 2 is a Query on pk = CUST#c-8812 with begins_with(sk, &quot;ORDER#&quot;) and ScanIndexForward=false — the composite sort key ORDER#&lt;date&gt;#&lt;id&gt; gives hierarchical access, so be‐ gins_with(sk, &quot;ORDER#2026-08&quot;) filters a month without an index. Pattern 3 is one Query on pk = OR‐ DER#o-5501. Pattern 5 is a GetItem on the overloaded lookup item.</p><p>Pattern 4 uses GSI overloading: a single global secondary index whose keys carry generic names ( GSI1PK, GSI1SK) and different semantics per item type, so one index serves several patterns. It is also a sparse index: only items that write GSI1PK are projected, so terminal orders that clear the attribute drop out of the index automatically, keeping the operations queue small and cheap.</p><p>Know the index distinctions cold. A local secondary index shares the table&#x27;s partition key, adds an alternate sort key, supports strongly consistent reads, shares the table&#x27;s throughput, must be created with the table, and caps any item collection at 10 GB. A GSI has an independent partition key, is always eventually consistent (replication lag typically under a second), has its own capacity, and can be added later. The dangerous property: if a GSI throttles, DynamoDB cannot apply base-table writes that must propagate, so GSI throttling backpressures writes to the base table.</p><p>Write sharding handles keys that are hot by nature — a leaderboard, a per-day counter. Append a suffix #&lt;hash(user) % 20&gt; to the partition key, spreading writes across 20 partitions, and scatter-gather 20 queries on read. You pay read amplification to buy write headroom, so shard only what is genuinely hot.</p><p>TTL deletes items within roughly 48 hours of the epoch-seconds timestamp in a designated attribute, consumes no write capacity, and emits a REMOVE record to Streams with userIdentity.principalId = &quot;dy‐ namodb.amazonaws.com&quot; — which is how a downstream pipeline distinguishes an expiry from a real delete. TTL is best-effort, so filter on the timestamp at read time too.</p><p>Interview probe. Your DynamoDB table is provisioned at 40,000 WCU and consumed capacity sits near 12,000, yet you see sustained ProvisionedThroughputExceededException. What is happening and how do you confirm it? Strong answer. Aggregate consumption hides a per-partition ceiling. Either one partition key is hot beyond ~1,000 WCU, or the table has split into many partitions and traffic concentrates in few of them. Confirm with CloudWatch Contributor Insights for DynamoDB, which ranks the most-accessed and most-throttled partition keys, and check whether throttles correlate with a GSI rather than the base table. Fix with write sharding on the hot key, or by moving the counter to a store built for it. Red flag. Candidate raises provisioned capacity, or claims adaptive capacity makes hot keys impossible.</p><p>231</p></section><section id="page-232"><small>Page 232</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><h2 id="dynamodb-in-a-pipeline-294">DynamoDB in a pipeline</h2><p>DynamoDB Streams is the CDC feed: an ordered, per-item-key log of INSERT, MODIFY, REMOVE records with 24-hour retention, configurable to include OLD_IMAGE, NEW_IMAGE, both, or keys only. Shards mirror partitions and split as the table splits. It is designed for a small number of consumers — roughly two per shard before read contention — and is typically drained by Lambda or Kinesis Client Library.</p><p>The Kinesis Data Streams for DynamoDB integration writes the same change feed into a Kinesis stream you own: retention up to 365 days, enhanced fan-out, many consumers, and a Flink or Spark job as the reader. The trade-off is delivery semantics — records can be duplicated and can arrive out of order relative to item changes. Consumers must be idempotent and reconcile using ApproximateCreationDateTime or a version at‐ tribute maintained in the item.</p><p>For analytics, use export to S3. It is backed by point-in-time recovery, exports the table as of any second in the retention window, writes DynamoDB JSON or Ion to object storage, consumes zero read capacity, and does not touch table performance. Incremental exports emit only the changes in a time window, which makes a daily merge into an Iceberg table straightforward.</p><p>Scanning a DynamoDB table for analytics is an anti-pattern. A Scan reads every item, burns read capacity proportional to table size, competes with production traffic, and its FilterExpression runs after the read, so filtering saves nothing on cost. A parallel scan is the same cost delivered faster and hurts more. Export to object storage and query with Athena, Trino or Spark.</p><h2 id="cassandra-and-scylladb-295">Cassandra and ScyllaDB</h2><p>Cassandra is a leaderless, masterless wide-column store. The cluster forms a token ring: Murmur3Partitioner hashes the partition key into a 64-bit token, and each node owns token ranges. Virtual nodes give each node many small ranges — num_tokens defaults to 16 in Cassandra 4.x and 5.x, down from 256, because fewer tokens reduce the probability that any quorum-sized node failure loses a range while still spreading streaming load on rebuild.</p><p>Replication factor is set per keyspace per datacentre with NetworkTopologyStrategy. The snitch reports each node&#x27;s rack and datacentre, and the replica placement walks the ring choosing nodes in distinct racks first, so a rack loss does not take out a quorum. Consistency is tunable per query: ONE, QUORUM, LOCAL_QUORUM, ALL. The invariant to quote is R + W &gt; RF for read-your-writes. In multi-datacentre deployments the working default is LOCAL_QUORUM for both, which is strongly consistent within a datacentre and avoids cross-region latency; QUORUM across two datacentres with RF 3 each means waiting for a remote node on every operation.</p><p>Two repair mechanisms fill gaps. Hinted handoff stores writes destined for a temporarily down replica on the coordinator and replays them when it returns, bounded by max_hint_window (three hours by default) — bey‐ ond that, hints are dropped and only repair fixes the divergence. Read repair happens when a read at quorum finds digest mismatches: the coordinator reconciles by timestamp and pushes the merged value back before answering. Neither replaces scheduled nodetool repair, which must complete within gc_grace_seconds or deleted data can resurrect.</p><p>232</p></section><section id="page-233"><small>Page 233</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>Client write at LOCAL QUORUM _</p><p>Coordinator hashes partition key and selects replicas</p><p>Replica appends mutation to commit log Replica unreachable so coordinator stores a hint</p><p>Replica applies mutation to memtable Hinted handoff replays the mutation on recovery</p><p>Replica acks the coordinator Memtable flushes to an immutable SSTable</p><p>Coordinator acks client after two of three replicas ack Compaction merges SSTables and purges tombstones past gc grace</p><p>Figure 9.1 — Cassandra and ScyllaDB</p><p>The write path is append-only, which is why Cassandra writes are fast and uniform: commit log append, memtable update, acknowledge. No read is required to write. Reads pay for that by merging a memtable with several SSTables, filtered by bloom filters and partition indexes. Compaction strategy is the main tuning knob: SizeTieredCompactionStrategy for write-heavy workloads, LeveledCompactionStrategy when reads must touch few SSTables and you can afford write amplification, TimeWindowCompactionStrategy for time- series with TTL because whole SSTables expire and drop, and the Unified Compaction Strategy in Cassandra 5.0 which spans the size-tiered to leveled spectrum with one parameter.</p><p>Data modeling is query-first. The primary key is a partition key plus clustering columns that define on-disk sort order within the partition. You denormalize the same facts into one table per access pattern and write to all of them.</p><pre class="fde-code"><code>CREATE TABLE rides_by_driver_day (
+    driver_id uuid,
+    ride_day date,
+    started_at timestamp,
+    ride_id uuid,
+    fare_cents int,
+    PRIMARY KEY ((driver_id, ride_day), started_at, ride_id)
 ) WITH CLUSTERING ORDER BY (started_at DESC)
-AND compaction= {&#x27;class&#x27;: &#x27;TimeWindowCompactionStrategy&#x27;,
-233</p></section><section id="page-234"><small>Page 234</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-&#x27;compaction_window_unit&#x27;: &#x27;DAYS&#x27;,
-&#x27;compaction_window_size&#x27;: 1};
-ride_day is in the partition key on purpose: a driver-only partition would grow forever. The rule of thumb is
-to keep partitions under about 100 MB and 100,000 rows; beyond that, compaction, repair and single-
-partition reads all degrade, and Cassandra logs large-partition warnings.
-Interview probe. A Cassandra table used as a work queue — insert a job, read the oldest, delete it — degrades
-until reads time out. Why, and what do you do? Strong answer. Deletes write tombstones, retained for
-gc_grace_seconds (10 days by default) so a delete is not undone by a replica that missed it. A queue reads the
-front of the same partition repeatedly, so every read scans thousands of tombstones before reaching live rows;
-you see tombstone_warn_threshold warnings and then TombstoneOverwhelmingException at 100,000 scanned.
-The fix is not a shorter grace period, which risks zombie rows. Stop using Cassandra as a queue — put it in Kafka
-or SQS — or restructure with time-bucketed partitions and TTL plus TWCS so entire SSTables drop instead of
-being merged. Red flag. Candidate proposes gc_grace_seconds = 0 with no discussion of repair.
-ScyllaDB is a C++ reimplementation of the same CQL interface and data model with a shard-per-core, shared-
-nothing architecture and no JVM garbage collection. Modeling rules, consistency levels and failure modes are
-identical; the difference is tail latency stability and node count — typically far fewer, larger nodes for the same
-throughput. Choose it when p99 latency and hardware cost dominate; choose Cassandra when you need the
-wider ecosystem or Cassandra 5.0 features such as storage-attached indexes.
-</p><h3 id="bigtable-and-hbase-296">Bigtable and HBase</h3><p>
-Bigtable and HBase share a lineage and a model: a sorted map from a single row key to column families to
-timestamped cells. There is exactly one index — the row key — and rows are stored in lexicographic byte or‐
-der. That ordering is the whole product: a range scan over a key prefix is a sequential disk read, and
-mutations to a single row are atomic.
-Column families are declared up front and stored separately, so a scan reading only stats: does not touch
-raw:. Families carry garbage-collection policies (max versions, max age); columns within a family are
-dynamic and free to create. Keep families few — under about 100 in Bigtable — and short-named, because
-family and qualifier names are stored per cell.
-Contiguous key ranges form tablets in Bigtable and regions in HBase, each served by one node. Bigtable splits
-and rebalances tablets automatically based on size and load; HBase splits a region when a store file passes
-hbase.hregion.max.filesize (10 GB by default), and operators pre-split tables at load time to avoid a
-single-region bottleneck.
-Everything therefore hinges on avoiding hotspotting, which is what happens when a monotonically increasing
-key sends all writes to the last tablet. Three standard remedies:
-•
-•
-•
-Salting: prefix the key with hash(entity) % N rendered fixed-width, spreading writes across N ranges at
-the cost of N parallel scans to read a time range across entities.
-Field promotion: move a high-cardinality field to the front, so the key is device_id#reversed_ts instead
-of ts#device_id. Writes spread across devices and per-device time scans stay contiguous. This is the
-preferred fix.
-Reversed timestamps: store Long.MAX_VALUE - epoch_millis as the key suffix so the newest cell sorts
-first and &quot;latest N events&quot; is a limit-1 scan from the prefix.
-Keep row keys under 4 KB, rows under about 100 MB, and avoid unbounded row growth. The batch integra‐
-tion path is Dataflow or Beam for Bigtable, Spark or MapReduce for HBase, with bulk load writing HFiles
-234</p></section><section id="page-235"><small>Page 235</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-directly and handing them to the region servers rather than issuing puts. For extraction, Bigtable change
-streams feed Dataflow into BigQuery or object storage; HBase snapshots export consistently without hitting
-the serving path — the same principle as the DynamoDB export, and for the same reason.
-Interview probe. Bigtable ingestion of IoT telemetry keyed &lt;timestamp&gt;#&lt;sensor_id&gt; runs at 5 percent of expec‐
-ted throughput despite 30 nodes. Diagnose it. Strong answer. The key is time-ordered, so every write lands in the
-tablet holding the current maximum key and one node absorbs all traffic while 29 idle. Key Visualizer shows a
-diagonal bright line. Rewrite the key as &lt;sensor_id&gt;#&lt;reversed_ts&gt;, or salt with a hashed sensor prefix if sensor
-cardinality is low, and backfill into a new table since row keys are immutable. Red flag. Candidate adds nodes, or
-proposes a secondary index on sensor id — Bigtable has none.
-Dimension DynamoDB Cassandra / ScyllaDB Bigtable / HBase
-Operating
-model
-Fully managed, serverless Self-managed or Astra/Scylla
-Cloud
-Bigtable managed on GCP; HBase
-self-managed
-Primary key Partition key plus optional sort
-key
-Partition key plus clustering
-columns
-Single sorted row key
-Range scans Within one item collection only Within one partition only Across the whole table, lexicograph‐
-ic
-Secondary in‐
-dexes
-GSI and LSI, GSI eventually con‐
-sistent
-SAI and materialized views, both
-with caveats
-None
-Consistency Eventual or strong per read Tunable per query, R + W &gt; RF Strong per row within a cluster
-Size limits 400 KB item, 10 GB item collec‐
-tion with LSI
-~100 MB partition guideline 4 KB key, ~100 MB row
-Multi-region Global Tables, last-writer-wins Native multi-DC with LOC‐
-AL_QUORUM
-Bigtable replication, eventual
-Cost driver RCU/WCU and storage Node count Node count and storage
-Analytics path PITR export to S3, then Athena
-or Spark
-Spark connector against a
-dedicated DC
-Dataflow, change streams, BigQuery
-federation
-</p><h3 id="mongodb-for-data-engineers-297">MongoDB for data engineers</h3><p>
-MongoDB stores BSON documents in collections. There is no real join engine, no enforced schema unless you
-add JSON Schema validation, and the unit of atomicity is the document: if the things you update together live
-in one document, you get atomicity without a transaction coordinator.
-The model fits when the read pattern is &quot;fetch one aggregate by key and render it&quot; and the aggregate has
-variable shape — a catalogue where electronics have screen_size and shoes have eu_size. It fits badly when
-the pattern is analytical: scanning 200 million documents to sum a field is something a columnar engine does
-far faster and cheaper.
-</p><h3 id="embedding-versus-referencing-298">Embedding versus referencing</h3><p>
-Embed when the child data is bounded, read with the parent, and written with the parent. Reference when it
-is unbounded, shared, or written on its own cadence.
-The hard constraint is the 16 MB BSON document limit; an update that crosses it fails with BSONObject‐
-TooLarge. The classic incident is the unbounded array: orders embedded in customer, fine for two years,
-then a B2B account places 40,000 orders and every write on that customer fails. Before it fails it degrades,
-235</p></section><section id="page-236"><small>Page 236</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-because WiredTiger rewrites the whole document on update — a 12 MB document costs 12 MB of write
-amplification per $push. The fix is bucketing: one document per customer per month with a capped array,
-which is how time-series collections work internally.
-</p><h3 id="wiredtiger-and-indexes-299">WiredTiger and indexes</h3><p>
-WiredTiger is the storage engine: a B+ tree per collection and per index, document-level concurrency via
-MVCC, and block compression. Checkpoints run every 60 seconds and the journal is fsynced every 100 ms, so
-a crash on a standalone node loses up to 100 ms of acknowledged writes unless you write with j: true. A
-working set that fits the WiredTiger cache (half of RAM minus 1 GB by default) is the difference between
-microsecond and millisecond reads.
-•
-•
-•
-Compound. Follows the equality-sort-range rule. {tenant_id: 1, created_at: -1} serves find({ten‐
-ant_id}).sort({created_at: -1}) without an in-memory sort; wrong order and you hit the 32 MB in-
-memory sort limit and the query errors.
-Multikey. An index on an array indexes every element. Two array fields in one compound index is rejected,
-because the index would be a Cartesian product.
-Wildcard. {&quot;attributes.$**&quot;: 1} indexes arbitrary keys. Useful for genuinely dynamic attribute bags,
-expensive, and less reliably chosen by the planner than an explicit index.
-</p><h3 id="the-aggregation-pipeline-300">The aggregation pipeline</h3><p>
-Stages compose like a physical plan: $match and $project push down, $group blocks, $lookup is a nested-
-loop join that hurts without an index on the foreign field.
-db.orders.aggregate([
-{ $match: { placed_at: { $gte: ISODate(&quot;2026-08-01&quot;) }, status: &quot;shipped&quot; } },
-{ $unwind: &quot;$line_items&quot; },
-{ $group: {
-_id: { sku: &quot;$line_items.sku&quot;, day: { $dateTrunc: { date: &quot;$placed_at&quot;, unit: &quot;day&quot; } } },
-units: { $sum: &quot;$line_items.qty&quot; },
-revenue: { $sum: { $multiply: [&quot;$line_items.qty&quot;, &quot;$line_items.unit_price&quot;] } }
-} },
-{ $sort: { revenue: -1 } }
-], { allowDiskUse: true, hint: { status: 1, placed_at: -1 } })
-$group has a 100 MB per-stage memory limit; allowDiskUse: true spills instead of erroring, at a large
-latency cost. If you reach for it on a production endpoint, the query belongs in the warehouse.
-</p><h3 id="sharding-replica-sets-read-preferences-301">Sharding, replica sets, read preferences</h3><p>
-A sharded cluster is config servers holding metadata, mongos routers, and shards that are themselves replica
-sets. Data splits by shard key into chunks (128 MB default) that the balancer migrates to even out storage.
-Shard key choice is the decision you cannot cheaply undo. Monotonic keys — ObjectId _id, a timestamp —
-create a hot shard because all inserts land in the highest chunk. Pure hashed keys spread writes perfectly but
-destroy range queries. The usual answer is a compound key whose prefix matches the tenant boundary plus a
-high-cardinality suffix: {tenant_id: 1, order_id: 1}. Resharding exists since 5.0 but on a multi-terabyte
-collection it is a full rewrite. Queries containing the shard key are targeted to one shard; queries without it are
-scatter-gather, merged at the router, which is why a cluster gets slower as you add shards.
-writeConcern: &quot;majority&quot; means the write cannot be rolled back; w: 1 means a failover can lose it. read‐
-Preference: secondaryPreferred is how teams offload extract jobs, and it gives stale reads bounded by
-replication lag — fine nightly, wrong for read-your-writes.
-236</p></section><section id="page-237"><small>Page 237</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-</p><h3 id="change-streams-as-a-cdc-source-302">Change streams as a CDC source</h3><p>
-Change streams expose the oplog as a resumable, ordered cursor with a resumeToken, and are the basis of the
-Debezium and Kafka Connect MongoDB source connectors.
-Resumability is bounded by the oplog window: if the consumer is down longer than the oplog retains, the
-token is invalid and you need a full re-snapshot. An update event carries only changed fields unless you set
-fullDocument: &quot;updateLookup&quot;, and that lookup reads the current document, so you can observe a version
-newer than the event; true before/after pairs need changeStreamPreAndPostImages. Delete events carry only
-_id.
-Interview probe. You are building CDC from MongoDB into an Apache Iceberg table. What breaks first? Strong
-answer. Schema drift. Documents are heterogeneous, so the same logical field arrives as string, int and null, and
-new fields appear without a deployment. Put a data contract at the boundary: JSON Schema validation on the
-collection plus an explicit projection in the connector mapping a known field set to typed columns, with the
-remainder in a payload_json column so unknown fields are preserved but never widen the table implicitly. The
-secondary risk is updateLookup returning a post-image newer than the event, which forces strict per-key ordering
-before the merge. Red flag. Candidate says &quot;we infer the schema from the stream&quot; with no answer for what
-happens when inference changes a column type between micro-batches.
-</p><h3 id="elasticsearch-and-opensearch-internals-303">Elasticsearch and OpenSearch internals</h3><p>
-Elasticsearch and OpenSearch share a Lucene core, so this applies to both.
-The primitive is the inverted index: per term, a sorted postings list of document IDs plus positions. Retrieval is
-a dictionary lookup and a list intersection, which is why an unanalysed 200-character string makes a terrible
-term.
-Analysis runs at index time and query time, and mismatches between the two are the commonest &quot;why does
-my search return nothing&quot; bug. The chain is character filters, a tokenizer ( standard, keyword, ngram), then
-token filters (lowercase, stop, stemmer, synonym, ASCII folding). text fields are analysed; keyword fields are
-stored verbatim for exact match, sort and aggregation, hence the multi-field pattern title plus title.raw.
-Aggregations and sorts use doc values: a column-oriented on-disk structure per segment, memory-mapped
-and served from the page cache. That is why aggregating a field with doc_values: false fails and why ag‐
-gregating a text field needs fielddata, a heap-eating trap.
-A shard is a Lucene index; a Lucene index is a set of immutable segments. Writes land in an in-memory buffer
-plus the translog. Every index.refresh_interval (1 s) the buffer becomes a searchable segment — that is
-&quot;near real time&quot;, and each refresh creates a segment that must later be merged. Bulk-loading with re‐
-fresh_interval: -1 and zero replicas, then restoring both, is a standard 2-3x speedup. Durability comes from
-the translog, fsynced every 5 s by default; index.translog.durability: request makes it per-request and
-slower. Background merges combine segments and reclaim space from deletes, which are only tombstones
-until merged.
-Sizing rules that survive questioning: shards of 10-50 GB, under roughly 20 shards per GB of heap per node,
-and heap capped near 30 GB to keep compressed object pointers.
-Mapping explosion is the other classic failure: dynamic mapping over unbounded key names grows the
-mapping until cluster-state updates saturate the master. Defences are index.mapping.total_fields.limit
-(default 1000), dynamic: strict or false on the risky subtree, and the flattened type, which indexes a
-whole object as key-value pairs at the cost of per-field analysis.
-237</p></section><section id="page-238"><small>Page 238</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-</p><h3 id="query-and-aggregation-semantics-304">Query and aggregation semantics</h3><p>
-term matches the exact indexed token; match runs the query string through the same analyser. Searching a
-text field with term: &quot;New York&quot; returns nothing, because the indexed tokens are new and york.
-Relevance is BM25: a term&#x27;s contribution rises with term frequency (saturating, unlike raw TF-IDF), rises with
-inverse document frequency, and falls as the document exceeds average length. Scoring is per-shard, so
-document frequencies are local.
-Clauses in filter and must_not context do not score, so the bitsets are cacheable in the node query cache
-once a filter is used often enough. Rule: everything deterministic goes in filter, only real text goes in must.
-{
-&quot;query&quot;: { &quot;bool&quot;: {
-&quot;must&quot;: [{ &quot;match&quot;: { &quot;message&quot;: &quot;connection reset&quot; } }],
-&quot;filter&quot;: [{ &quot;range&quot;: { &quot;@timestamp&quot;: { &quot;gte&quot;: &quot;now-24h&quot; } } }]
-} },
-&quot;size&quot;: 0,
-&quot;aggs&quot;: { &quot;hosts&quot;: {
-&quot;terms&quot;: { &quot;field&quot;: &quot;host.keyword&quot;, &quot;size&quot;: 20, &quot;shard_size&quot;: 200 },
-&quot;aggs&quot;: { &quot;users&quot;: { &quot;cardinality&quot;: { &quot;field&quot;: &quot;user_id&quot; } } }
-} }
-}
-The aggregation framework resembles GROUP BY and differs in ways that bite. A terms aggregation is approx‐
-imate: each shard returns its top shard_size buckets and the coordinator merges, so a globally 21st-ranked
-bucket can vanish; doc_count_error_upper_bound quantifies it. cardinality is HyperLogLog++, exact be‐
-low precision_threshold (max 40000) then roughly 1-3 percent error, and percentiles uses t-digest. There
-is no join.
-Interview probe. Your terms aggregation over 60 shards disagrees with the warehouse. Why? Strong answer.
-Two independent causes. Buckets are approximate because of per-shard top-N merging — raise shard_size or
-use a composite aggregation to paginate exhaustively. And cardinality is HyperLogLog, so distinct counts carry
-a few percent error by design. If the number must reconcile with finance, Elasticsearch is the wrong system for
-that metric. Red flag. Candidate insists the aggregations are exact and hunts for a bug in the ingest pipeline.
-</p><h3 id="where-it-belongs-and-where-it-does-not-305">Where it belongs, and where it does not</h3><p>
-Legitimately good: log and event search over a recent window, faceted exploration, autocomplete, geo,
-anything where relevance ranking is the product. Misused as a warehouse: teams push billions of rows in
-because the dashboards are pretty, then meet the cost profile. Elasticsearch keeps the inverted index, doc val‐
-ues, _source and often a keyword copy of every field, so a footprint of 1.1x to 2x raw JSON is normal against
-roughly 0.1x for Parquet with Zstd, and it is priced per node-hour, not per byte scanned.
-Index lifecycle management is the cost control, ageing data through tiers.
-Tier Hardware Role Trade-off
-Hot NVMe SSD, high CPU Writes and recent search Most expensive per GB
-Warm Dense SSD, read-only Force-merged to one segment Slower, cheaper
-Cold Searchable snapshots Rare queries, data on object storage Seconds-level latency
-Frozen Object storage plus cache Compliance retention Minutes per query
-238</p></section><section id="page-239"><small>Page 239</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-Mappings are additive only, so a mapping change on a large index cannot be done in place: you cannot turn
-text into keyword. Create orders-v3 with the new mapping, _reindex from orders-v2 with slices: auto
-and a throttle so live ingest is not starved, replay the tail from Kafka to close the gap, then atomically swap the
-alias orders-read. Aliases are why this is zero-downtime, and why applications never point at a concrete
-index name.
-</p><h3 id="redis-306">Redis</h3><p>
-Redis is a single-threaded in-memory data-structure server. The single thread is a feature: every command is
-atomic, so INCR, SETNX and Lua scripts give primitives that are painful elsewhere. It is also the hazard —
-KEYS * on 40 million keys or an O(N) Lua script stalls every client for seconds. Redis 6+ threads network I/O
-only; execution is still one thread per shard.
-Structure Key operation cost Pipeline it enables
-String O(1) get/set, atomic INCR Cache entries, counters, rate limits
-Hash O(1) field access Partial object updates, no blob rewrite
-List O(1) push/pop at ends FIFO queue, capped activity log
-Set O(1) membership Dedup, seen-event-id checks
-Sorted set O(log N) insert and range Leaderboards, sliding-window rate limits
-Bitmap O(1) bit ops Daily active users, one bit per user id
-HyperLogLog O(1) add Distinct counts, ~0.81 percent error in 12 KB
-Stream O(1) append Append-only log with consumer groups
-Persistence: RDB is a periodic fork-and-snapshot, compact and fast to restore, losing everything since the last
-snapshot. AOF appends write commands; appendfsync everysec loses up to a second, always costs an fsync
-per write. Redis is not a system of record — replication is asynchronous and a Sentinel failover can promote a
-replica that missed acknowledged writes.
-With maxmemory set, maxmemory-policy decides behaviour: noeviction errors on write (correct for a queue,
-wrong for a cache), allkeys-lru, allkeys-lfu (better under skew with occasional scans), and the
-volatile-* policies, which only evict keys carrying a TTL. Redis LRU is sampled, not exact.
-Redis Cluster shards into 16384 hash slots by CRC16(key) mod 16384. Multi-key commands require one slot,
-which is what hash tags are for: {user:42}:profile and {user:42}:sessions co-locate.
-Redis Streams with consumer groups make a credible lightweight queue: XADD appends, XREADGROUP delivers
-and records a pending entry, XACK clears it, XAUTOCLAIM reassigns entries from dead consumers. Choose it
-over Kafka when volume is modest and retention short; choose Kafka for multi-day retention and replay.
-Interview probe. Redis p99 jumped from 1 ms to 400 ms with CPU at 30 percent and no memory pressure.
-Where do you look? Strong answer. Not throughput, a blocking event. SLOWLOG GET for O(N) commands or a
-large Lua script; a background RDB fork copy-on-writing a large heap; or a mass-expiry cliff where many keys
-share a TTL. Fixes are jittered TTLs, SCAN instead of KEYS, and snapshotting on a replica. Red flag. Candidate
-proposes adding replicas. Replicas do not help write latency or head-of-line blocking on one thread.
-239</p></section><section id="page-240"><small>Page 240</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-</p><h3 id="caching-as-a-design-topic-307">Caching as a design topic</h3><p>
-Pattern Cache writer Consistency Use when
-Cache-aside Application Stale until TTL or invalidation Default; read-heavy, staleness tolerant
-Read-through Loader in cache layer Same as cache-aside One code path, shared loader
-Write-through Cache on every write Strong between cache and store Writes rare relative to reads
-Write-behind Cache, flushed async Loss window on cache failure Write-heavy counters or metrics
-Refresh-ahead Background refresher Bounded staleness Small hot key set, predictable access
-TTL selection is arithmetic. Origin load is qps * miss_rate. A key requested 1000 times per second with a 60
-s TTL sends the origin roughly one request per minute — a 99.9 percent hit rate. Halving the TTL doubles
-origin load and barely moves the hit rate. That asymmetry is why long TTLs plus explicit invalidation beat
-short TTLs.
-Cache stampede is the failure mode: a hot key expires, N concurrent requests miss, and N identical queries hit
-the database. Three fixes, usually combined: a distributed lock so one requester recomputes while others serve
-stale; probabilistic early expiry, where each reader recomputes early with probability rising as expiry nears;
-and in-process request coalescing so one node makes one origin call.
-import math, random, time
+  AND compaction= {&#x27;class&#x27;: &#x27;TimeWindowCompactionStrategy&#x27;,</code></pre><p>233</p></section><section id="page-234"><small>Page 234</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><pre class="fde-code"><code>                    &#x27;compaction_window_unit&#x27;: &#x27;DAYS&#x27;,
+                    &#x27;compaction_window_size&#x27;: 1};</code></pre><p>ride_day is in the partition key on purpose: a driver-only partition would grow forever. The rule of thumb is to keep partitions under about 100 MB and 100,000 rows; beyond that, compaction, repair and single- partition reads all degrade, and Cassandra logs large-partition warnings.</p><p>Interview probe. A Cassandra table used as a work queue — insert a job, read the oldest, delete it — degrades until reads time out. Why, and what do you do? Strong answer. Deletes write tombstones, retained for gc_grace_seconds (10 days by default) so a delete is not undone by a replica that missed it. A queue reads the front of the same partition repeatedly, so every read scans thousands of tombstones before reaching live rows; you see tombstone_warn_threshold warnings and then TombstoneOverwhelmingException at 100,000 scanned. The fix is not a shorter grace period, which risks zombie rows. Stop using Cassandra as a queue — put it in Kafka or SQS — or restructure with time-bucketed partitions and TTL plus TWCS so entire SSTables drop instead of being merged. Red flag. Candidate proposes gc_grace_seconds = 0 with no discussion of repair.</p><p>ScyllaDB is a C++ reimplementation of the same CQL interface and data model with a shard-per-core, shared- nothing architecture and no JVM garbage collection. Modeling rules, consistency levels and failure modes are identical; the difference is tail latency stability and node count — typically far fewer, larger nodes for the same throughput. Choose it when p99 latency and hardware cost dominate; choose Cassandra when you need the wider ecosystem or Cassandra 5.0 features such as storage-attached indexes.</p><h2 id="bigtable-and-hbase-296">Bigtable and HBase</h2><p>Bigtable and HBase share a lineage and a model: a sorted map from a single row key to column families to timestamped cells. There is exactly one index — the row key — and rows are stored in lexicographic byte or‐ der. That ordering is the whole product: a range scan over a key prefix is a sequential disk read, and mutations to a single row are atomic.</p><p>Column families are declared up front and stored separately, so a scan reading only stats: does not touch raw:. Families carry garbage-collection policies (max versions, max age); columns within a family are dynamic and free to create. Keep families few — under about 100 in Bigtable — and short-named, because family and qualifier names are stored per cell.</p><p>Contiguous key ranges form tablets in Bigtable and regions in HBase, each served by one node. Bigtable splits and rebalances tablets automatically based on size and load; HBase splits a region when a store file passes hbase.hregion.max.filesize (10 GB by default), and operators pre-split tables at load time to avoid a single-region bottleneck.</p><p>Everything therefore hinges on avoiding hotspotting, which is what happens when a monotonically increasing key sends all writes to the last tablet. Three standard remedies:</p><p>•</p><p>•</p><p>• Salting: prefix the key with hash(entity) % N rendered fixed-width, spreading writes across N ranges at the cost of N parallel scans to read a time range across entities. Field promotion: move a high-cardinality field to the front, so the key is device_id#reversed_ts instead of ts#device_id. Writes spread across devices and per-device time scans stay contiguous. This is the preferred fix. Reversed timestamps: store Long.MAX_VALUE - epoch_millis as the key suffix so the newest cell sorts first and &quot;latest N events&quot; is a limit-1 scan from the prefix.</p><p>Keep row keys under 4 KB, rows under about 100 MB, and avoid unbounded row growth. The batch integra‐ tion path is Dataflow or Beam for Bigtable, Spark or MapReduce for HBase, with bulk load writing HFiles</p><p>234</p></section><section id="page-235"><small>Page 235</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>directly and handing them to the region servers rather than issuing puts. For extraction, Bigtable change streams feed Dataflow into BigQuery or object storage; HBase snapshots export consistently without hitting the serving path — the same principle as the DynamoDB export, and for the same reason.</p><p>Interview probe. Bigtable ingestion of IoT telemetry keyed &lt;timestamp&gt;#&lt;sensor_id&gt; runs at 5 percent of expec‐ ted throughput despite 30 nodes. Diagnose it. Strong answer. The key is time-ordered, so every write lands in the tablet holding the current maximum key and one node absorbs all traffic while 29 idle. Key Visualizer shows a diagonal bright line. Rewrite the key as &lt;sensor_id&gt;#&lt;reversed_ts&gt;, or salt with a hashed sensor prefix if sensor cardinality is low, and backfill into a new table since row keys are immutable. Red flag. Candidate adds nodes, or proposes a secondary index on sensor id — Bigtable has none. Dimension DynamoDB Cassandra / ScyllaDB Bigtable / HBase Operating model Fully managed, serverless Self-managed or Astra/Scylla Cloud Bigtable managed on GCP; HBase self-managed Primary key Partition key plus optional sort key Partition key plus clustering columns Single sorted row key Range scans Within one item collection only Within one partition only Across the whole table, lexicograph‐ ic</p><p>Secondary in‐ dexes GSI and LSI, GSI eventually con‐ sistent SAI and materialized views, both with caveats None Consistency Eventual or strong per read Tunable per query, R + W &gt; RF Strong per row within a cluster Size limits 400 KB item, 10 GB item collec‐ tion with LSI ~100 MB partition guideline 4 KB key, ~100 MB row Multi-region Global Tables, last-writer-wins Native multi-DC with LOC‐ AL_QUORUM Bigtable replication, eventual Cost driver RCU/WCU and storage Node count Node count and storage Analytics path PITR export to S3, then Athena or Spark Spark connector against a dedicated DC Dataflow, change streams, BigQuery federation</p><h2 id="mongodb-for-data-engineers-297">MongoDB for data engineers</h2><p>MongoDB stores BSON documents in collections. There is no real join engine, no enforced schema unless you add JSON Schema validation, and the unit of atomicity is the document: if the things you update together live in one document, you get atomicity without a transaction coordinator.</p><p>The model fits when the read pattern is &quot;fetch one aggregate by key and render it&quot; and the aggregate has variable shape — a catalogue where electronics have screen_size and shoes have eu_size. It fits badly when the pattern is analytical: scanning 200 million documents to sum a field is something a columnar engine does far faster and cheaper.</p><h3 id="embedding-versus-referencing-298">Embedding versus referencing</h3><p>Embed when the child data is bounded, read with the parent, and written with the parent. Reference when it is unbounded, shared, or written on its own cadence.</p><p>The hard constraint is the 16 MB BSON document limit; an update that crosses it fails with BSONObject‐ TooLarge. The classic incident is the unbounded array: orders embedded in customer, fine for two years, then a B2B account places 40,000 orders and every write on that customer fails. Before it fails it degrades,</p><p>235</p></section><section id="page-236"><small>Page 236</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>because WiredTiger rewrites the whole document on update — a 12 MB document costs 12 MB of write amplification per $push. The fix is bucketing: one document per customer per month with a capped array, which is how time-series collections work internally.</p><h3 id="wiredtiger-and-indexes-299">WiredTiger and indexes</h3><p>WiredTiger is the storage engine: a B+ tree per collection and per index, document-level concurrency via MVCC, and block compression. Checkpoints run every 60 seconds and the journal is fsynced every 100 ms, so a crash on a standalone node loses up to 100 ms of acknowledged writes unless you write with j: true. A working set that fits the WiredTiger cache (half of RAM minus 1 GB by default) is the difference between microsecond and millisecond reads.</p><p>•</p><p>•</p><p>• Compound. Follows the equality-sort-range rule. {tenant_id: 1, created_at: -1} serves find({ten‐ ant_id}).sort({created_at: -1}) without an in-memory sort; wrong order and you hit the 32 MB in- memory sort limit and the query errors. Multikey. An index on an array indexes every element. Two array fields in one compound index is rejected, because the index would be a Cartesian product. Wildcard. {&quot;attributes.$**&quot;: 1} indexes arbitrary keys. Useful for genuinely dynamic attribute bags, expensive, and less reliably chosen by the planner than an explicit index.</p><h3 id="the-aggregation-pipeline-300">The aggregation pipeline</h3><p>Stages compose like a physical plan: $match and $project push down, $group blocks, $lookup is a nested- loop join that hurts without an index on the foreign field.</p><pre class="fde-code"><code>db.orders.aggregate([
+  { $match: { placed_at: { $gte: ISODate(&quot;2026-08-01&quot;) }, status: &quot;shipped&quot; } },
+  { $unwind: &quot;$line_items&quot; },
+  { $group: {
+      _id: { sku: &quot;$line_items.sku&quot;, day: { $dateTrunc: { date: &quot;$placed_at&quot;, unit: &quot;day&quot; } } },
+      units: { $sum: &quot;$line_items.qty&quot; },
+      revenue: { $sum: { $multiply: [&quot;$line_items.qty&quot;, &quot;$line_items.unit_price&quot;] } }
+  } },
+  { $sort: { revenue: -1 } }
+], { allowDiskUse: true, hint: { status: 1, placed_at: -1 } })</code></pre><p>$group has a 100 MB per-stage memory limit; allowDiskUse: true spills instead of erroring, at a large latency cost. If you reach for it on a production endpoint, the query belongs in the warehouse.</p><h3 id="sharding-replica-sets-read-preferences-301">Sharding, replica sets, read preferences</h3><p>A sharded cluster is config servers holding metadata, mongos routers, and shards that are themselves replica sets. Data splits by shard key into chunks (128 MB default) that the balancer migrates to even out storage.</p><p>Shard key choice is the decision you cannot cheaply undo. Monotonic keys — ObjectId _id, a timestamp — create a hot shard because all inserts land in the highest chunk. Pure hashed keys spread writes perfectly but destroy range queries. The usual answer is a compound key whose prefix matches the tenant boundary plus a high-cardinality suffix: {tenant_id: 1, order_id: 1}. Resharding exists since 5.0 but on a multi-terabyte collection it is a full rewrite. Queries containing the shard key are targeted to one shard; queries without it are scatter-gather, merged at the router, which is why a cluster gets slower as you add shards.</p><p>writeConcern: &quot;majority&quot; means the write cannot be rolled back; w: 1 means a failover can lose it. read‐ Preference: secondaryPreferred is how teams offload extract jobs, and it gives stale reads bounded by replication lag — fine nightly, wrong for read-your-writes.</p><p>236</p></section><section id="page-237"><small>Page 237</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><h3 id="change-streams-as-a-cdc-source-302">Change streams as a CDC source</h3><p>Change streams expose the oplog as a resumable, ordered cursor with a resumeToken, and are the basis of the Debezium and Kafka Connect MongoDB source connectors.</p><p>Resumability is bounded by the oplog window: if the consumer is down longer than the oplog retains, the token is invalid and you need a full re-snapshot. An update event carries only changed fields unless you set fullDocument: &quot;updateLookup&quot;, and that lookup reads the current document, so you can observe a version newer than the event; true before/after pairs need changeStreamPreAndPostImages. Delete events carry only _id.</p><p>Interview probe. You are building CDC from MongoDB into an Apache Iceberg table. What breaks first? Strong answer. Schema drift. Documents are heterogeneous, so the same logical field arrives as string, int and null, and new fields appear without a deployment. Put a data contract at the boundary: JSON Schema validation on the collection plus an explicit projection in the connector mapping a known field set to typed columns, with the remainder in a payload_json column so unknown fields are preserved but never widen the table implicitly. The secondary risk is updateLookup returning a post-image newer than the event, which forces strict per-key ordering before the merge. Red flag. Candidate says &quot;we infer the schema from the stream&quot; with no answer for what happens when inference changes a column type between micro-batches.</p><h2 id="elasticsearch-and-opensearch-internals-303">Elasticsearch and OpenSearch internals</h2><p>Elasticsearch and OpenSearch share a Lucene core, so this applies to both.</p><p>The primitive is the inverted index: per term, a sorted postings list of document IDs plus positions. Retrieval is a dictionary lookup and a list intersection, which is why an unanalysed 200-character string makes a terrible term.</p><p>Analysis runs at index time and query time, and mismatches between the two are the commonest &quot;why does my search return nothing&quot; bug. The chain is character filters, a tokenizer ( standard, keyword, ngram), then token filters (lowercase, stop, stemmer, synonym, ASCII folding). text fields are analysed; keyword fields are stored verbatim for exact match, sort and aggregation, hence the multi-field pattern title plus title.raw.</p><p>Aggregations and sorts use doc values: a column-oriented on-disk structure per segment, memory-mapped and served from the page cache. That is why aggregating a field with doc_values: false fails and why ag‐ gregating a text field needs fielddata, a heap-eating trap.</p><p>A shard is a Lucene index; a Lucene index is a set of immutable segments. Writes land in an in-memory buffer plus the translog. Every index.refresh_interval (1 s) the buffer becomes a searchable segment — that is &quot;near real time&quot;, and each refresh creates a segment that must later be merged. Bulk-loading with re‐ fresh_interval: -1 and zero replicas, then restoring both, is a standard 2-3x speedup. Durability comes from the translog, fsynced every 5 s by default; index.translog.durability: request makes it per-request and slower. Background merges combine segments and reclaim space from deletes, which are only tombstones until merged.</p><p>Sizing rules that survive questioning: shards of 10-50 GB, under roughly 20 shards per GB of heap per node, and heap capped near 30 GB to keep compressed object pointers.</p><p>Mapping explosion is the other classic failure: dynamic mapping over unbounded key names grows the mapping until cluster-state updates saturate the master. Defences are index.mapping.total_fields.limit (default 1000), dynamic: strict or false on the risky subtree, and the flattened type, which indexes a whole object as key-value pairs at the cost of per-field analysis.</p><p>237</p></section><section id="page-238"><small>Page 238</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><h3 id="query-and-aggregation-semantics-304">Query and aggregation semantics</h3><p>term matches the exact indexed token; match runs the query string through the same analyser. Searching a text field with term: &quot;New York&quot; returns nothing, because the indexed tokens are new and york.</p><p>Relevance is BM25: a term&#x27;s contribution rises with term frequency (saturating, unlike raw TF-IDF), rises with inverse document frequency, and falls as the document exceeds average length. Scoring is per-shard, so document frequencies are local.</p><p>Clauses in filter and must_not context do not score, so the bitsets are cacheable in the node query cache once a filter is used often enough. Rule: everything deterministic goes in filter, only real text goes in must.</p><pre class="fde-code"><code>{
+  &quot;query&quot;: { &quot;bool&quot;: {</code></pre><p>&quot;must&quot;: [{ &quot;match&quot;: { &quot;message&quot;: &quot;connection reset&quot; } }],</p><pre class="fde-code"><code>    &quot;filter&quot;: [{ &quot;range&quot;: { &quot;@timestamp&quot;: { &quot;gte&quot;: &quot;now-24h&quot; } } }]
+  } },
+  &quot;size&quot;: 0,
+  &quot;aggs&quot;: { &quot;hosts&quot;: {
+    &quot;terms&quot;: { &quot;field&quot;: &quot;host.keyword&quot;, &quot;size&quot;: 20, &quot;shard_size&quot;: 200 },
+    &quot;aggs&quot;: { &quot;users&quot;: { &quot;cardinality&quot;: { &quot;field&quot;: &quot;user_id&quot; } } }
+  } }
+}</code></pre><p>The aggregation framework resembles GROUP BY and differs in ways that bite. A terms aggregation is approx‐ imate: each shard returns its top shard_size buckets and the coordinator merges, so a globally 21st-ranked bucket can vanish; doc_count_error_upper_bound quantifies it. cardinality is HyperLogLog++, exact be‐ low precision_threshold (max 40000) then roughly 1-3 percent error, and percentiles uses t-digest. There is no join.</p><p>Interview probe. Your terms aggregation over 60 shards disagrees with the warehouse. Why? Strong answer. Two independent causes. Buckets are approximate because of per-shard top-N merging — raise shard_size or use a composite aggregation to paginate exhaustively. And cardinality is HyperLogLog, so distinct counts carry a few percent error by design. If the number must reconcile with finance, Elasticsearch is the wrong system for that metric. Red flag. Candidate insists the aggregations are exact and hunts for a bug in the ingest pipeline.</p><h3 id="where-it-belongs-and-where-it-does-not-305">Where it belongs, and where it does not</h3><p>Legitimately good: log and event search over a recent window, faceted exploration, autocomplete, geo, anything where relevance ranking is the product. Misused as a warehouse: teams push billions of rows in because the dashboards are pretty, then meet the cost profile. Elasticsearch keeps the inverted index, doc val‐ ues, _source and often a keyword copy of every field, so a footprint of 1.1x to 2x raw JSON is normal against roughly 0.1x for Parquet with Zstd, and it is priced per node-hour, not per byte scanned.</p><p>Index lifecycle management is the cost control, ageing data through tiers. Tier Hardware Role Trade-off Hot NVMe SSD, high CPU Writes and recent search Most expensive per GB Warm Dense SSD, read-only Force-merged to one segment Slower, cheaper Cold Searchable snapshots Rare queries, data on object storage Seconds-level latency Frozen Object storage plus cache Compliance retention Minutes per query 238</p></section><section id="page-239"><small>Page 239</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>Mappings are additive only, so a mapping change on a large index cannot be done in place: you cannot turn text into keyword. Create orders-v3 with the new mapping, _reindex from orders-v2 with slices: auto and a throttle so live ingest is not starved, replay the tail from Kafka to close the gap, then atomically swap the alias orders-read. Aliases are why this is zero-downtime, and why applications never point at a concrete index name.</p><h2 id="redis-306">Redis</h2><p>Redis is a single-threaded in-memory data-structure server. The single thread is a feature: every command is atomic, so INCR, SETNX and Lua scripts give primitives that are painful elsewhere. It is also the hazard — KEYS * on 40 million keys or an O(N) Lua script stalls every client for seconds. Redis 6+ threads network I/O only; execution is still one thread per shard. Structure Key operation cost Pipeline it enables String O(1) get/set, atomic INCR Cache entries, counters, rate limits Hash O(1) field access Partial object updates, no blob rewrite List O(1) push/pop at ends FIFO queue, capped activity log Set O(1) membership Dedup, seen-event-id checks Sorted set O(log N) insert and range Leaderboards, sliding-window rate limits Bitmap O(1) bit ops Daily active users, one bit per user id HyperLogLog O(1) add Distinct counts, ~0.81 percent error in 12 KB Stream O(1) append Append-only log with consumer groups Persistence: RDB is a periodic fork-and-snapshot, compact and fast to restore, losing everything since the last snapshot. AOF appends write commands; appendfsync everysec loses up to a second, always costs an fsync per write. Redis is not a system of record — replication is asynchronous and a Sentinel failover can promote a replica that missed acknowledged writes.</p><p>With maxmemory set, maxmemory-policy decides behaviour: noeviction errors on write (correct for a queue, wrong for a cache), allkeys-lru, allkeys-lfu (better under skew with occasional scans), and the volatile-* policies, which only evict keys carrying a TTL. Redis LRU is sampled, not exact.</p><p>Redis Cluster shards into 16384 hash slots by CRC16(key) mod 16384. Multi-key commands require one slot, which is what hash tags are for: {user:42}:profile and {user:42}:sessions co-locate.</p><p>Redis Streams with consumer groups make a credible lightweight queue: XADD appends, XREADGROUP delivers and records a pending entry, XACK clears it, XAUTOCLAIM reassigns entries from dead consumers. Choose it over Kafka when volume is modest and retention short; choose Kafka for multi-day retention and replay.</p><p>Interview probe. Redis p99 jumped from 1 ms to 400 ms with CPU at 30 percent and no memory pressure. Where do you look? Strong answer. Not throughput, a blocking event. SLOWLOG GET for O(N) commands or a large Lua script; a background RDB fork copy-on-writing a large heap; or a mass-expiry cliff where many keys share a TTL. Fixes are jittered TTLs, SCAN instead of KEYS, and snapshotting on a replica. Red flag. Candidate proposes adding replicas. Replicas do not help write latency or head-of-line blocking on one thread.</p><p>239</p></section><section id="page-240"><small>Page 240</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><h2 id="caching-as-a-design-topic-307">Caching as a design topic</h2><p>Pattern Cache writer Consistency Use when Cache-aside Application Stale until TTL or invalidation Default; read-heavy, staleness tolerant Read-through Loader in cache layer Same as cache-aside One code path, shared loader Write-through Cache on every write Strong between cache and store Writes rare relative to reads Write-behind Cache, flushed async Loss window on cache failure Write-heavy counters or metrics Refresh-ahead Background refresher Bounded staleness Small hot key set, predictable access TTL selection is arithmetic. Origin load is qps * miss_rate. A key requested 1000 times per second with a 60 s TTL sends the origin roughly one request per minute — a 99.9 percent hit rate. Halving the TTL doubles origin load and barely moves the hit rate. That asymmetry is why long TTLs plus explicit invalidation beat short TTLs.</p><p>Cache stampede is the failure mode: a hot key expires, N concurrent requests miss, and N identical queries hit the database. Three fixes, usually combined: a distributed lock so one requester recomputes while others serve stale; probabilistic early expiry, where each reader recomputes early with probability rising as expiry nears; and in-process request coalescing so one node makes one origin call.</p><pre class="fde-code"><code>import math, random, time
 from typing import Any, Callable
+
 def get_with_early_refresh(
-r, key: str, loader: Callable[[], Any], ttl: int = 300, beta: float = 1.0
+    r, key: str, loader: Callable[[], Any], ttl: int = 300, beta: float = 1.0
 ) -&gt; Any:
-entry= r.hgetall(key)
-if entry:
-expires_at= float(entry[b&quot;expires_at&quot;])
-delta = float(entry[b&quot;compute_ms&quot;]) / 1000.0
-# XFetch: recompute early with probability that grows as expiry approaches
-if time.time() - delta * beta * math.log(random.random()) &lt; expires_at:
-return entry[b&quot;value&quot;]
-if not r.set(f&quot;lock:{key}&quot;
-, &quot;1&quot;, nx=True, px=5000):
-return entry[b&quot;value&quot;] if entry else loader() # serve stale, avoid the herd
-started = time.perf_counter()
-value = loader()
-r.hset(key, mapping={
-&quot;value&quot;: value,
-&quot;expires_at&quot;: time.time() + ttl,
-&quot;compute_ms&quot;: (time.perf_counter() - started) * 1000,
-})
-r.expire(key, ttl * 2) # physical TTL outlives logical TTL, so stale reads stay possible
-r.delete(f&quot;lock:{key}&quot;)
-return value
-240</p></section><section id="page-241"><small>Page 241</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-AppNodeA AppNodeB Redis Postgres
-HGETALL profile
-_
-42
-logically expired
-SET lock
-_profile
-_
-42 NX PX 5000
-lock acquired
-HGETALL profile
-42
-_
-logically expired
-SET lock
-_profile
-_
-42 NX PX 5000
-lock refused
-serve stale value
-SELECT profile row
-fresh row
-HSET profile
-_
-42 with new expires
-_
-at
-DEL lock
-_profile
-42
-_
-Figure 9.2 — Caching as a design topic
-Invalidation is hard because it is a distributed transaction you refuse to pay for. The database write and the
-cache delete can partially fail, and even ordered correctly a reader that missed earlier can write a stale value
-after the deleter removed it. Mitigations are delete-after-write plus a short delayed second delete, versioned
-keys ( profile:42:v7, where bumping the version makes old entries unreachable and evictable), or driving
-invalidation from the database&#x27;s CDC stream — propose the last one in a data-engineering interview, because
-it makes invalidation ordered and replayable.
-Negative caching matters too: cache the &quot;not found&quot; answer under a distinct sentinel with a short TTL, or
-every lookup of a non-existent key is a guaranteed origin hit. And note the arithmetic under failure: if a cache
-at 95 percent hit rate disappears, origin load rises 20x, not 5 percent.
-Interview probe. Your Redis cluster fails over and the database immediately saturates. What did the design get
-wrong? Strong answer. The cache was load-bearing at a hit rate the origin could never absorb. The fix is layered:
-an in-process L1 with a few seconds of TTL, per-node request coalescing, a concurrency limiter on the origin so
-excess requests fail fast instead of queueing, and warming the new cluster from a snapshot rather than from user
-traffic. Red flag. Candidate answers &quot;add more Redis replicas&quot; without acknowledging the origin has no
-admission control.
-241</p></section><section id="page-242"><small>Page 242</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-</p><h3 id="time-series-databases-308">Time-series databases</h3><p>
-Time-series data is a narrow workload with a wide market. Writes are append-only and roughly time-ordered,
-rows are small and identical in shape, reads are range scans over one window filtered by a few tags, and old
-data decays on a schedule. General-purpose engines cope badly: a B-tree on (metric_id, ts) churns the buf‐
-fer pool once the table exceeds memory, and VACUUM works a table that never updates.
-Three storage tricks do most of the work.
-Delta-of-delta timestamp encoding. Scrape intervals are regular, so deltas are all 15000 ms and second-order
-deltas are zero. Gorilla-style encoders emit a zero second-order delta as one bit — roughly 1.5 bits per
-timestamp instead of 64.
-Gorilla XOR float compression. Consecutive values of a slow-moving gauge share most of their IEEE-754
-bits. XOR current with previous; if zero, emit one bit, otherwise emit the leading-zero count and the
-meaningful window, reusing the previous window when it fits. CPU and temperature land near 1-2 bytes per
-sample.
-Columnar chunking by time window. Data is partitioned into immutable chunks over a fixed span — two
-hours in Prometheus, configurable in Timescale — each column-wise with its own index and min/max
-metadata. A last-hour query touches one chunk, retention is a chunk drop rather than a DELETE, and back‐
-ground compaction is where downsampling hooks in.
-The defining risk is cardinality. A series is identified by its full label set, so adding user_id to http_re‐
-quests_total{service, endpoint, status, pod} creates millions of series, each with an index entry, chunk
-header and compression stream. This is the cardinality bomb.
-Engine Model Strength Where it breaks
-Prometheus Pull scrape, local TSDB Zero-dependency ops, best alerting Single node, memory tracks series
-VictoriaMetrics Prometheus-compatible 3-7x lower memory per series MetricsQL dialect differences
-InfluxDB 3.x Parquet on object storage Storage economics, event telemetry Incompatible major versions
-TimescaleDB Postgres extension Full SQL, joins, transactions One primary for writes
-ClickHouse Columnar OLAP Huge ingest, doubles as analytics You build retention and rollups
-TimescaleDB matters when metrics must join business data. A hypertable shards transparently into chunks by
-a time column while you write plain SQL. A continuous aggregate is an incrementally maintained view of
-per-bucket partials, refreshing only buckets touched since the last run.
-SELECT create_hypertable(&#x27;device_telemetry&#x27;, by_range(&#x27;ts&#x27;, INTERVAL &#x27;1 day&#x27;));
+    entry= r.hgetall(key)
+    if entry:
+        expires_at= float(entry[b&quot;expires_at&quot;])
+        delta = float(entry[b&quot;compute_ms&quot;]) / 1000.0
+        # XFetch: recompute early with probability that grows as expiry approaches
+        if time.time() - delta * beta * math.log(random.random()) &lt; expires_at:
+            return entry[b&quot;value&quot;]
+    if not r.set(f&quot;lock:{key}&quot;
+                              , &quot;1&quot;, nx=True, px=5000):
+        return entry[b&quot;value&quot;] if entry else loader() # serve stale, avoid the herd
+    started = time.perf_counter()
+    value = loader()
+    r.hset(key, mapping={
+        &quot;value&quot;: value,
+        &quot;expires_at&quot;: time.time() + ttl,
+        &quot;compute_ms&quot;: (time.perf_counter() - started) * 1000,
+    })
+    r.expire(key, ttl * 2) # physical TTL outlives logical TTL, so stale reads stay possible
+    r.delete(f&quot;lock:{key}&quot;)
+    return value</code></pre><p>240</p></section><section id="page-241"><small>Page 241</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>AppNodeA AppNodeB Redis Postgres</p><p>HGETALL profile _ 42</p><p>logically expired</p><p>SET lock _profile _ 42 NX PX 5000</p><p>lock acquired</p><p>HGETALL profile 42 _</p><p>logically expired</p><p>SET lock _profile _ 42 NX PX 5000</p><p>lock refused</p><p>serve stale value</p><p>SELECT profile row</p><p>fresh row</p><p>HSET profile _ 42 with new expires _ at</p><p>DEL lock _profile 42 _</p><p>Figure 9.2 — Caching as a design topic</p><p>Invalidation is hard because it is a distributed transaction you refuse to pay for. The database write and the cache delete can partially fail, and even ordered correctly a reader that missed earlier can write a stale value after the deleter removed it. Mitigations are delete-after-write plus a short delayed second delete, versioned keys ( profile:42:v7, where bumping the version makes old entries unreachable and evictable), or driving invalidation from the database&#x27;s CDC stream — propose the last one in a data-engineering interview, because it makes invalidation ordered and replayable.</p><p>Negative caching matters too: cache the &quot;not found&quot; answer under a distinct sentinel with a short TTL, or every lookup of a non-existent key is a guaranteed origin hit. And note the arithmetic under failure: if a cache at 95 percent hit rate disappears, origin load rises 20x, not 5 percent.</p><p>Interview probe. Your Redis cluster fails over and the database immediately saturates. What did the design get wrong? Strong answer. The cache was load-bearing at a hit rate the origin could never absorb. The fix is layered: an in-process L1 with a few seconds of TTL, per-node request coalescing, a concurrency limiter on the origin so excess requests fail fast instead of queueing, and warming the new cluster from a snapshot rather than from user traffic. Red flag. Candidate answers &quot;add more Redis replicas&quot; without acknowledging the origin has no admission control.</p><p>241</p></section><section id="page-242"><small>Page 242</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><h2 id="time-series-databases-308">Time-series databases</h2><p>Time-series data is a narrow workload with a wide market. Writes are append-only and roughly time-ordered, rows are small and identical in shape, reads are range scans over one window filtered by a few tags, and old data decays on a schedule. General-purpose engines cope badly: a B-tree on (metric_id, ts) churns the buf‐ fer pool once the table exceeds memory, and VACUUM works a table that never updates.</p><p>Three storage tricks do most of the work.</p><p>Delta-of-delta timestamp encoding. Scrape intervals are regular, so deltas are all 15000 ms and second-order deltas are zero. Gorilla-style encoders emit a zero second-order delta as one bit — roughly 1.5 bits per timestamp instead of 64.</p><p>Gorilla XOR float compression. Consecutive values of a slow-moving gauge share most of their IEEE-754 bits. XOR current with previous; if zero, emit one bit, otherwise emit the leading-zero count and the meaningful window, reusing the previous window when it fits. CPU and temperature land near 1-2 bytes per sample.</p><p>Columnar chunking by time window. Data is partitioned into immutable chunks over a fixed span — two hours in Prometheus, configurable in Timescale — each column-wise with its own index and min/max metadata. A last-hour query touches one chunk, retention is a chunk drop rather than a DELETE, and back‐ ground compaction is where downsampling hooks in.</p><p>The defining risk is cardinality. A series is identified by its full label set, so adding user_id to http_re‐ quests_total{service, endpoint, status, pod} creates millions of series, each with an index entry, chunk header and compression stream. This is the cardinality bomb. Engine Model Strength Where it breaks Prometheus Pull scrape, local TSDB Zero-dependency ops, best alerting Single node, memory tracks series VictoriaMetrics Prometheus-compatible 3-7x lower memory per series MetricsQL dialect differences InfluxDB 3.x Parquet on object storage Storage economics, event telemetry Incompatible major versions TimescaleDB Postgres extension Full SQL, joins, transactions One primary for writes ClickHouse Columnar OLAP Huge ingest, doubles as analytics You build retention and rollups TimescaleDB matters when metrics must join business data. A hypertable shards transparently into chunks by a time column while you write plain SQL. A continuous aggregate is an incrementally maintained view of per-bucket partials, refreshing only buckets touched since the last run.</p><pre class="fde-code"><code>SELECT create_hypertable(&#x27;device_telemetry&#x27;, by_range(&#x27;ts&#x27;, INTERVAL &#x27;1 day&#x27;));
+
 CREATE MATERIALIZED VIEW device_telemetry_5m
 WITH (timescaledb.continuous) AS
 SELECT time_bucket(INTERVAL &#x27;5 minutes&#x27;, ts) AS bucket,
-device_id,
-AVG(temp_c) AS temp_avg,
-MAX(temp_c) AS temp_max,
-COUNT(*) AS sample_count FROM device_telemetry
-GROUP BY bucket, device_id;
--- lets a coarser rollup re-weight the average correctly
+       device_id,
+       AVG(temp_c) AS temp_avg,
+       MAX(temp_c) AS temp_max,</code></pre><p>COUNT(*) AS sample_count FROM device_telemetry</p><pre class="fde-code"><code>GROUP BY bucket, device_id;
+                                     -- lets a coarser rollup re-weight the average correctly
+
 SELECT add_continuous_aggregate_policy(&#x27;device_telemetry_5m&#x27;,
-start_offset =&gt; INTERVAL &#x27;3 hours&#x27;,
-end_offset =&gt; INTERVAL &#x27;10 minutes&#x27;, -- never refresh buckets still taking writes
-schedule_interval =&gt; INTERVAL &#x27;5 minutes&#x27;);
-242</p></section><section id="page-243"><small>Page 243</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-Two details there are what interviewers look for. sample_count is what makes rolling 5-minute buckets into
-hourly buckets correct, because averaging averages is wrong when bucket counts differ. end_offset exists be‐
-cause materialising a bucket still receiving late data yields a value that silently disagrees with the raw table.
-</p><h3 id="downsampling-and-retention-worked-309">Downsampling and retention, worked</h3><p>
-Take 200,000 active series at a 15s scrape: 5,760 samples per series per day, roughly 1.15 billion daily. At 1.5-2
-bytes per compressed sample that is about 2 GB per day, so 15 days of raw is roughly 30 GB.
-Now the naive rollup: 5-minute aggregates for 13 months. That is 288 buckets per series per day holding min,
-max, sum and count — about 230 million values daily, roughly 0.5 GB per day, roughly 200 GB for 400 days.
-The rollup is seven times larger than the tier it was meant to relieve.
-Downsampling compresses the time axis and does nothing to the series axis, and the series axis dominates.
-Long retention needs cardinality reduction: at the hourly tier drop pod, instance and container_id and
-re-aggregate. Those labels are usually what turn 4,000 logical series into 200,000, and 4,000 hourly series
-with four aggregates is under a megabyte a day.
-A defensible policy: raw 15s for 15 days for incident debugging, 5-minute full cardinality for 90 days for
-capacity work, 1-hour reduced cardinality for 5 years for SLO history. Put the dropped-label list in the rule so
-nobody reverse-engineers it later.
-Interview probe. A Prometheus server stable for a year now OOM-kills every few hours after a deploy, with no
-scrape config change. What happened and how do you confirm it? Strong answer. Someone added an unboun‐
-ded label — request ID, customer ID, a URL path containing IDs, an error string. Head memory tracks active
-series almost linearly. Confirm with prometheus_tsdb_head_series over time, then topk(20, count by (__‐
-name__)({__name__=~&quot;.+&quot;})) and the TSDB status page for the worst label values. Remediate with met‐
-ric_relabel_configs at scrape time, then fix the instrumentation. The structural fix is a per-team cardinality
-budget enforced in CI. Red flag. Candidate adds RAM or shortens retention. Retention barely affects head
-memory, and doubling RAM buys weeks until the next label lands.
-</p><h3 id="graph-databases-310">Graph databases</h3><p>
-A property graph stores nodes and typed directed edges carrying property maps. RDF stores subject-predic‐
-ate-object triples with globally addressable IRIs, queried in SPARQL, and is right when you need shared
-vocabularies and cross-organisation federation: ontologies, life sciences, regulatory reference data. Nearly
-every internal engineering case is a property graph.
-The technical claim is index-free adjacency. Each node holds direct pointers to its incident edges, so one hop
-is a pointer dereference, roughly constant in graph size. A relational hop costs an index probe plus a planner
-selectivity estimate, and those estimates go badly wrong past two levels of a recursive CTE, producing plan
-flips. The gap is negligible at two hops and decisive at four or more.
-MATCH path= shortestPath(
-(a:Account {account_id: &#x27;ACC-10482&#x27;})-[:REFERRED*1..6]-&gt;(b:Account {account_id: &#x27;ACC-77310&#x27;})
+    start_offset =&gt; INTERVAL &#x27;3 hours&#x27;,</code></pre><p>end_offset =&gt; INTERVAL &#x27;10 minutes&#x27;, -- never refresh buckets still taking writes</p><pre class="fde-code"><code>    schedule_interval =&gt; INTERVAL &#x27;5 minutes&#x27;);</code></pre><p>242</p></section><section id="page-243"><small>Page 243</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>Two details there are what interviewers look for. sample_count is what makes rolling 5-minute buckets into hourly buckets correct, because averaging averages is wrong when bucket counts differ. end_offset exists be‐ cause materialising a bucket still receiving late data yields a value that silently disagrees with the raw table.</p><h3 id="downsampling-and-retention-worked-309">Downsampling and retention, worked</h3><p>Take 200,000 active series at a 15s scrape: 5,760 samples per series per day, roughly 1.15 billion daily. At 1.5-2 bytes per compressed sample that is about 2 GB per day, so 15 days of raw is roughly 30 GB.</p><p>Now the naive rollup: 5-minute aggregates for 13 months. That is 288 buckets per series per day holding min, max, sum and count — about 230 million values daily, roughly 0.5 GB per day, roughly 200 GB for 400 days. The rollup is seven times larger than the tier it was meant to relieve.</p><p>Downsampling compresses the time axis and does nothing to the series axis, and the series axis dominates. Long retention needs cardinality reduction: at the hourly tier drop pod, instance and container_id and re-aggregate. Those labels are usually what turn 4,000 logical series into 200,000, and 4,000 hourly series with four aggregates is under a megabyte a day.</p><p>A defensible policy: raw 15s for 15 days for incident debugging, 5-minute full cardinality for 90 days for capacity work, 1-hour reduced cardinality for 5 years for SLO history. Put the dropped-label list in the rule so nobody reverse-engineers it later.</p><p>Interview probe. A Prometheus server stable for a year now OOM-kills every few hours after a deploy, with no scrape config change. What happened and how do you confirm it? Strong answer. Someone added an unboun‐ ded label — request ID, customer ID, a URL path containing IDs, an error string. Head memory tracks active series almost linearly. Confirm with prometheus_tsdb_head_series over time, then topk(20, count by (__‐ name__)({__name__=~&quot;.+&quot;})) and the TSDB status page for the worst label values. Remediate with met‐ ric_relabel_configs at scrape time, then fix the instrumentation. The structural fix is a per-team cardinality budget enforced in CI. Red flag. Candidate adds RAM or shortens retention. Retention barely affects head memory, and doubling RAM buys weeks until the next label lands.</p><h2 id="graph-databases-310">Graph databases</h2><p>A property graph stores nodes and typed directed edges carrying property maps. RDF stores subject-predic‐ ate-object triples with globally addressable IRIs, queried in SPARQL, and is right when you need shared vocabularies and cross-organisation federation: ontologies, life sciences, regulatory reference data. Nearly every internal engineering case is a property graph.</p><p>The technical claim is index-free adjacency. Each node holds direct pointers to its incident edges, so one hop is a pointer dereference, roughly constant in graph size. A relational hop costs an index probe plus a planner selectivity estimate, and those estimates go badly wrong past two levels of a recursive CTE, producing plan flips. The gap is negligible at two hops and decisive at four or more.</p><pre class="fde-code"><code>MATCH path= shortestPath(
+  (a:Account {account_id: &#x27;ACC-10482&#x27;})-[:REFERRED*1..6]-&gt;(b:Account {account_id: &#x27;ACC-77310&#x27;})
 )
 WHERE ALL(r IN relationships(path) WHERE r.created_at &gt;= date(&#x27;2026-01-01&#x27;))
-RETURN [n IN nodes(path) | n.account_id] AS chain, length(path) AS hops;
-Neo4j with Cypher is the default, and Cypher is the basis of ISO GQL so the syntax transfers. Amazon Neptune
-is the managed option, speaking openCypher, Gremlin and SPARQL, chosen for operations rather than raw
-speed.
-243</p></section><section id="page-244"><small>Page 244</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-Most &quot;graph problems&quot; in data engineering are not. Two-hop lookups are joins, fixed-depth hierarchy rollups
-are recursive CTEs, and connected components, PageRank and label propagation over a billion edges belong in
-Spark GraphFrames, which wins on throughput because the work parallelises and the graph need not stay res‐
-ident.
-A real graph database is justified when at least two hold: traversals are interactive with a p99 under about 100
-ms; depth is data-dependent; the query needs path semantics such as shortest path or cycle detection; the
-schema is heterogeneous with dozens of edge types; and the graph fits a small cluster, typically single-digit
-billions of edges.
-Interview probe. Fraud wants &quot;find rings of accounts sharing devices or payment instruments.&quot; Do you buy a
-graph database? Strong answer. Separate detection from investigation. Detection is batch connected compon‐
-ents over an account-account edge list derived from shared fingerprints and instruments — GraphFrames on the
-existing Spark cluster, nightly, no new store. Investigation is an analyst expanding outward from a flagged account
-with sub-second variable-depth filters, a genuine graph workload over a small graph because it holds only flagged
-subgraphs. So Spark for detection, and a graph database of tens of millions of edges loaded from that output for
-investigation. Red flag. Candidate designs a cluster holding all accounts and transactions with no answer for how
-it stays in sync with the source of truth.
-</p><h3 id="vector-databases-and-similarity-search-311">Vector databases and similarity search</h3><p>
-The unit of storage is an embedding: a fixed-length float vector, commonly 384 to 1,536 dimensions, plus an
-ID and metadata. At float32, 1,536 dimensions is 6 KB, so 50 million vectors is roughly 300 GB of raw floats
-before index overhead — memory, not disk, if you want low latency.
-Distance metrics. Cosine measures angle only, correct when magnitude is meaningless, which is normal for
-text encoders. Dot product ranks by angle and magnitude together, correct for two-tower recommenders
-where magnitude encodes popularity. L2 suits Euclidean-trained embeddings and ranks identically to cosine on
-unit-normalised vectors. Use what the model was trained with; a mismatch gives plausible, quietly wrong
-results, which is worse than an error.
-Exact k-NN is a full scan — correct, and fine to a few hundred thousand vectors per shard with SIMD. Beyond
-that you trade recall for latency.
-Index Mechanism Recall Latency Memory Build cost
-Flat SIMD full scan 1.00 Linear in N 1x vectors None
-IVF-Flat k-means cells, probe
-nprobe
-0.90-0.98 Low at high nprobe 1x vectors Training
-pass
-HNSW Layered small-world graph 0.95-0.99 Lowest at high recall 1.3-2x vec‐
-tors
-Highest
-IVF-PQ IVF plus product quantisa‐
-tion
-0.70-0.90, better with
-rerank
-Low 10-30x smal‐
-ler
-Training
-pass
-DiskANN Vamana graph on SSD 0.92-0.98 Single-digit ms on
-NVMe
-Small RAM Very high
-HNSW is the default. It builds a hierarchy of proximity graphs, sparse and long-range at the top, dense below,
-and search descends greedily. M is neighbours per node — higher means better recall and more memory,
-useful band 16 to 48, fixed at build. ef_construction is build-time search width, typically 100-400, costing
-build time only. ef_search is the runtime candidate list, typically 40-200, and is the recall-versus-latency dial.
-244</p></section><section id="page-245"><small>Page 245</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-Filtering is the hard part. Real queries are &quot;nearest neighbours where tenant_id = 42 AND status = &#x27;act‐
-ive&#x27;&quot;. Post-filtering takes ANN top-k then discards non-matches, so a selective filter returns three rows when
-you asked for fifty, and over-fetching 10x degrades unpredictably. Pre-filtering restricts the search to a
-matching ID set, which is correct but breaks graph connectivity: a traversal confined to allowed nodes may
-never reach the true neighbourhood. Production systems traverse the full graph while collecting only allowed
-nodes, falling back to brute force when the allow-list is small. Hard multi-tenancy is best solved structurally,
-one partition per tenant, so filtering becomes routing.
-CREATE INDEX doc_chunk_emb_hnsw ON doc_chunk
-USING hnsw (embedding vector_cosine_ops)
-WITH (m = 24, ef_construction= 200)
-WHERE is_active; -- partial index keeps dead chunks out of the graph
-SET hnsw.ef_search= 100;
+RETURN [n IN nodes(path) | n.account_id] AS chain, length(path) AS hops;</code></pre><p>Neo4j with Cypher is the default, and Cypher is the basis of ISO GQL so the syntax transfers. Amazon Neptune is the managed option, speaking openCypher, Gremlin and SPARQL, chosen for operations rather than raw speed.</p><p>243</p></section><section id="page-244"><small>Page 244</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>Most &quot;graph problems&quot; in data engineering are not. Two-hop lookups are joins, fixed-depth hierarchy rollups are recursive CTEs, and connected components, PageRank and label propagation over a billion edges belong in Spark GraphFrames, which wins on throughput because the work parallelises and the graph need not stay res‐ ident.</p><p>A real graph database is justified when at least two hold: traversals are interactive with a p99 under about 100 ms; depth is data-dependent; the query needs path semantics such as shortest path or cycle detection; the schema is heterogeneous with dozens of edge types; and the graph fits a small cluster, typically single-digit billions of edges.</p><p>Interview probe. Fraud wants &quot;find rings of accounts sharing devices or payment instruments.&quot; Do you buy a graph database? Strong answer. Separate detection from investigation. Detection is batch connected compon‐ ents over an account-account edge list derived from shared fingerprints and instruments — GraphFrames on the existing Spark cluster, nightly, no new store. Investigation is an analyst expanding outward from a flagged account with sub-second variable-depth filters, a genuine graph workload over a small graph because it holds only flagged subgraphs. So Spark for detection, and a graph database of tens of millions of edges loaded from that output for investigation. Red flag. Candidate designs a cluster holding all accounts and transactions with no answer for how it stays in sync with the source of truth.</p><h2 id="vector-databases-and-similarity-search-311">Vector databases and similarity search</h2><p>The unit of storage is an embedding: a fixed-length float vector, commonly 384 to 1,536 dimensions, plus an ID and metadata. At float32, 1,536 dimensions is 6 KB, so 50 million vectors is roughly 300 GB of raw floats before index overhead — memory, not disk, if you want low latency.</p><p>Distance metrics. Cosine measures angle only, correct when magnitude is meaningless, which is normal for text encoders. Dot product ranks by angle and magnitude together, correct for two-tower recommenders where magnitude encodes popularity. L2 suits Euclidean-trained embeddings and ranks identically to cosine on unit-normalised vectors. Use what the model was trained with; a mismatch gives plausible, quietly wrong results, which is worse than an error.</p><p>Exact k-NN is a full scan — correct, and fine to a few hundred thousand vectors per shard with SIMD. Beyond that you trade recall for latency. Index Mechanism Recall Latency Memory Build cost Flat SIMD full scan 1.00 Linear in N 1x vectors None IVF-Flat k-means cells, probe nprobe 0.90-0.98 Low at high nprobe 1x vectors Training pass HNSW Layered small-world graph 0.95-0.99 Lowest at high recall 1.3-2x vec‐ tors Highest IVF-PQ IVF plus product quantisa‐ tion 0.70-0.90, better with rerank Low 10-30x smal‐ ler Training</p><p>pass DiskANN Vamana graph on SSD 0.92-0.98 Single-digit ms on NVMe Small RAM Very high HNSW is the default. It builds a hierarchy of proximity graphs, sparse and long-range at the top, dense below, and search descends greedily. M is neighbours per node — higher means better recall and more memory, useful band 16 to 48, fixed at build. ef_construction is build-time search width, typically 100-400, costing build time only. ef_search is the runtime candidate list, typically 40-200, and is the recall-versus-latency dial.</p><p>244</p></section><section id="page-245"><small>Page 245</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>Filtering is the hard part. Real queries are &quot;nearest neighbours where tenant_id = 42 AND status = &#x27;act‐ ive&#x27;&quot;. Post-filtering takes ANN top-k then discards non-matches, so a selective filter returns three rows when you asked for fifty, and over-fetching 10x degrades unpredictably. Pre-filtering restricts the search to a matching ID set, which is correct but breaks graph connectivity: a traversal confined to allowed nodes may never reach the true neighbourhood. Production systems traverse the full graph while collecting only allowed nodes, falling back to brute force when the allow-list is small. Hard multi-tenancy is best solved structurally, one partition per tenant, so filtering becomes routing.</p><pre class="fde-code"><code>CREATE INDEX doc_chunk_emb_hnsw ON doc_chunk
+    USING hnsw (embedding vector_cosine_ops)
+    WITH (m = 24, ef_construction= 200)</code></pre><p>WHERE is_active; -- partial index keeps dead chunks out of the graph</p><pre class="fde-code"><code>SET hnsw.ef_search= 100;
+
 SELECT chunk_id, 1 - (embedding &lt;=&gt; :query_vec) AS cosine_similarity
 FROM doc_chunk
-WHERE is_active AND tenant_id= 42
-ORDER BY embedding &lt;=&gt; :query_vec -- must match the index opclass or the index is skipped
-LIMIT 20;
-pgvector is the correct default under roughly 10 million vectors: transactional consistency with your metadata,
-real SQL filtering, one fewer store. Milvus handles billions with separated compute and storage, Qdrant has
-the strongest filtered search, Weaviate bundles inference and hybrid BM25-plus-vector fusion, and Pinecone is
-fully managed. OpenSearch adds k-NN fields to an engine you may already run; ClickHouse does high-
-throughput brute-force distance when similarity is one filter inside an analytical query.
-HNSW build is roughly O(N log N) with a large constant; ten million 768-dimension vectors takes tens of
-minutes to hours on one machine. Deletes are almost universally soft — a tombstoned node stays in the graph
-and is filtered at read time — so a high-churn corpus degrades until compaction, and updates are delete-plus-
-insert. Freshness comes from an in-memory brute-force buffer of recent writes searched in parallel and
-merged, exactly the LSM pattern; 5% daily churn wants a segmented index with background merge, not a
-nightly rebuild.
-Interview probe. Offline recall is 0.97 but users say quality dropped after you enabled metadata filtering. What is
-happening? Strong answer. Recall was measured unfiltered. With post-filtering, a selective predicate means the
-index top-k holds few matching rows, so results come from a truncated candidate pool; effective recall against
-filtered ground truth can fall below 0.5 while unfiltered recall is unchanged. Re-measure per selectivity bucket
-against a brute-force baseline on the filtered set. Fix with filtered graph traversal, ef_search scaled by selectivity,
-partitioning on the dominant filter key, and exact scan when the allow-list is small. Red flag. Candidate says &quot;raise
-ef_search&quot; and stops, not recognising that unfiltered recall does not predict filtered behaviour.
-</p><h3 id="object-storage-as-the-database-312">Object storage as the database</h3><p>
-Sometimes the answer is none of the above. Parquet on object storage plus a table format (Iceberg or Delta
-Lake) plus a query engine wins when access is scan-heavy over large ranges, latency tolerance is seconds,
-concurrency is tens rather than tens of thousands of QPS, and writes are batch or micro-batch. Storage is
-cheap, compute is elastic, and every engine reads one copy with no replication pipeline. It disqualifies itself on
-low-latency point lookups, high-rate row mutations, and read-your-writes in milliseconds. A specialised store is
-justified precisely when the lakehouse misses one of those numbers — argue it with a number.
-245</p></section><section id="page-246"><small>Page 246</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-</p><h3 id="polyglot-persistence-and-the-cost-of-another-store-313">Polyglot persistence and the cost of another store</h3><p>
-Every additional store carries a fixed annual cost unrelated to licences: an on-call rotation that understands its
-failure modes, a restore path actually tested, an upgrade treadmill, two engineers who can debug it at 3 a.m.,
-a duplicated copy that can diverge, and a sync pipeline that itself pages. Call it half an engineer per store per
-year — three &quot;small&quot; specialised stores is an engineer and a half of permanent overhead appearing on no
-architecture diagram.
-The senior instinct is to cut store count, and its strongest form is knowing what your existing stores already do.
-Postgres covers documents, full-text search, vectors via pgvector, time-series via Timescale and recursive
-traversal, each somewhat worse than the specialist and each without a new rotation. The question is never
-&quot;which is best&quot; but &quot;is the specialist enough better, at my scale, to justify a permanent operational line item&quot;.
-So when asked &quot;which database would you use&quot;, do not name one. Run a procedure aloud: read pattern and
-latency budget, write pattern and rate, volume today and in eighteen months, consistency requirement, query
-shape, and what you already operate. Then name the store, and name the condition that would disqualify it.
-246</p></section><section id="page-247"><small>Page 247</small><p>Rows keyed by time
-plus tag
-dimensions
-yes
-no
-Time-series store or
-Timescale hypertable
-Variable-depth
-relationship
-traversal
-yes
-no
-Interactive and
-more than three
-hops
-yes
-no
-Graph database
-Recursive CTE or Spark
-GraphFrames
-yes
-Nearest neighbour
-over embeddings
-yes
-Under roughly ten
-million vectors
-no
-no
-Scans over large
-historical ranges
-yes
-no
-pgvector with HNSW
-Dedicated vector store
-Parquet on object
-storage with Iceberg
-Store you already
-operate
-Figure 9.3 — Polyglot persistence and the cost of another store
-247</p></section><section id="page-248"><small>Page 248</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-</p><h3 id="master-decision-table-314">Master decision table</h3><p>
-Workload shape Store Disqualifying condition
-Metrics and alerting, bounded labels Prometheus plus Victoria‐
-Metrics
-Unbounded cardinality or per-event fields
-Telemetry joined to relational dimensions TimescaleDB hypertable Write rate exceeds one Postgres primary
-High-rate telemetry doubling as analytics ClickHouse You need retention and rollups managed
-Interactive traversal with path semantics Neo4j or Neptune Beyond a few billion edges, or fixed two-
-hop joins
-Whole-graph algorithms over a billion edges Spark GraphFrames Latency budget is interactive
-Similarity search under 10M vectors beside
-relational data
-pgvector Billions of vectors, or sub-5 ms at high QPS
-Similarity search at 100M-plus vectors with filters Qdrant or Milvus Team cannot own another distributed store
-Hybrid keyword plus vector retrieval OpenSearch Pure vector recall at scale is the priority
-Large scans, seconds latency, elastic compute Iceberg on object storage Point lookups or high-rate row mutations
-</p><h3 id="twelve-interview-questions-315">Twelve interview questions</h3><p>
-Q. Why does delta-of-delta encoding suit timestamps but not values?
-Scraped timestamps are near-arithmetic, so second-order differences are zero and cost one bit. Values are not,
-so they use XOR encoding, exploiting shared exponent and mantissa bits instead.
-Q. What is the cardinality bomb and the structural defence?
-Every label combination is a series with its own index entry and memory. Defend with scrape-time relabel
-drops, a per-team series budget enforced in CI, and high-cardinality identifiers kept in logs and traces.
-Q. Why keep count in a downsampled rollup?
-So the rollup can be rolled up again. Averaging averages is only correct with equal bucket counts; sum and
-count give a weighted average and separate quiet periods from missing ones.
-Q. When does downsampling fail to control cost?
-When cardinality drives the bill. Coarser buckets compress time only, so 200,000 series with four aggregates
-can exceed the raw tier. Long retention also needs label dropping.
-Q. Explain index-free adjacency.
-Nodes hold direct references to incident edges, so a hop is a pointer dereference independent of graph size.
-Relational hops need an index probe plus a planner estimate that degrades with depth.
-Q. When is a recursive CTE right instead of a graph database?
-Shallow or fixed depth, batch latency, data already in the warehouse, no path-level predicates. Org charts and
-bill-of-materials explosions qualify, and you avoid a store plus a sync pipeline.
-Q. Cosine, dot product or L2?
-248</p></section><section id="page-249"><small>Page 249</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores
-Match the training objective: cosine when magnitude is meaningless, dot product when magnitude encodes
-popularity, L2 for Euclidean-trained models. On unit-normalised vectors L2 and cosine rank identically.
-Q. What do M, ef_construction and ef_search do?
-M is neighbours per node, fixed at build, trading recall against memory. ef_construction is build-time search
-width, affecting build cost only. ef_search is the only per-query recall-latency dial.
-Q. Pre-filter or post-filter?
-Post-filter collapses on selective predicates, returning far fewer than k from a truncated pool. Pre-filter can
-disconnect the graph. Use filtered traversal with a fallback to exact scan, plus partitioning on the dominant
-filter key.
-Q. How do you keep a vector index fresh under continuous writes?
-Segmented index with an in-memory brute-force buffer for recent writes, searched in parallel and merged,
-with background merge. Deletes are tombstoned and filtered at read time, with compaction.
-Q. When is Parquet on object storage better than any specialised store?
-Scan-heavy range queries, seconds-level latency tolerance, batch writes, modest concurrency, one copy
-readable by every engine. It loses on point lookups and high-rate row mutations.
-Q. How do you argue against adding a fifth datastore?
-Price the fixed cost — on-call, tested restore, upgrades, two experts, a sync pipeline, a divergent copy — at
-roughly half an engineer per year, then show what an incumbent store achieves against the SLO.
-</p><h3 id="chapter-9-checklist-316">Chapter 9 checklist</h3><p>
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Choose a store from access pattern, latency budget, write rate and what you already operate.
-Time-series engines win on delta-of-delta timestamps, XOR compression and immutable time chunks.
-Series count, not sample count, drives metrics memory; one unbounded label is the classic outage.
-Downsampling compresses time, label dropping compresses cardinality; long retention needs both.
-Store sum and count in rollups so coarser buckets stay arithmetically correct.
-Index-free adjacency pays off past three or four hops and for path semantics; below that, a recursive CTE.
-Whole-graph algorithms belong in Spark GraphFrames, not a graph database.
-Use the distance metric the embedding model was trained with; a mismatch fails silently.
-Tune M at build and ef_search at query, and measure recall per filter-selectivity bucket.
-Metadata filtering, not raw ANN speed, is the hardest part of production vector search.
-Under 10 million vectors, pgvector beside your relational data usually wins on total cost.
-Every extra store costs roughly half an engineer per year forever; argue one away.
-249</p></section><footer><a href="../chapter-8-olap-engines-and-cloud-data-warehouses/">← Previous chapter</a><a href="../chapter-10-sql-mastery/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+WHERE is_active AND tenant_id= 42</code></pre><p>ORDER BY embedding &lt;=&gt; :query_vec -- must match the index opclass or the index is skipped</p><pre class="fde-code"><code>LIMIT 20;</code></pre><p>pgvector is the correct default under roughly 10 million vectors: transactional consistency with your metadata, real SQL filtering, one fewer store. Milvus handles billions with separated compute and storage, Qdrant has the strongest filtered search, Weaviate bundles inference and hybrid BM25-plus-vector fusion, and Pinecone is fully managed. OpenSearch adds k-NN fields to an engine you may already run; ClickHouse does high- throughput brute-force distance when similarity is one filter inside an analytical query.</p><p>HNSW build is roughly O(N log N) with a large constant; ten million 768-dimension vectors takes tens of minutes to hours on one machine. Deletes are almost universally soft — a tombstoned node stays in the graph and is filtered at read time — so a high-churn corpus degrades until compaction, and updates are delete-plus- insert. Freshness comes from an in-memory brute-force buffer of recent writes searched in parallel and merged, exactly the LSM pattern; 5% daily churn wants a segmented index with background merge, not a nightly rebuild.</p><p>Interview probe. Offline recall is 0.97 but users say quality dropped after you enabled metadata filtering. What is happening? Strong answer. Recall was measured unfiltered. With post-filtering, a selective predicate means the index top-k holds few matching rows, so results come from a truncated candidate pool; effective recall against filtered ground truth can fall below 0.5 while unfiltered recall is unchanged. Re-measure per selectivity bucket against a brute-force baseline on the filtered set. Fix with filtered graph traversal, ef_search scaled by selectivity, partitioning on the dominant filter key, and exact scan when the allow-list is small. Red flag. Candidate says &quot;raise ef_search&quot; and stops, not recognising that unfiltered recall does not predict filtered behaviour.</p><h2 id="object-storage-as-the-database-312">Object storage as the database</h2><p>Sometimes the answer is none of the above. Parquet on object storage plus a table format (Iceberg or Delta Lake) plus a query engine wins when access is scan-heavy over large ranges, latency tolerance is seconds, concurrency is tens rather than tens of thousands of QPS, and writes are batch or micro-batch. Storage is cheap, compute is elastic, and every engine reads one copy with no replication pipeline. It disqualifies itself on low-latency point lookups, high-rate row mutations, and read-your-writes in milliseconds. A specialised store is justified precisely when the lakehouse misses one of those numbers — argue it with a number.</p><p>245</p></section><section id="page-246"><small>Page 246</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><h2 id="polyglot-persistence-and-the-cost-of-another-store-313">Polyglot persistence and the cost of another store</h2><p>Every additional store carries a fixed annual cost unrelated to licences: an on-call rotation that understands its failure modes, a restore path actually tested, an upgrade treadmill, two engineers who can debug it at 3 a.m., a duplicated copy that can diverge, and a sync pipeline that itself pages. Call it half an engineer per store per year — three &quot;small&quot; specialised stores is an engineer and a half of permanent overhead appearing on no architecture diagram.</p><p>The senior instinct is to cut store count, and its strongest form is knowing what your existing stores already do. Postgres covers documents, full-text search, vectors via pgvector, time-series via Timescale and recursive traversal, each somewhat worse than the specialist and each without a new rotation. The question is never &quot;which is best&quot; but &quot;is the specialist enough better, at my scale, to justify a permanent operational line item&quot;.</p><p>So when asked &quot;which database would you use&quot;, do not name one. Run a procedure aloud: read pattern and latency budget, write pattern and rate, volume today and in eighteen months, consistency requirement, query shape, and what you already operate. Then name the store, and name the condition that would disqualify it.</p><p>246</p></section><section id="page-247"><small>Page 247</small><p>Rows keyed by time plus tag dimensions</p><p>yes no</p><p>Time-series store or Timescale hypertable Variable-depth relationship traversal</p><p>yes no</p><p>Interactive and more than three hops</p><p>yes no</p><p>Graph database Recursive CTE or Spark GraphFrames</p><p>yes Nearest neighbour over embeddings</p><p>yes</p><p>Under roughly ten million vectors</p><p>no no</p><p>Scans over large historical ranges</p><p>yes no</p><p>pgvector with HNSW Dedicated vector store Parquet on object storage with Iceberg Store you already operate</p><p>Figure 9.3 — Polyglot persistence and the cost of another store</p><p>247</p></section><section id="page-248"><small>Page 248</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><h2 id="master-decision-table-314">Master decision table</h2><p>Workload shape Store Disqualifying condition Metrics and alerting, bounded labels Prometheus plus Victoria‐ Metrics Unbounded cardinality or per-event fields Telemetry joined to relational dimensions TimescaleDB hypertable Write rate exceeds one Postgres primary High-rate telemetry doubling as analytics ClickHouse You need retention and rollups managed Interactive traversal with path semantics Neo4j or Neptune Beyond a few billion edges, or fixed two- hop joins Whole-graph algorithms over a billion edges Spark GraphFrames Latency budget is interactive Similarity search under 10M vectors beside relational data pgvector Billions of vectors, or sub-5 ms at high QPS Similarity search at 100M-plus vectors with filters Qdrant or Milvus Team cannot own another distributed store Hybrid keyword plus vector retrieval OpenSearch Pure vector recall at scale is the priority Large scans, seconds latency, elastic compute Iceberg on object storage Point lookups or high-rate row mutations</p><h2 id="twelve-interview-questions-315">Twelve interview questions</h2><p>Q. Why does delta-of-delta encoding suit timestamps but not values?</p><p>Scraped timestamps are near-arithmetic, so second-order differences are zero and cost one bit. Values are not, so they use XOR encoding, exploiting shared exponent and mantissa bits instead.</p><p>Q. What is the cardinality bomb and the structural defence?</p><p>Every label combination is a series with its own index entry and memory. Defend with scrape-time relabel drops, a per-team series budget enforced in CI, and high-cardinality identifiers kept in logs and traces.</p><p>Q. Why keep count in a downsampled rollup?</p><p>So the rollup can be rolled up again. Averaging averages is only correct with equal bucket counts; sum and count give a weighted average and separate quiet periods from missing ones.</p><p>Q. When does downsampling fail to control cost?</p><p>When cardinality drives the bill. Coarser buckets compress time only, so 200,000 series with four aggregates can exceed the raw tier. Long retention also needs label dropping.</p><p>Q. Explain index-free adjacency.</p><p>Nodes hold direct references to incident edges, so a hop is a pointer dereference independent of graph size. Relational hops need an index probe plus a planner estimate that degrades with depth.</p><p>Q. When is a recursive CTE right instead of a graph database?</p><p>Shallow or fixed depth, batch latency, data already in the warehouse, no path-level predicates. Org charts and bill-of-materials explosions qualify, and you avoid a store plus a sync pipeline.</p><p>Q. Cosine, dot product or L2?</p><p>248</p></section><section id="page-249"><small>Page 249</small><p>Chapter 9. NoSQL, Caches and Specialized Data Stores</p><p>Match the training objective: cosine when magnitude is meaningless, dot product when magnitude encodes popularity, L2 for Euclidean-trained models. On unit-normalised vectors L2 and cosine rank identically.</p><p>Q. What do M, ef_construction and ef_search do?</p><p>M is neighbours per node, fixed at build, trading recall against memory. ef_construction is build-time search width, affecting build cost only. ef_search is the only per-query recall-latency dial.</p><p>Q. Pre-filter or post-filter?</p><p>Post-filter collapses on selective predicates, returning far fewer than k from a truncated pool. Pre-filter can disconnect the graph. Use filtered traversal with a fallback to exact scan, plus partitioning on the dominant filter key.</p><p>Q. How do you keep a vector index fresh under continuous writes?</p><p>Segmented index with an in-memory brute-force buffer for recent writes, searched in parallel and merged, with background merge. Deletes are tombstoned and filtered at read time, with compaction.</p><p>Q. When is Parquet on object storage better than any specialised store?</p><p>Scan-heavy range queries, seconds-level latency tolerance, batch writes, modest concurrency, one copy readable by every engine. It loses on point lookups and high-rate row mutations.</p><p>Q. How do you argue against adding a fifth datastore?</p><p>Price the fixed cost — on-call, tested restore, upgrades, two experts, a sync pipeline, a divergent copy — at roughly half an engineer per year, then show what an incumbent store achieves against the SLO.</p><h2 id="chapter-9-checklist-316">Chapter 9 checklist</h2><p>• • • • • • • • • • • • Choose a store from access pattern, latency budget, write rate and what you already operate. Time-series engines win on delta-of-delta timestamps, XOR compression and immutable time chunks. Series count, not sample count, drives metrics memory; one unbounded label is the classic outage. Downsampling compresses time, label dropping compresses cardinality; long retention needs both. Store sum and count in rollups so coarser buckets stay arithmetically correct. Index-free adjacency pays off past three or four hops and for path semantics; below that, a recursive CTE. Whole-graph algorithms belong in Spark GraphFrames, not a graph database. Use the distance metric the embedding model was trained with; a mismatch fails silently. Tune M at build and ef_search at query, and measure recall per filter-selectivity bucket. Metadata filtering, not raw ANN speed, is the hardest part of production vector search. Under 10 million vectors, pgvector beside your relational data usually wins on total cost. Every extra store costs roughly half an engineer per year forever; argue one away.</p><p>249</p></section><footer><a href="../chapter-8-olap-engines-and-cloud-data-warehouses/">← Previous chapter</a><a href="../chapter-10-sql-mastery/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

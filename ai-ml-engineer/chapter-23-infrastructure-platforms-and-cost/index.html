@@ -1,729 +1,80 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 23. Infrastructure, Platforms and Cost</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 23. Infrastructure, Platforms and Cost</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=555">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#what-an-ml-engineer-owes-the-infrastructure-conversation-677">What an ML engineer owes the infrastructure conversation</a><a href="#accelerator-selection-four-numbers-in-order-678">Accelerator selection: four numbers, in order</a><a href="#capacity-decides-what-fits-at-all-679">Capacity decides what fits at all</a><a href="#bandwidth-decides-memory-bound-work-680">Bandwidth decides memory-bound work</a><a href="#compute-at-the-precision-you-will-use-681">Compute at the precision you will use</a><a href="#interconnect-decides-whether-many-devices-behave-like-one-682">Interconnect decides whether many devices behave like one</a><a href="#fewer-new-devices-or-more-old-ones-683">Fewer new devices or more old ones</a><a href="#cluster-topology-and-why-placement-decides-throughput-684">Cluster topology and why placement decides throughput</a><a href="#storage-the-unglamorous-bottleneck-685">Storage: the unglamorous bottleneck</a><a href="#schedulers-gang-scheduling-and-fair-share-686">Schedulers, gang scheduling and fair share</a><a href="#containers-for-ml-687">Containers for ML</a><a href="#the-ml-platform-as-an-internal-product-688">The ML platform as an internal product</a><a href="#reserved-on-demand-and-spot-capacity-689">Reserved, on-demand, and spot capacity</a><a href="#multi-tenancy-and-where-the-utilisation-goes-690">Multi-tenancy and where the utilisation goes</a><a href="#cost-as-an-engineering-constraint-691">Cost as an engineering constraint</a><a href="#building-the-cost-model-692">Building the cost model</a><a href="#a-worked-example-693">A worked example</a><a href="#training-cost-and-the-experiment-multiplier-694">Training cost and the experiment multiplier</a><a href="#inference-cost-levers-695">Inference cost levers</a><a href="#self-hosted-versus-api-696">Self-hosted versus API</a><a href="#capacity-planning-697">Capacity planning</a><a href="#attribution-and-the-monthly-review-698">Attribution and the monthly review</a><a href="#guardrails-699">Guardrails</a><a href="#communicating-cost-700">Communicating cost</a><a href="#interview-questions-701">Interview questions</a><a href="#chapter-23-checklist-702">Chapter 23 checklist</a></nav></details></aside><article><section id="page-555"><small>Page 555</small><p>Chapter 23. Infrastructure, Platforms and Cost
-Chapter 23. Infrastructure, Platforms and Cost
-This chapter gives you the infrastructure literacy an ML engineer is graded on: how to size a job before you
-run it, how to pick hardware from four numbers, how a cluster&#x27;s topology and scheduler decide whether your
-run gets 20 per cent or 50 per cent of the machine, and what an ML platform must provide before people will
-use it. It is graded because infrastructure is where good modelling ideas die quietly — a model that trains in
-three weeks instead of three days is a model whose ablations never happen. Interviewers use it to separate
-engineers who have actually shipped training and serving from engineers who have only consumed a platform
-someone else built. Part b of this chapter covers cost engineering and capacity planning; distributed training
-mechanics belong to Chapter 6 and inference hardware to Chapter 13.
-</p><h3 id="what-an-ml-engineer-owes-the-infrastructure-conversation-677">What an ML engineer owes the infrastructure conversation</h3><p>
-You are not expected to configure a switch or tune a Kubernetes admission controller. You are expected to do
-four things. Size a job: given a model and a dataset, say how many devices, for how long, and how much
-storage and network bandwidth. Choose hardware: given a workload, name the constraint that binds and
-pick the device class that relieves it. Diagnose a slow run: given a training job at low utilisation, produce a
-ranked list of hypotheses and the measurement that discriminates between them. Talk about cost credibly:
-know within a factor of two what your run costs and what the cheaper alternative sacrifices.
-The unifying skill is arithmetic. Almost every infrastructure question reduces to a ratio of two rates — FLOPs
-supplied versus FLOPs needed, bytes moved versus bytes available, samples produced by the data loader
-versus samples consumed by the accelerator. Candidates who reach for the arithmetic pass; candidates who
-reach for vendor names do not.
-</p><h3 id="accelerator-selection-four-numbers-in-order-678">Accelerator selection: four numbers, in order</h3><p>
-Every accelerator is characterised, for our purposes, by four numbers: memory capacity in bytes, memory
-bandwidth in bytes per second, peak compute in FLOP/s at the precision you will actually use, and
-interconnect bandwidth in bytes per second per device. Apply them in that order.
-</p><h3 id="capacity-decides-what-fits-at-all-679">Capacity decides what fits at all</h3><p>
-Capacity is a hard filter: a job that does not fit does not run, and no amount of throughput compensates. For
-mixed-precision training with Adam, the per-parameter state is: bf16 parameters (2 bytes), bf16 gradients (2
-bytes), an fp32 master copy (4 bytes), and fp32 first and second moments (8 bytes). That is 16 bytes per
-parameter of persistent state, before activations:
-where is the parameter count. A 7-billion-parameter model therefore needs about GB of
-state, which already exceeds an 80 GB-class device before a single activation is stored. This single line of
-arithmetic explains why sharded optimisers such as ZeRO or FSDP are not an optimisation but a precondition,
-and why the practical answer is four or eight devices rather than one.
-Activation memory is the other half. For a transformer with micro-batch , stored activations scale as roughly layers, hidden width bytes, with , sequence length and
-in the tens depending on how
-555</p></section><section id="page-556"><small>Page 556</small><p>Chapter 23. Infrastructure, Platforms and Cost
-many intermediate tensors the implementation keeps. Full activation recomputation replaces that with roughly
-bytes of layer boundaries plus about 30 per cent extra compute. Interviewers like this trade because
-it is a clean exchange of memory for FLOPs.
-</p><h3 id="bandwidth-decides-memory-bound-work-680">Bandwidth decides memory-bound work</h3><p>
-Peak compute is only reachable when each byte fetched from memory is used many times. The arithmetic in‐
-tensity of an operation is
-and the machine&#x27;s ridge point is . If the kernel is memory-bound and its runtime is bytes divided
-by ; if it is compute-bound. For a square bf16 matrix multiply of size , FLOPs are and bytes are
-, so $I = n/3$. Modern accelerators have ridge points in the hundreds, which is why small matrices —
-short sequences, narrow heads, tiny batch — never approach peak, and why fusing elementwise chains
-matters: a bare GELU has of order one and is pure bandwidth.
-The same ratio explains autoregressive decode, where every generated token reads the full weight matrix once
-and does a matrix-vector product. Intensity is approximately one, so single-stream decode speed is bounded by
-tokens per second regardless of how much compute the chip has. Chapter 13 devel‐
-ops the serving consequences; the selection consequence is simply that if your dominant workload is decode,
-you buy bandwidth, not FLOPs.
-</p><h3 id="compute-at-the-precision-you-will-use-681">Compute at the precision you will use</h3><p>
-Quote peak at the precision the job runs in. A device whose headline figure is fp8 or int8 with structured
-sparsity may deliver a quarter of that in dense bf16, which is what most training steps use. Convert peak into
-an expected step time before you commit. For dense transformer training, forward plus backward costs about
-FLOPs per token, so
-where is tokens per step and is achieved utilisation, or model FLOPs utilisation (MFU). Good large-scale
-runs land in the 0.35 to 0.5 range; anything below 0.2 is a bug, not a hardware limit.
-from dataclasses import dataclass
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 23. Infrastructure, Platforms and Cost</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 23. Infrastructure, Platforms and Cost</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=555">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#what-an-ml-engineer-owes-the-infrastructure-conversation-677">What an ML engineer owes the infrastructure conversation</a><a data-depth="1" href="#accelerator-selection-four-numbers-in-order-678">Accelerator selection: four numbers, in order</a><a data-depth="2" href="#capacity-decides-what-fits-at-all-679">Capacity decides what fits at all</a><a data-depth="2" href="#bandwidth-decides-memory-bound-work-680">Bandwidth decides memory-bound work</a><a data-depth="2" href="#compute-at-the-precision-you-will-use-681">Compute at the precision you will use</a><a data-depth="2" href="#interconnect-decides-whether-many-devices-behave-like-one-682">Interconnect decides whether many devices behave like one</a><a data-depth="2" href="#fewer-new-devices-or-more-old-ones-683">Fewer new devices or more old ones</a><a data-depth="1" href="#cluster-topology-and-why-placement-decides-throughput-684">Cluster topology and why placement decides throughput</a><a data-depth="2" href="#storage-the-unglamorous-bottleneck-685">Storage: the unglamorous bottleneck</a><a data-depth="1" href="#schedulers-gang-scheduling-and-fair-share-686">Schedulers, gang scheduling and fair share</a><a data-depth="1" href="#containers-for-ml-687">Containers for ML</a><a data-depth="1" href="#the-ml-platform-as-an-internal-product-688">The ML platform as an internal product</a><a data-depth="1" href="#reserved-on-demand-and-spot-capacity-689">Reserved, on-demand, and spot capacity</a><a data-depth="1" href="#multi-tenancy-and-where-the-utilisation-goes-690">Multi-tenancy and where the utilisation goes</a><a data-depth="1" href="#cost-as-an-engineering-constraint-691">Cost as an engineering constraint</a><a data-depth="1" href="#building-the-cost-model-692">Building the cost model</a><a data-depth="2" href="#a-worked-example-693">A worked example</a><a data-depth="1" href="#training-cost-and-the-experiment-multiplier-694">Training cost and the experiment multiplier</a><a data-depth="1" href="#inference-cost-levers-695">Inference cost levers</a><a data-depth="1" href="#self-hosted-versus-api-696">Self-hosted versus API</a><a data-depth="1" href="#capacity-planning-697">Capacity planning</a><a data-depth="1" href="#attribution-and-the-monthly-review-698">Attribution and the monthly review</a><a data-depth="1" href="#guardrails-699">Guardrails</a><a data-depth="1" href="#communicating-cost-700">Communicating cost</a><a data-depth="1" href="#interview-questions-701">Interview questions</a><a data-depth="1" href="#chapter-23-checklist-702">Chapter 23 checklist</a></nav></details></aside><article><section id="page-555"><small>Page 555</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>This chapter gives you the infrastructure literacy an ML engineer is graded on: how to size a job before you run it, how to pick hardware from four numbers, how a cluster&#x27;s topology and scheduler decide whether your run gets 20 per cent or 50 per cent of the machine, and what an ML platform must provide before people will use it. It is graded because infrastructure is where good modelling ideas die quietly — a model that trains in three weeks instead of three days is a model whose ablations never happen. Interviewers use it to separate engineers who have actually shipped training and serving from engineers who have only consumed a platform someone else built. Part b of this chapter covers cost engineering and capacity planning; distributed training mechanics belong to Chapter 6 and inference hardware to Chapter 13.</p><h2 id="what-an-ml-engineer-owes-the-infrastructure-conversation-677">What an ML engineer owes the infrastructure conversation</h2><p>You are not expected to configure a switch or tune a Kubernetes admission controller. You are expected to do four things. Size a job: given a model and a dataset, say how many devices, for how long, and how much storage and network bandwidth. Choose hardware: given a workload, name the constraint that binds and pick the device class that relieves it. Diagnose a slow run: given a training job at low utilisation, produce a ranked list of hypotheses and the measurement that discriminates between them. Talk about cost credibly: know within a factor of two what your run costs and what the cheaper alternative sacrifices.</p><p>The unifying skill is arithmetic. Almost every infrastructure question reduces to a ratio of two rates — FLOPs supplied versus FLOPs needed, bytes moved versus bytes available, samples produced by the data loader versus samples consumed by the accelerator. Candidates who reach for the arithmetic pass; candidates who reach for vendor names do not.</p><h2 id="accelerator-selection-four-numbers-in-order-678">Accelerator selection: four numbers, in order</h2><p>Every accelerator is characterised, for our purposes, by four numbers: memory capacity in bytes, memory bandwidth in bytes per second, peak compute in FLOP/s at the precision you will actually use, and interconnect bandwidth in bytes per second per device. Apply them in that order.</p><h3 id="capacity-decides-what-fits-at-all-679">Capacity decides what fits at all</h3><p>Capacity is a hard filter: a job that does not fit does not run, and no amount of throughput compensates. For mixed-precision training with Adam, the per-parameter state is: bf16 parameters (2 bytes), bf16 gradients (2 bytes), an fp32 master copy (4 bytes), and fp32 first and second moments (8 bytes). That is 16 bytes per parameter of persistent state, before activations: where is the parameter count. A 7-billion-parameter model therefore needs about GB of state, which already exceeds an 80 GB-class device before a single activation is stored. This single line of arithmetic explains why sharded optimisers such as ZeRO or FSDP are not an optimisation but a precondition, and why the practical answer is four or eight devices rather than one. Activation memory is the other half. For a transformer with micro-batch , stored activations scale as roughly layers, hidden width bytes, with , sequence length and in the tens depending on how</p><p>555</p></section><section id="page-556"><small>Page 556</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>many intermediate tensors the implementation keeps. Full activation recomputation replaces that with roughly bytes of layer boundaries plus about 30 per cent extra compute. Interviewers like this trade because it is a clean exchange of memory for FLOPs.</p><h3 id="bandwidth-decides-memory-bound-work-680">Bandwidth decides memory-bound work</h3><p>Peak compute is only reachable when each byte fetched from memory is used many times. The arithmetic in‐ tensity of an operation is and the machine&#x27;s ridge point is . If the kernel is memory-bound and its runtime is bytes divided by ; if it is compute-bound. For a square bf16 matrix multiply of size , FLOPs are and bytes are , so $I = n/3$. Modern accelerators have ridge points in the hundreds, which is why small matrices — short sequences, narrow heads, tiny batch — never approach peak, and why fusing elementwise chains matters: a bare GELU has of order one and is pure bandwidth. The same ratio explains autoregressive decode, where every generated token reads the full weight matrix once and does a matrix-vector product. Intensity is approximately one, so single-stream decode speed is bounded by tokens per second regardless of how much compute the chip has. Chapter 13 devel‐ ops the serving consequences; the selection consequence is simply that if your dominant workload is decode, you buy bandwidth, not FLOPs.</p><h3 id="compute-at-the-precision-you-will-use-681">Compute at the precision you will use</h3><p>Quote peak at the precision the job runs in. A device whose headline figure is fp8 or int8 with structured sparsity may deliver a quarter of that in dense bf16, which is what most training steps use. Convert peak into an expected step time before you commit. For dense transformer training, forward plus backward costs about FLOPs per token, so where is tokens per step and is achieved utilisation, or model FLOPs utilisation (MFU). Good large-scale runs land in the 0.35 to 0.5 range; anything below 0.2 is a bug, not a hardware limit.</p><pre class="fde-code"><code>from dataclasses import dataclass
+
 @dataclass(frozen=True)
 class Device:
-name: str
-capacity_gb: float
-bandwidth_tb_s: float bf16_pflops: float link_gb_s: float # HBM bytes/s, in TB/s
-# dense peak, PFLOP/s
-# per-device intra-node link bandwidth
+    name: str
+    capacity_gb: float</code></pre><p>bandwidth_tb_s: float bf16_pflops: float link_gb_s: float # HBM bytes/s, in TB/s</p><pre class="fde-code"><code>                               # dense peak, PFLOP/s
+                               # per-device intra-node link bandwidth
+
 def ridge_point(dev: Device) -&gt; float:
-&quot;&quot;&quot;FLOPs per byte above which a kernel is compute-bound.&quot;&quot;&quot;
-return (dev.bf16_pflops * 1e15) / (dev.bandwidth_tb_s * 1e12)
+    &quot;&quot;&quot;FLOPs per byte above which a kernel is compute-bound.&quot;&quot;&quot;
+    return (dev.bf16_pflops * 1e15) / (dev.bandwidth_tb_s * 1e12)
+
 def devices_needed(params_b: float, dev: Device, bytes_per_param: int = 16,
-activation_gb_per_device: float = 20.0) -&gt; int:
-&quot;&quot;&quot;Smallest device count whose aggregate memory holds sharded state.&quot;&quot;&quot;
-state_gb= params_b * 1e9 * bytes_per_param / 1e9
-usable = dev.capacity_gb- activation_gb_per_device
-return max(1,
--(-state_gb // usable)) # ceiling division
-556</p></section><section id="page-557"><small>Page 557</small><p>Chapter 23. Infrastructure, Platforms and Cost
-def step_seconds(params_b: float, tokens_per_step: int, dev: Device,
-n_dev: int, mfu: float = 0.40) -&gt; float:
-flops= 6 * params_b * 1e9 * tokens_per_step
-return flops / (n_dev * dev.bf16_pflops * 1e15 * mfu)
-big= Device(&quot;current-gen&quot;, 80.0, 3.3, 1.0, 450.0)
-old = Device(&quot;prev-gen&quot;, 40.0, 1.6, 0.31, 300.0)
-for d in (big, old):
-n = devices_needed(7.0, d)
-print(d.name, &quot;ridge&quot;, round(ridge_point(d)),
-&quot;devices&quot;, int(n),
-&quot;step_s&quot;, round(step_seconds(7.0, 2_000_000, d, int(n)), 1))
-The device figures above are illustrative placeholders; replace them with the spec sheet of whatever you are
-actually offered. The point is the shape of the calculation, which does not change.
-</p><h3 id="interconnect-decides-whether-many-devices-behave-like-one-682">Interconnect decides whether many devices behave like one</h3><p>
-Data-parallel training all-reduces bytes of bf16 gradients per step. Ring all-reduce moves
-times the payload per device, so communication time is roughly . With and a 450 GB/s link
-that is ms, which overlaps happily inside a several-hundred-millisecond step. Push
-the same job onto a 25 GB/s Ethernet fabric and the same all-reduce takes over a second, and the job becomes
-a network benchmark. This is the whole argument for high-bandwidth intra-node fabrics.
-</p><h3 id="fewer-new-devices-or-more-old-ones-683">Fewer new devices or more old ones</h3><p>
-Workload signature Binding constraint Sensible choice Failure mode of the wrong choice
-Pretraining a multi-billion-
-parameter model
-Capacity plus inter‐
-connect
-Fewest nodes of the newest
-device with a full intra-node fabric
-Old devices force more shards, so
-more communication over slower links
-Fine-tuning with LoRA or a
-small full fine-tune
-Capacity only,
-mildly
-Older large-memory devices,
-bought in bulk
-Paying a premium for FLOPs a short
-run cannot absorb
-Batch scoring or embed‐
-ding generation
-Compute, embar‐
-rassingly parallel
-Many older or lower-tier devices,
-spot capacity
-Over-provisioning interconnect that is
-never used
-Latency-sensitive decode Memory bandwidth Newest-generation HBM, small
-count
-Buying FLOP-rich, bandwidth-poor
-parts
-Classical ML, gradient
-boosting, feature pipelines
-CPU cores and
-RAM
-No accelerator at all An idle accelerator attached to a CPU
-job
-Interactive development
-and debugging
-Availability, not
-speed
-Time-sliced or fractional older
-devices
-Reserving a top-tier node for a note‐
-book
-The generational trade-off has one clean rule. Newer devices win when the job is capacity- or communication-
-constrained, because consolidating into fewer devices shrinks the parallelism you need and therefore the
-communication. Older devices win when the job is throughput-constrained and shardable with no cross-device
-traffic, because you are buying FLOPs per currency unit and older parts are usually discounted faster than their
-performance decays. The question to ask is: does halving my device count remove a parallelism dimension? If
-yes, buy new.
-557</p></section><section id="page-558"><small>Page 558</small><p>Chapter 23. Infrastructure, Platforms and Cost
-Interview probe. Your 7B fine-tune achieves 18 per cent MFU on eight accelerators. How do you find out why?
-Strong answer. Establish the ceiling first: compute expected step time from $6NT/(P u)$ and compare. Then
-bisect by removal. Run with synthetic tensors instead of the data loader — if the step time collapses, the input
-pipeline is the bottleneck. Run one device with the same micro-batch — if per-device throughput jumps, it is
-communication, and a profiler timeline will show all-reduce not overlapping backward. Check micro-batch size
-and sequence length against the ridge point, because tiny GEMMs cannot reach peak. Check whether recompu‐
-tation is on when memory would allow it off. Finally look for host-side stalls: synchronous logging, per-step
-.item() calls, or metric computation on the critical path. Red flag. Candidate immediately proposes a larger
-cluster, or blames the framework without a single measurement.
-</p><h3 id="cluster-topology-and-why-placement-decides-throughput-684">Cluster topology and why placement decides throughput</h3><p>
-A cluster is hierarchical: some number of accelerators per node joined by a high-bandwidth switched fabric,
-nodes joined by a data-centre network that is typically an order of magnitude slower per device, and racks
-joined by something slower still. Every parallelism dimension you use has a different communication volume
-and frequency, and throughput depends on mapping the chatty dimensions to the fast links.
-The ordering that follows from communication volume: tensor parallelism exchanges activations several
-times per layer and must stay inside a node; expert parallelism does two all-to-alls per mixture-of-experts
-layer and also prefers intra-node or a single fast hop; pipeline parallelism sends one activation tensor per mi‐
-cro-batch boundary and tolerates inter-node links; data parallelism does one all-reduce per optimiser step
-and tolerates them best of all, especially with gradient accumulation. Place them in that order — fastest link to
-the highest-volume dimension. Get this backwards, put tensor parallelism across nodes, and you can lose half
-your throughput without a single error message.
-Two topology facts to have ready. Networks are often oversubscribed above the leaf switch, so bandwidth
-between two arbitrary nodes may be a fraction of bandwidth within a rack; ask for the oversubscription ratio.
-And collective libraries are topology-aware only if told, so a job scheduled onto scattered nodes will
-underperform the same job scheduled onto contiguous ones. This is why serious schedulers support topology-
-aware placement, and why &quot;same number of devices&quot; does not mean &quot;same performance&quot;.
-</p><h3 id="storage-the-unglamorous-bottleneck-685">Storage: the unglamorous bottleneck</h3><p>
-Accelerators starve more often than they saturate. Compute the requirement explicitly. Suppose eight devices
-each consume 2,500 images per second and the average encoded JPEG is 120 KB:
-That is 2.4 GB/s sustained, per node, of random-ish reads. Object storage will supply it only with high request
-concurrency and large objects; millions of small files will bottleneck on request rate and metadata, not bytes.
-The standard fixes are sharded sequential formats (WebDataset-style tar shards, TFRecord, Parquet row
-groups) read with many parallel streams, a local NVMe cache with a first-epoch fill, and decoding offloaded to
-enough CPU workers. A useful sizing heuristic: you need roughly 8 to 16 CPU cores per accelerator for image
-or audio pipelines, and text pipelines should pre-tokenise offline so the loader only reads packed integer ar‐
-rays.
-558</p></section><section id="page-559"><small>Page 559</small><p>Chapter 23. Infrastructure, Platforms and Cost
-</p><h3 id="schedulers-gang-scheduling-and-fair-share-686">Schedulers, gang scheduling and fair share</h3><p>
-Kubernetes has become the default substrate. Accelerators are exposed by a device plugin as an extended
-resource, requested whole in pod specs, and made usable by a node-level driver plus a container runtime
-hook. Three properties matter for ML.
-Gang scheduling. A distributed job with 32 workers is worthless with 31: the collective blocks, the 31
-scheduled pods sit holding accelerators, and if several such jobs do this simultaneously the cluster deadlocks
-with everything half-allocated and nothing progressing. The fix is all-or-nothing admission — a PodGroup with
-minMember, implemented by a batch scheduler such as Volcano, Kueue, or YuniKorn layered over the default
-one. The default Kubernetes scheduler places pods independently and cannot express this.
-apiVersion: scheduling.volcano.sh/v1beta1
+                   activation_gb_per_device: float = 20.0) -&gt; int:
+    &quot;&quot;&quot;Smallest device count whose aggregate memory holds sharded state.&quot;&quot;&quot;
+    state_gb= params_b * 1e9 * bytes_per_param / 1e9
+    usable = dev.capacity_gb- activation_gb_per_device
+    return max(1,
+                  -(-state_gb // usable)) # ceiling division</code></pre><p>556</p></section><section id="page-557"><small>Page 557</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><pre class="fde-code"><code>def step_seconds(params_b: float, tokens_per_step: int, dev: Device,
+                 n_dev: int, mfu: float = 0.40) -&gt; float:
+    flops= 6 * params_b * 1e9 * tokens_per_step
+    return flops / (n_dev * dev.bf16_pflops * 1e15 * mfu)
+
+big= Device(&quot;current-gen&quot;, 80.0, 3.3, 1.0, 450.0)</code></pre><p>old = Device(&quot;prev-gen&quot;, 40.0, 1.6, 0.31, 300.0)</p><pre class="fde-code"><code>for d in (big, old):
+    n = devices_needed(7.0, d)
+    print(d.name, &quot;ridge&quot;, round(ridge_point(d)),
+          &quot;devices&quot;, int(n),
+          &quot;step_s&quot;, round(step_seconds(7.0, 2_000_000, d, int(n)), 1))</code></pre><p>The device figures above are illustrative placeholders; replace them with the spec sheet of whatever you are actually offered. The point is the shape of the calculation, which does not change.</p><h3 id="interconnect-decides-whether-many-devices-behave-like-one-682">Interconnect decides whether many devices behave like one</h3><p>Data-parallel training all-reduces bytes of bf16 gradients per step. Ring all-reduce moves times the payload per device, so communication time is roughly . With and a 450 GB/s link that is ms, which overlaps happily inside a several-hundred-millisecond step. Push the same job onto a 25 GB/s Ethernet fabric and the same all-reduce takes over a second, and the job becomes a network benchmark. This is the whole argument for high-bandwidth intra-node fabrics.</p><h3 id="fewer-new-devices-or-more-old-ones-683">Fewer new devices or more old ones</h3><p>Workload signature Binding constraint Sensible choice Failure mode of the wrong choice Pretraining a multi-billion- parameter model Capacity plus inter‐ connect Fewest nodes of the newest device with a full intra-node fabric Old devices force more shards, so more communication over slower links</p><p>Fine-tuning with LoRA or a small full fine-tune Capacity only, mildly Older large-memory devices, bought in bulk Paying a premium for FLOPs a short run cannot absorb</p><p>Batch scoring or embed‐ ding generation Compute, embar‐ rassingly parallel Many older or lower-tier devices, spot capacity Over-provisioning interconnect that is never used Latency-sensitive decode Memory bandwidth Newest-generation HBM, small count Buying FLOP-rich, bandwidth-poor parts</p><p>Classical ML, gradient boosting, feature pipelines CPU cores and RAM No accelerator at all An idle accelerator attached to a CPU job</p><p>Interactive development and debugging Availability, not speed Time-sliced or fractional older devices Reserving a top-tier node for a note‐ book</p><p>The generational trade-off has one clean rule. Newer devices win when the job is capacity- or communication- constrained, because consolidating into fewer devices shrinks the parallelism you need and therefore the communication. Older devices win when the job is throughput-constrained and shardable with no cross-device traffic, because you are buying FLOPs per currency unit and older parts are usually discounted faster than their performance decays. The question to ask is: does halving my device count remove a parallelism dimension? If yes, buy new.</p><p>557</p></section><section id="page-558"><small>Page 558</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>Interview probe. Your 7B fine-tune achieves 18 per cent MFU on eight accelerators. How do you find out why? Strong answer. Establish the ceiling first: compute expected step time from $6NT/(P u)$ and compare. Then bisect by removal. Run with synthetic tensors instead of the data loader — if the step time collapses, the input pipeline is the bottleneck. Run one device with the same micro-batch — if per-device throughput jumps, it is communication, and a profiler timeline will show all-reduce not overlapping backward. Check micro-batch size and sequence length against the ridge point, because tiny GEMMs cannot reach peak. Check whether recompu‐ tation is on when memory would allow it off. Finally look for host-side stalls: synchronous logging, per-step .item() calls, or metric computation on the critical path. Red flag. Candidate immediately proposes a larger cluster, or blames the framework without a single measurement.</p><h2 id="cluster-topology-and-why-placement-decides-throughput-684">Cluster topology and why placement decides throughput</h2><p>A cluster is hierarchical: some number of accelerators per node joined by a high-bandwidth switched fabric, nodes joined by a data-centre network that is typically an order of magnitude slower per device, and racks joined by something slower still. Every parallelism dimension you use has a different communication volume and frequency, and throughput depends on mapping the chatty dimensions to the fast links.</p><p>The ordering that follows from communication volume: tensor parallelism exchanges activations several times per layer and must stay inside a node; expert parallelism does two all-to-alls per mixture-of-experts layer and also prefers intra-node or a single fast hop; pipeline parallelism sends one activation tensor per mi‐ cro-batch boundary and tolerates inter-node links; data parallelism does one all-reduce per optimiser step and tolerates them best of all, especially with gradient accumulation. Place them in that order — fastest link to the highest-volume dimension. Get this backwards, put tensor parallelism across nodes, and you can lose half your throughput without a single error message.</p><p>Two topology facts to have ready. Networks are often oversubscribed above the leaf switch, so bandwidth between two arbitrary nodes may be a fraction of bandwidth within a rack; ask for the oversubscription ratio. And collective libraries are topology-aware only if told, so a job scheduled onto scattered nodes will underperform the same job scheduled onto contiguous ones. This is why serious schedulers support topology- aware placement, and why &quot;same number of devices&quot; does not mean &quot;same performance&quot;.</p><h3 id="storage-the-unglamorous-bottleneck-685">Storage: the unglamorous bottleneck</h3><p>Accelerators starve more often than they saturate. Compute the requirement explicitly. Suppose eight devices each consume 2,500 images per second and the average encoded JPEG is 120 KB:</p><p>That is 2.4 GB/s sustained, per node, of random-ish reads. Object storage will supply it only with high request concurrency and large objects; millions of small files will bottleneck on request rate and metadata, not bytes. The standard fixes are sharded sequential formats (WebDataset-style tar shards, TFRecord, Parquet row groups) read with many parallel streams, a local NVMe cache with a first-epoch fill, and decoding offloaded to enough CPU workers. A useful sizing heuristic: you need roughly 8 to 16 CPU cores per accelerator for image or audio pipelines, and text pipelines should pre-tokenise offline so the loader only reads packed integer ar‐ rays.</p><p>558</p></section><section id="page-559"><small>Page 559</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><h2 id="schedulers-gang-scheduling-and-fair-share-686">Schedulers, gang scheduling and fair share</h2><p>Kubernetes has become the default substrate. Accelerators are exposed by a device plugin as an extended resource, requested whole in pod specs, and made usable by a node-level driver plus a container runtime hook. Three properties matter for ML.</p><p>Gang scheduling. A distributed job with 32 workers is worthless with 31: the collective blocks, the 31 scheduled pods sit holding accelerators, and if several such jobs do this simultaneously the cluster deadlocks with everything half-allocated and nothing progressing. The fix is all-or-nothing admission — a PodGroup with minMember, implemented by a batch scheduler such as Volcano, Kueue, or YuniKorn layered over the default one. The default Kubernetes scheduler places pods independently and cannot express this.</p><pre class="fde-code"><code>apiVersion: scheduling.volcano.sh/v1beta1
 kind: PodGroup
 metadata:
-name: llm-sft-32x
+  name: llm-sft-32x
 spec:
-minMember: 32
-minResources:
-nvidia.com/gpu: &quot;32&quot;
-queue: research-high
-priorityClassName: production-training
-Queues, priorities and preemption. A shared cluster runs a small number of queues with guaranteed quotas
-and a borrowing policy: a team may exceed its quota when the cluster is idle, but those borrowed pods are
-preemptible when the owning team returns. Preemption must be graceful for ML — send a signal, let the job
-checkpoint, then evict — otherwise you convert a scheduling decision into lost work.
-Fair share. Instantaneous fairness is the wrong objective, because a job that needs 64 devices for six hours
-cannot be run as 64 one-minute slices. Practical systems use dominant resource fairness over a decayed usage
-window: each team accrues usage, usage decays with a half-life of days, and the queue with the lowest
-decayed usage relative to its share gets the next gang. The pathology to name in an interview is starvation of
-large jobs: small jobs backfill continuously, so a 64-device gang never sees 64 free devices. The cure is
-reservation with backfill — the scheduler reserves a future start time for the large gang and only admits small
-jobs that will finish before it.
-Interview probe. Your cluster shows 95 per cent accelerator allocation but users complain nothing runs. What is
-happening? Strong answer. Allocation is not utilisation. Likely several distributed jobs are partially admitted and
-blocked on collectives while holding devices, which is the classic missing-gang-scheduling deadlock. Confirm by
-comparing allocated devices against device-side utilisation counters, and by checking how many jobs have fewer
-running pods than requested replicas. Fix with a gang scheduler plus a queue admission policy, and add a
-watchdog that kills jobs stuck below a utilisation floor for a period. Red flag. Candidate treats &quot;allocated&quot; and
-&quot;busy&quot; as the same metric.
-</p><h3 id="containers-for-ml-687">Containers for ML</h3><p>
-Container images for ML are large — a framework plus CUDA libraries plus compiled kernels routinely reaches
-many gigabytes — and that size shows up as scheduling latency, because a cold node must pull the image
-before the first step. The levers are layer discipline (keep the framework layer stable so it stays cached), pre-
-pulling images onto nodes, lazy or seekable image formats that stream only the blocks touched, and a per-
-cluster registry mirror.
-559</p></section><section id="page-560"><small>Page 560</small><p>Chapter 23. Infrastructure, Platforms and Cost
-The subtler problem is version coupling. The container carries user-space libraries; the node carries the
-kernel driver; the framework binary was built against a specific toolkit version, and the collective library must
-match across every worker. A mismatch appears not as a clean error but as a job that hangs in initialisation or
-silently falls back to a slow path. The platform&#x27;s job is to publish a small set of blessed base images, pin the
-driver version per node pool, and forbid ad-hoc installation of accelerator libraries at runtime — pip install
-of a framework inside a running container is the most common source of unreproducible cluster behaviour.
-Reproducibility means the image digest, not the tag. Record the digest, the dataset snapshot identifier, the
-code commit, and the resolved dependency lock file with every run. A run you cannot re-execute six months
-later is not a result.
-</p><h3 id="the-ml-platform-as-an-internal-product-688">The ML platform as an internal product</h3><p>
-An ML platform is a product whose users are your own engineers, and it is adopted only if the paved path is
-faster than the alternative. The components it must provide:
-Experiment submission
-CLI and SDK
-Queue and gang scheduler
-Container and image
-registry
-Data lake and feature
-store
-Accelerator cluster with
-distributed launch
-Artefact and metric
-tracking
-Model registry with
-stages
-Serving deployment and
-rollout
-Online monitoring and
-drift
-Figure 23.1 — The ML platform as an internal product
-560</p></section><section id="page-561"><small>Page 561</small><p>Chapter 23. Infrastructure, Platforms and Cost
-Read the diagram as a loop rather than a pipeline: monitoring feeds evidence back into the tracking store so
-the next experiment starts from what production learned. The non-obvious requirements are that the same
-feature definitions serve training and inference to avoid skew, that the registry stores lineage rather than just
-weights, and that distributed launch is one flag rather than a bespoke script per team.
-Concern Managed cloud platform Building on primitives
-Time to first distributed run Days Weeks to months
-Capacity access Provider quota and region availability Whatever you procure or reserve
-Custom parallelism or a patched framework Often constrained by supported images Unconstrained
-Debugging a slow step Limited node and network visibility Full profiler and fabric access
-Cost transparency Per-service billing, hard to attribute Requires your own attribution layer
-Portability Coupled to provider SDK in training code Portable if you keep launch thin
-Operational burden Provider carries upgrades and drivers You carry them
-What managed platforms genuinely remove: driver and image maintenance, autoscaling and node lifecycle,
-endpoint infrastructure with health checks and rollouts, and the artefact and metadata plumbing nobody
-enjoys writing. Where they constrain: unusual topologies, custom collective tuning, node-level profiling, spot
-orchestration on your own terms, and the moment you need capacity the provider cannot supply in your re‐
-gion.
-The lock-in test is practical rather than ideological. Lock-in is cheap when it lives in the launcher and the
-storage paths, and expensive when provider SDK calls are threaded through your training loop, your feature
-transformations, or your evaluation harness. Keep the model code framework-native and provider-free; let the
-thin outer layer be disposable. Managed vector stores and managed feature stores deserve the same test —
-they remove real operational work, but a proprietary query dialect embedded in application code is the
-expensive kind of coupling, and their per-query pricing dominates total cost long before their infrastructure
-does.
-Interview probe. When would you refuse a managed training service and run on raw cluster primitives? Strong
-answer. When the job needs a parallelism layout or a patched kernel the service does not support; when you
-need node-level profiling and fabric counters to hit target MFU; when capacity is only available as spot or as
-reserved hardware you already own; or when the workload runs continuously at a scale where the service margin
-exceeds the cost of a small platform team. Below that scale the managed option is almost always correct,
-because the alternative spends senior engineer months on undifferentiated work. Red flag. Candidate argues
-from a preference for control with no scale threshold or cost comparison.
-</p><h3 id="reserved-on-demand-and-spot-capacity-689">Reserved, on-demand, and spot capacity</h3><p>
-Three purchasing modes, in descending price and descending guarantee. Reserved or committed capacity
-trades a term commitment for a substantial discount and, more importantly at large scale, for the guarantee
-that hardware exists when you ask. On-demand is the reference price with no commitment. Spot or preempt‐
-ible capacity sells idle inventory at a steep discount, commonly quoted as a large fraction off on-demand, with
-revocation on short notice.
-Spot is viable for training exactly when checkpointing is cheap relative to the mean time between
-preemptions. Model preemptions as a Poisson process with rate , let be the wall-clock cost of writing one
-561</p></section><section id="page-562"><small>Page 562</small><p>Chapter 23. Infrastructure, Platforms and Cost
-checkpoint, and let be the interval between checkpoints. Per interval you pay on preemption you lose on average half an interval of work plus restart time of checkpoint overhead, and
-. The overhead fraction is
-Differentiate and set to zero: , giving the optimal interval
-This is the Young-Daly result, and it is worth deriving on a whiteboard because it gives an immediate sanity
-check. With a 30-second checkpoint and one preemption every two hours, seconds,
-about 11 minutes, for an overhead of roughly per cent. A 60 per cent
-discount easily absorbs 10 per cent overhead. Now make checkpoints cost 10 minutes because you write full
-optimiser state synchronously to object storage from rank zero: grows to about an hour and overhead ap‐
-proaches 30 per cent, and the arithmetic gets uncomfortable.
-import numpy as np
+  minMember: 32
+  minResources:
+    nvidia.com/gpu: &quot;32&quot;
+  queue: research-high
+  priorityClassName: production-training</code></pre><p>Queues, priorities and preemption. A shared cluster runs a small number of queues with guaranteed quotas and a borrowing policy: a team may exceed its quota when the cluster is idle, but those borrowed pods are preemptible when the owning team returns. Preemption must be graceful for ML — send a signal, let the job checkpoint, then evict — otherwise you convert a scheduling decision into lost work.</p><p>Fair share. Instantaneous fairness is the wrong objective, because a job that needs 64 devices for six hours cannot be run as 64 one-minute slices. Practical systems use dominant resource fairness over a decayed usage window: each team accrues usage, usage decays with a half-life of days, and the queue with the lowest decayed usage relative to its share gets the next gang. The pathology to name in an interview is starvation of large jobs: small jobs backfill continuously, so a 64-device gang never sees 64 free devices. The cure is reservation with backfill — the scheduler reserves a future start time for the large gang and only admits small jobs that will finish before it.</p><p>Interview probe. Your cluster shows 95 per cent accelerator allocation but users complain nothing runs. What is happening? Strong answer. Allocation is not utilisation. Likely several distributed jobs are partially admitted and blocked on collectives while holding devices, which is the classic missing-gang-scheduling deadlock. Confirm by comparing allocated devices against device-side utilisation counters, and by checking how many jobs have fewer running pods than requested replicas. Fix with a gang scheduler plus a queue admission policy, and add a watchdog that kills jobs stuck below a utilisation floor for a period. Red flag. Candidate treats &quot;allocated&quot; and &quot;busy&quot; as the same metric.</p><h2 id="containers-for-ml-687">Containers for ML</h2><p>Container images for ML are large — a framework plus CUDA libraries plus compiled kernels routinely reaches many gigabytes — and that size shows up as scheduling latency, because a cold node must pull the image before the first step. The levers are layer discipline (keep the framework layer stable so it stays cached), pre- pulling images onto nodes, lazy or seekable image formats that stream only the blocks touched, and a per- cluster registry mirror.</p><p>559</p></section><section id="page-560"><small>Page 560</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>The subtler problem is version coupling. The container carries user-space libraries; the node carries the kernel driver; the framework binary was built against a specific toolkit version, and the collective library must match across every worker. A mismatch appears not as a clean error but as a job that hangs in initialisation or silently falls back to a slow path. The platform&#x27;s job is to publish a small set of blessed base images, pin the driver version per node pool, and forbid ad-hoc installation of accelerator libraries at runtime — pip install of a framework inside a running container is the most common source of unreproducible cluster behaviour.</p><p>Reproducibility means the image digest, not the tag. Record the digest, the dataset snapshot identifier, the code commit, and the resolved dependency lock file with every run. A run you cannot re-execute six months later is not a result.</p><h2 id="the-ml-platform-as-an-internal-product-688">The ML platform as an internal product</h2><p>An ML platform is a product whose users are your own engineers, and it is adopted only if the paved path is faster than the alternative. The components it must provide:</p><p>Experiment submission CLI and SDK</p><p>Queue and gang scheduler Container and image registry Data lake and feature store</p><p>Accelerator cluster with distributed launch</p><p>Artefact and metric tracking</p><p>Model registry with stages</p><p>Serving deployment and rollout</p><p>Online monitoring and drift</p><p>Figure 23.1 — The ML platform as an internal product</p><p>560</p></section><section id="page-561"><small>Page 561</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>Read the diagram as a loop rather than a pipeline: monitoring feeds evidence back into the tracking store so the next experiment starts from what production learned. The non-obvious requirements are that the same feature definitions serve training and inference to avoid skew, that the registry stores lineage rather than just weights, and that distributed launch is one flag rather than a bespoke script per team. Concern Managed cloud platform Building on primitives Time to first distributed run Days Weeks to months Capacity access Provider quota and region availability Whatever you procure or reserve Custom parallelism or a patched framework Often constrained by supported images Unconstrained Debugging a slow step Limited node and network visibility Full profiler and fabric access Cost transparency Per-service billing, hard to attribute Requires your own attribution layer Portability Coupled to provider SDK in training code Portable if you keep launch thin Operational burden Provider carries upgrades and drivers You carry them What managed platforms genuinely remove: driver and image maintenance, autoscaling and node lifecycle, endpoint infrastructure with health checks and rollouts, and the artefact and metadata plumbing nobody enjoys writing. Where they constrain: unusual topologies, custom collective tuning, node-level profiling, spot orchestration on your own terms, and the moment you need capacity the provider cannot supply in your re‐ gion.</p><p>The lock-in test is practical rather than ideological. Lock-in is cheap when it lives in the launcher and the storage paths, and expensive when provider SDK calls are threaded through your training loop, your feature transformations, or your evaluation harness. Keep the model code framework-native and provider-free; let the thin outer layer be disposable. Managed vector stores and managed feature stores deserve the same test — they remove real operational work, but a proprietary query dialect embedded in application code is the expensive kind of coupling, and their per-query pricing dominates total cost long before their infrastructure does.</p><p>Interview probe. When would you refuse a managed training service and run on raw cluster primitives? Strong answer. When the job needs a parallelism layout or a patched kernel the service does not support; when you need node-level profiling and fabric counters to hit target MFU; when capacity is only available as spot or as reserved hardware you already own; or when the workload runs continuously at a scale where the service margin exceeds the cost of a small platform team. Below that scale the managed option is almost always correct, because the alternative spends senior engineer months on undifferentiated work. Red flag. Candidate argues from a preference for control with no scale threshold or cost comparison.</p><h2 id="reserved-on-demand-and-spot-capacity-689">Reserved, on-demand, and spot capacity</h2><p>Three purchasing modes, in descending price and descending guarantee. Reserved or committed capacity trades a term commitment for a substantial discount and, more importantly at large scale, for the guarantee that hardware exists when you ask. On-demand is the reference price with no commitment. Spot or preempt‐ ible capacity sells idle inventory at a steep discount, commonly quoted as a large fraction off on-demand, with revocation on short notice.</p><p>Spot is viable for training exactly when checkpointing is cheap relative to the mean time between preemptions. Model preemptions as a Poisson process with rate , let be the wall-clock cost of writing one 561</p></section><section id="page-562"><small>Page 562</small><p>Chapter 23. Infrastructure, Platforms and Cost checkpoint, and let be the interval between checkpoints. Per interval you pay on preemption you lose on average half an interval of work plus restart time of checkpoint overhead, and . The overhead fraction is Differentiate and set to zero: , giving the optimal interval This is the Young-Daly result, and it is worth deriving on a whiteboard because it gives an immediate sanity check. With a 30-second checkpoint and one preemption every two hours, seconds, about 11 minutes, for an overhead of roughly per cent. A 60 per cent discount easily absorbs 10 per cent overhead. Now make checkpoints cost 10 minutes because you write full optimiser state synchronously to object storage from rank zero: grows to about an hour and overhead ap‐ proaches 30 per cent, and the arithmetic gets uncomfortable.</p><pre class="fde-code"><code>import numpy as np
+
 def spot_overhead(checkpoint_s: float, mtbf_s: float,
-restart_s: float, interval_s: float) -&gt; float:
-lam = 1.0 / mtbf_s
-return checkpoint_s / interval_s + lam * (interval_s / 2 + restart_s)
+                  restart_s: float, interval_s: float) -&gt; float:
+    lam = 1.0 / mtbf_s
+    return checkpoint_s / interval_s + lam * (interval_s / 2 + restart_s)
+
 def optimal_interval(checkpoint_s: float, mtbf_s: float) -&gt; float:
-return float(np.sqrt(2 * checkpoint_s * mtbf_s))
+    return float(np.sqrt(2 * checkpoint_s * mtbf_s))
+
 def spot_is_cheaper(spot_fraction: float, checkpoint_s: float,
-mtbf_s: float, restart_s: float) -&gt; bool:
-&quot;&quot;&quot;spot_fraction is spot price divided by on-demand price.&quot;&quot;&quot;
-t = optimal_interval(checkpoint_s, mtbf_s)
-return spot_fraction * (1 + spot_overhead(checkpoint_s, mtbf_s, restart_s, t)) &lt; 1.0
+                    mtbf_s: float, restart_s: float) -&gt; bool:
+    &quot;&quot;&quot;spot_fraction is spot price divided by on-demand price.&quot;&quot;&quot;
+    t = optimal_interval(checkpoint_s, mtbf_s)
+    return spot_fraction * (1 + spot_overhead(checkpoint_s, mtbf_s, restart_s, t)) &lt; 1.0
+
 for ckpt in (30.0, 120.0, 600.0):
-t = optimal_interval(ckpt, 7200.0)
-print(f&quot;ckpt={ckpt:5.0f}s T*={t:6.0f}s &quot;
-f&quot;overhead={spot_overhead(ckpt, 7200.0, 60.0, t):.1%} &quot;
-f&quot;worth_it_at_0.4x={spot_is_cheaper(0.4, ckpt, 7200.0, 60.0)}&quot;)
-The engineering that makes spot work: sharded asynchronous checkpointing so each rank writes its own shard
-and the step continues while the write drains; a preemption signal handler that forces an out-of-band
-checkpoint in the notice window; elastic restart, where the job resumes at a different world size by re-deriv‐
-ing the data-parallel degree and rescaling gradient accumulation so the global batch size is preserved; and a
-supervising controller that re-requests capacity and restarts from the latest complete checkpoint without
-human involvement. Preserving global batch size across restarts matters because otherwise your effective
-learning-rate schedule changes silently mid-run and the loss curve becomes uninterpretable.
-Serving on spot is a different proposition: use it only for asynchronous or batch inference, or as a discounted
-overflow tier behind a reserved baseline that can absorb the traffic when spot evaporates.
-562</p></section><section id="page-563"><small>Page 563</small><p>Chapter 23. Infrastructure, Platforms and Cost
-</p><h3 id="multi-tenancy-and-where-the-utilisation-goes-690">Multi-tenancy and where the utilisation goes</h3><p>
-Measured honestly — device busy time weighted by achieved FLOPs against the fleet&#x27;s peak — most organisa‐
-tions run their accelerator fleet in the low tens of per cent. The waste has four recurring sources, roughly in
-order of size.
-•
-•
-•
-Idle interactive sessions. A notebook holding a whole device while someone reads Slack is the single
-largest leak in most companies, because it is invisible in allocation dashboards.
-Over-provisioned jobs. Users request eight devices because eight was in the example, and the job would
-run at the same speed on two, or the request is padded against out-of-memory errors nobody re-measured.
-Poor data loading. The job is scheduled and allocated and busy in the scheduler&#x27;s eyes, while the devices
-idle between batches.
-•
-Fragmentation and queue gaps. Free devices scattered across nodes cannot host a gang, and the cluster
-drains between large jobs.
-The levers, matched to the sources: idle reaping with a utilisation floor and a warning, backed by session
-checkpointing so reaping is not punitive; fractional or time-sliced devices for development so interactive work
-never holds a whole accelerator; right-sizing recommendations derived from historical telemetry and surfaced
-at submission time; a per-job utilisation report emitted at completion that makes waste socially visible; bin-
-packing and topology-aware placement to reduce fragmentation; and consolidation of small inference services
-onto shared multi-tenant devices. Chargeback and showback belong to part b, but note here that the technical
-levers only hold if someone owns the metric — utilisation improves when a named team reports it weekly, and
-regresses the month they stop.
-Interview probe. Fleet-wide utilisation is 22 per cent. You get one quarter and one engineer. What do you do?
-Strong answer. Measure before acting: per-job device utilisation time series joined to owner, queue and job type,
-which usually shows a small number of teams and interactive sessions dominating the waste. Then take the two
-cheapest large levers — reap idle interactive sessions above a threshold with a grace period, and publish a per-
-job efficiency report at completion. Follow with fractional devices for development. Defer scheduler rewrites and
-topology work; they are higher effort and smaller yield until the obvious leaks are closed. Red flag. Candidate pro‐
-poses a scheduler redesign or a cluster expansion before producing a single utilisation measurement.
-</p><h3 id="cost-as-an-engineering-constraint-691">Cost as an engineering constraint</h3><p>
-Latency has a budget, accuracy has a target, and cost has neither unless you give it one. Senior candidates are
-expected to raise cost without being asked. When an interviewer describes a system and you reply with a
-design that quietly assumes a hundred accelerators, you have failed a constraint that was never written on the
-whiteboard but is always in the room.
-The framing that makes cost concrete is unit economics: divide total spend by the thing the business counts.
-•
-•
-•
-•
-•
-Cost per prediction. Total serving spend divided by requests served. Useful for capacity work, useless for
-deciding whether the system should exist.
-Cost per training run. One end-to-end run at production scale. The number people quote.
-Cost per experiment. One run times the number of runs actually attempted. The number people omit.
-Cost per active user per month. Total spend divided by monthly actives. This is the number that must be
-compared against average revenue per user.
-Cost per unit of business outcome. Total spend divided by the incremental outcomes the model caused —
-incremental orders, deflected support tickets, fraud dollars prevented.
-563</p></section><section id="page-564"><small>Page 564</small><p>Chapter 23. Infrastructure, Platforms and Cost
-Only the last one determines survival. A model can cost a hundredth of a cent per prediction and still be
-cancelled, because a hundredth of a cent times three billion predictions is thirty thousand dollars a month and
-the measured lift was noise. Conversely a model costing a dollar per call survives easily if each call replaces
-twenty dollars of human work. The denominator has to be an incremental outcome measured in an online ex‐
-periment (Chapter 20), not attributed traffic. Cost per outcome is where finance and machine learning meet,
-and it is the sentence that gets a project renewed:
-where is total monthly spend, the monthly request volume and the absolute lift in outcome rate
-measured in the experiment. If exceeds the gross margin per outcome, the system loses money at
-every scale, and scaling makes it worse rather than better.
-Interview probe. Your model costs $0.0004$ dollars per prediction. Is that good? Strong answer. Unanswerable
-alone. I need volume, the measured lift and the margin per outcome. At three billion predictions a month that is
-$1.2$M a month, so the model must generate more than $1.2$M in incremental gross profit; if the online experi‐
-ment showed a one percent relative conversion lift on sixty million orders, that is six hundred thousand increment‐
-al orders and the cost per incremental order is $2.00$ — fine at a $4$ margin, fatal at a $1$ margin. Red flag.
-Candidate says &quot;that is cheap&quot; without asking for volume or lift.
-</p><h3 id="building-the-cost-model-692">Building the cost model</h3><p>
-Itemise before you estimate. A machine learning system has nine recurring lines, and engineers routinely
-model two of them.
-1.
-2.
-3.
-4.
-5.
-6.
-7.
-8.
-9.
-Training compute for production retraining.
-Hyperparameter and architecture search — usually larger than line 1, almost never measured.
-Data storage: raw logs, labelled sets, checkpoints, artefacts.
-Data transfer: cross-zone, cross-region, egress.
-Feature computation: batch pipelines and streaming jobs.
-Feature storage: the online store, which is memory and therefore expensive.
-Inference compute.
-Vector index memory, if you have one.
-Monitoring, logging and tracing, which is billed per gigabyte ingested and grows with traffic exactly like
-inference does.
-Plus engineering time, which is not infrastructure but is real money and usually dominates.
-</p><h3 id="a-worked-example-693">A worked example</h3><p>
-Take a product search ranking system. Twenty million daily actives, five searches each, so searches per
-day, or queries per second average with a diurnal peak-to-average ratio of $2.5$. Retrieval is
-an approximate-nearest-neighbour index over two hundred million items at $256$ dimensions in fp16. Rank‐
-ing is a $30$M-parameter cross-encoder scoring two hundred candidates at $64$ tokens each.
-Index memory: bytes $= 102$ GB of vectors, roughly $133$ GB with graph overhead,
-sharded three ways and replicated three times for availability and read throughput.
-Ranker work per query: using the forward-pass rule of two FLOPs per parameter per token,
-564</p></section><section id="page-565"><small>Page 565</small><p>Chapter 23. Infrastructure, Platforms and Cost
-At peak $2893$ queries per second, and a device delivering effective FLOP/s (about thirty percent of
-dense peak — realistic for small-batch serving), with a policy that peak must not exceed seventy percent of
-provisioned capacity:
-Thirty-two devices. House rates below are assumptions you should replace with your own negotiated prices;
-the point is the shape of the answer, not the digits.
-from dataclasses import dataclass
-HOURS_PER_MONTH= 730.0
-GPU_HOUR= 2.00 VCPU_HOUR= 0.045
-OBJ_GB_MONTH= 0.021
-ENG_MONTH= 25_000.0 # house assumption; substitute your rate
-# fully loaded cost of one engineer
+    t = optimal_interval(ckpt, 7200.0)
+    print(f&quot;ckpt={ckpt:5.0f}s T*={t:6.0f}s &quot;
+          f&quot;overhead={spot_overhead(ckpt, 7200.0, 60.0, t):.1%} &quot;
+          f&quot;worth_it_at_0.4x={spot_is_cheaper(0.4, ckpt, 7200.0, 60.0)}&quot;)</code></pre><p>The engineering that makes spot work: sharded asynchronous checkpointing so each rank writes its own shard and the step continues while the write drains; a preemption signal handler that forces an out-of-band checkpoint in the notice window; elastic restart, where the job resumes at a different world size by re-deriv‐ ing the data-parallel degree and rescaling gradient accumulation so the global batch size is preserved; and a supervising controller that re-requests capacity and restarts from the latest complete checkpoint without human involvement. Preserving global batch size across restarts matters because otherwise your effective learning-rate schedule changes silently mid-run and the loss curve becomes uninterpretable.</p><p>Serving on spot is a different proposition: use it only for asynchronous or batch inference, or as a discounted overflow tier behind a reserved baseline that can absorb the traffic when spot evaporates.</p><p>562</p></section><section id="page-563"><small>Page 563</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><h2 id="multi-tenancy-and-where-the-utilisation-goes-690">Multi-tenancy and where the utilisation goes</h2><p>Measured honestly — device busy time weighted by achieved FLOPs against the fleet&#x27;s peak — most organisa‐ tions run their accelerator fleet in the low tens of per cent. The waste has four recurring sources, roughly in order of size.</p><p>•</p><p>•</p><p>• Idle interactive sessions. A notebook holding a whole device while someone reads Slack is the single largest leak in most companies, because it is invisible in allocation dashboards. Over-provisioned jobs. Users request eight devices because eight was in the example, and the job would run at the same speed on two, or the request is padded against out-of-memory errors nobody re-measured. Poor data loading. The job is scheduled and allocated and busy in the scheduler&#x27;s eyes, while the devices idle between batches. • Fragmentation and queue gaps. Free devices scattered across nodes cannot host a gang, and the cluster drains between large jobs.</p><p>The levers, matched to the sources: idle reaping with a utilisation floor and a warning, backed by session checkpointing so reaping is not punitive; fractional or time-sliced devices for development so interactive work never holds a whole accelerator; right-sizing recommendations derived from historical telemetry and surfaced at submission time; a per-job utilisation report emitted at completion that makes waste socially visible; bin- packing and topology-aware placement to reduce fragmentation; and consolidation of small inference services onto shared multi-tenant devices. Chargeback and showback belong to part b, but note here that the technical levers only hold if someone owns the metric — utilisation improves when a named team reports it weekly, and regresses the month they stop.</p><p>Interview probe. Fleet-wide utilisation is 22 per cent. You get one quarter and one engineer. What do you do? Strong answer. Measure before acting: per-job device utilisation time series joined to owner, queue and job type, which usually shows a small number of teams and interactive sessions dominating the waste. Then take the two cheapest large levers — reap idle interactive sessions above a threshold with a grace period, and publish a per- job efficiency report at completion. Follow with fractional devices for development. Defer scheduler rewrites and topology work; they are higher effort and smaller yield until the obvious leaks are closed. Red flag. Candidate pro‐ poses a scheduler redesign or a cluster expansion before producing a single utilisation measurement.</p><h2 id="cost-as-an-engineering-constraint-691">Cost as an engineering constraint</h2><p>Latency has a budget, accuracy has a target, and cost has neither unless you give it one. Senior candidates are expected to raise cost without being asked. When an interviewer describes a system and you reply with a design that quietly assumes a hundred accelerators, you have failed a constraint that was never written on the whiteboard but is always in the room.</p><p>The framing that makes cost concrete is unit economics: divide total spend by the thing the business counts.</p><p>•</p><p>• • •</p><p>• Cost per prediction. Total serving spend divided by requests served. Useful for capacity work, useless for deciding whether the system should exist. Cost per training run. One end-to-end run at production scale. The number people quote. Cost per experiment. One run times the number of runs actually attempted. The number people omit. Cost per active user per month. Total spend divided by monthly actives. This is the number that must be compared against average revenue per user. Cost per unit of business outcome. Total spend divided by the incremental outcomes the model caused — incremental orders, deflected support tickets, fraud dollars prevented.</p><p>563</p></section><section id="page-564"><small>Page 564</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>Only the last one determines survival. A model can cost a hundredth of a cent per prediction and still be cancelled, because a hundredth of a cent times three billion predictions is thirty thousand dollars a month and the measured lift was noise. Conversely a model costing a dollar per call survives easily if each call replaces twenty dollars of human work. The denominator has to be an incremental outcome measured in an online ex‐ periment (Chapter 20), not attributed traffic. Cost per outcome is where finance and machine learning meet, and it is the sentence that gets a project renewed: where is total monthly spend, the monthly request volume and the absolute lift in outcome rate measured in the experiment. If exceeds the gross margin per outcome, the system loses money at every scale, and scaling makes it worse rather than better.</p><p>Interview probe. Your model costs $0.0004$ dollars per prediction. Is that good? Strong answer. Unanswerable alone. I need volume, the measured lift and the margin per outcome. At three billion predictions a month that is $1.2$M a month, so the model must generate more than $1.2$M in incremental gross profit; if the online experi‐ ment showed a one percent relative conversion lift on sixty million orders, that is six hundred thousand increment‐ al orders and the cost per incremental order is $2.00$ — fine at a $4$ margin, fatal at a $1$ margin. Red flag. Candidate says &quot;that is cheap&quot; without asking for volume or lift.</p><h2 id="building-the-cost-model-692">Building the cost model</h2><p>Itemise before you estimate. A machine learning system has nine recurring lines, and engineers routinely model two of them.</p><p>1. 2. 3. 4. 5. 6. 7. 8. 9. Training compute for production retraining. Hyperparameter and architecture search — usually larger than line 1, almost never measured. Data storage: raw logs, labelled sets, checkpoints, artefacts. Data transfer: cross-zone, cross-region, egress. Feature computation: batch pipelines and streaming jobs. Feature storage: the online store, which is memory and therefore expensive. Inference compute. Vector index memory, if you have one. Monitoring, logging and tracing, which is billed per gigabyte ingested and grows with traffic exactly like inference does.</p><p>Plus engineering time, which is not infrastructure but is real money and usually dominates.</p><h3 id="a-worked-example-693">A worked example</h3><p>Take a product search ranking system. Twenty million daily actives, five searches each, so searches per day, or queries per second average with a diurnal peak-to-average ratio of $2.5$. Retrieval is an approximate-nearest-neighbour index over two hundred million items at $256$ dimensions in fp16. Rank‐ ing is a $30$M-parameter cross-encoder scoring two hundred candidates at $64$ tokens each. Index memory: bytes $= 102$ GB of vectors, roughly $133$ GB with graph overhead, sharded three ways and replicated three times for availability and read throughput.</p><p>Ranker work per query: using the forward-pass rule of two FLOPs per parameter per token,</p><p>564</p></section><section id="page-565"><small>Page 565</small><p>Chapter 23. Infrastructure, Platforms and Cost At peak $2893$ queries per second, and a device delivering effective FLOP/s (about thirty percent of dense peak — realistic for small-batch serving), with a policy that peak must not exceed seventy percent of provisioned capacity:</p><p>Thirty-two devices. House rates below are assumptions you should replace with your own negotiated prices; the point is the shape of the answer, not the digits.</p><pre class="fde-code"><code>from dataclasses import dataclass
+
+HOURS_PER_MONTH= 730.0</code></pre><p>GPU_HOUR= 2.00 VCPU_HOUR= 0.045</p><pre class="fde-code"><code>OBJ_GB_MONTH= 0.021</code></pre><p>ENG_MONTH= 25_000.0 # house assumption; substitute your rate</p><pre class="fde-code"><code>                       # fully loaded cost of one engineer
+
 def devices_for_peak(peak_rate: float, work_per_req: float,
-device_capacity: float, headroom: float = 0.7) -&gt; float:
-&quot;&quot;&quot;Devices so that peak load consumes at most `headroom` of capacity.&quot;&quot;&quot;
-return peak_rate * work_per_req / (device_capacity * headroom)
+                     device_capacity: float, headroom: float = 0.7) -&gt; float:
+    &quot;&quot;&quot;Devices so that peak load consumes at most `headroom` of capacity.&quot;&quot;&quot;
+    return peak_rate * work_per_req / (device_capacity * headroom)
+
 def train_device_hours(params: float, tokens: float,
-device_flops: float = 1e14) -&gt; float:
-&quot;&quot;&quot;Backward pass included: 6 FLOPs per parameter per token.&quot;&quot;&quot;
-return 6.0 * params * tokens / device_flops / 3600.0
+                       device_flops: float = 1e14) -&gt; float:
+    &quot;&quot;&quot;Backward pass included: 6 FLOPs per parameter per token.&quot;&quot;&quot;
+    return 6.0 * params * tokens / device_flops / 3600.0
+
 qps_avg = 1e8 / 86_400
-serving= devices_for_peak(2.5 * qps_avg, 7.7e11, 1e14) * GPU_HOUR * HOURS_PER_MONTH
-run_hours= train_device_hours(30e6, 3e9 * 512) # 3e9 examples, 512 tokens
-retrain = 4.3 * run_hours * GPU_HOUR # weekly retrain
-hpo= (120 * 0.1 * run_hours + 6 * run_hours) / 3 * GPU_HOUR # per quarter -&gt; month
-print(f&quot;serving {serving:,.0f} retrain {retrain:,.0f} search {hpo:,.0f}&quot;)
-565</p></section><section id="page-566"><small>Page 566</small><p>Chapter 23. Infrastructure, Platforms and Cost
-Line item Monthly cost Share of infra Driver
-Online inference compute $46,700 52% peak QPS times FLOPs per query
-Hyperparameter and architecture search $9,240 10% trials per quarter
-Raw log and checkpoint storage $8,400 9% retention window
-Vector index memory $7,200 8% items times dimension times replicas
-Production retraining $6,600 7% run cost times cadence
-Online feature store $3,500 4% keys times freshness
-Monitoring and logging $3,000 3% gigabytes ingested
-Batch feature computation $2,700 3% vCPU-hours per day
-Cross-zone data transfer $1,800 2% replication fan-out
-Infrastructure subtotal $89,200 100%
-Engineering, four people $100,000 headcount
-All-in $189,200
-The dominant infrastructure term is online inference at fifty-two percent, and the dominant term overall is
-people. That reordering is the lesson: at this scale, one engineer-month spent shaving twenty percent off
-serving buys $9,300$ a month, so it pays back in under three months and is worth doing; one engineer-month
-spent shaving twenty percent off batch feature computation buys $540$ a month and never pays back. Attack
-the largest line, not the most interesting one.
-Unit economics fall out immediately. Three billion searches a month gives dollars
-per search, or three cents per thousand. Per daily active user, all-in, about one cent a month. If the ranker&#x27;s
-online experiment showed a $1.2$ percent relative conversion lift on a two percent baseline, that is $720{,}
-000$ incremental orders a month and $189{,}200 / 720{,}000 = $0.26$ per incremental order against a $
-$4$ gross margin — a fifteen-fold return, and the project is safe.
-</p><h3 id="training-cost-and-the-experiment-multiplier-694">Training cost and the experiment multiplier</h3><p>
-Chapter 6 derives the compute arithmetic; here it is only a cost input. Training FLOPs are approximately
-for parameters and tokens, or for a non-language model, epochs times examples times per-example
-FLOPs. Convert to money in three steps: FLOPs, then device-hours at an achievable utilisation, then dollars.
-with the model-FLOPs utilisation actually observed (0.35 to 0.55 for well-tuned large-scale training, far
-lower for small models with data-loading stalls), the device&#x27;s dense peak throughput and the price per
-device-hour.
-Then the multiplier nobody applies:
-where is the number of search trials, the fraction of full scale each trial runs at, full-scale runs and
-the crashed, misconfigured and abandoned runs — which in an honest accounting is twenty to forty
-566</p></section><section id="page-567"><small>Page 567</small><p>Chapter 23. Infrastructure, Platforms and Cost
-percent of the total. In the worked example the search line exceeds the production retraining line, and that is
-typical.
-Levers, in rough order of return:
-•
-•
-•
-•
-•
-•
-Search at reduced scale and extrapolate. Run trials at ten percent of data or a smaller width, keep the
-ranking of configurations, confirm the top three at full scale. Cheap because rankings of learning rate,
-weight decay and architecture are largely scale-stable within a factor of ten.
-Kill bad trials early. Successive halving or a median-stopping rule on validation loss cuts search cost by
-three to five times with almost no regret, because most trials are distinguishable from the leader long
-before convergence.
-Mixed precision. bf16 compute with fp32 master weights: typically two to three times faster with no
-accuracy loss.
-Gradient checkpointing. Recompute activations instead of storing them: roughly thirty percent more
-compute in exchange for a large activation-memory reduction that lets you raise batch size or drop a
-parallelism dimension. Worth it exactly when the memory saved removes a communication-heavy sharding
-strategy.
-Spot or preemptible capacity. Often sixty to eighty percent cheaper. Requires checkpointing every few
-minutes and an idempotent restart path. Use for search, not for the run whose deadline is a launch.
-Retrain less often. The cheapest optimisation available. Measure the accuracy decay curve since the last
-retrain; if week-old models lose half a point and week-two models lose half a point more, retrain
-fortnightly and halve the line.
-Interview probe. How much did your last model cost to train? Strong answer. The final run was about $770$
-device-hours, but the project consumed roughly eleven thousand device-hours once search, failed runs and re-
-runs after a data bug are counted — a fourteen-fold multiplier over the headline. We cut it the next quarter by
-moving search to ten percent data with median stopping. Red flag. Candidate quotes the single final run and
-shows no awareness that it is a small fraction of the project.
-</p><h3 id="inference-cost-levers-695">Inference cost levers</h3><p>
-Chapter 13 derives the serving arithmetic — memory bandwidth bound decoding, KV cache size, batching
-curves. For cost engineering, five levers dominate, and they compose multiplicatively:
-•
-•
-•
-•
-•
-Model size. Cost scales roughly linearly in parameters. Distilling a ranker or router down four times is the
-single largest available win and usually costs a point of accuracy.
-Batching. Continuous batching moves an accelerator from bandwidth-bound to compute-bound and
-routinely delivers five to fifteen times the throughput per device, at the price of queueing latency.
-Quantisation. int8 or fp8 weights roughly halve memory traffic and often halve cost.
-Caching. Exact-match and prefix caching on skewed traffic removes work outright. A cache hit rate mul‐
-tiplies cost by .
-Routing. Send the easy majority to a small model and escalate on a confidence or verifier signal. With
-ninety percent handled by a model ten times cheaper, blended cost is of the large-mod‐
-el cost.
-Then the decision that is worth all of them combined: batch versus online. An offline job can pack a full
-device, run on spot capacity, tolerate restarts and run at night. An online endpoint must be provisioned for
-peak, kept warm and left with headroom. The gap is commonly ten times. Ask of every prediction: does a
-human see it within a second of an action? If not, precompute it nightly and serve from a key-value store.
-567</p></section><section id="page-568"><small>Page 568</small><p>Chapter 23. Infrastructure, Platforms and Cost
-</p><h3 id="self-hosted-versus-api-696">Self-hosted versus API</h3><p>
-Do this as a break-even in utilisation, not as a table of opinions. Let be the device-hour price, the sus‐
-tained tokens per second one replica achieves under your batching policy, the fraction of provisioned capa‐
-city you actually use averaged over the month, and an operational multiplier for the work the naive compar‐
-ison ignores. Cost per million tokens self-hosted:
-With , and tokens. Against an assumed blended API price , the numerator over the denominator gives $0.33 / u$ dollars per million
-per million tokens, the break-even utilisation is
-At and that is : you must keep two-thirds of your fleet busy, month-round, including
-nights and weekends, merely to tie. Apply a realistic for the costs that never appear in the spreadsheet
-— on-call rotation, autoscaling lag, model and driver upgrades, capacity held for failover, your own evaluation
-and safety harness, and the idle warm pool — and , which is unreachable for bursty traffic.
-Factor Self-hosted API
-Cost curve fixed per device-hour, marginal token nearly free strictly variable, zero at zero traffic
-Wins when high sustained utilisation, steady load spiky, low or unproven volume
-Latency floor controllable, no network hop to a third party provider-dependent, subject to their queue
-Model choice anything you can fit, fine-tuned freely provider catalogue
-Data control full residency control contractual
-Hidden costs on-call, upgrades, failover fleet, eval harness egress, rate-limit engineering, migration risk
-The honest recommendation for most teams: start on an API, instrument tokens per request and per feature,
-and revisit self-hosting when sustained utilisation would clear the break-even with the operational multiplier
-included. A fine-tuned small model on owned hardware then becomes attractive not because it is cheaper per
-token in isolation, but because high steady volume finally makes large.
-</p><h3 id="capacity-planning-697">Capacity planning</h3><p>
-Forecast bottom-up from user growth, not top-down from last month&#x27;s bill.
-where is forecast monthly actives, requests per user per day and the peak-to-average ratio. Consumer
-products with a single-region audience run to $3$; globally spread traffic flattens toward $1.5$; event-
-driven products spike far higher. Then divide peak by per-device capacity and by your headroom target.
-import numpy as np
-months = np.arange(12)
-users = 20e6 * (1.06 ** months) # 6% monthly growth
-req_per_user_day, rho, per_device_qps, headroom = 5.0, 2.5, 90.0, 0.7
-568</p></section><section id="page-569"><small>Page 569</small><p>Chapter 23. Infrastructure, Platforms and Cost
-peak_qps= users * req_per_user_day * rho / 86_400
-devices = np.ceil(peak_qps / (per_device_qps * headroom)) + 2 print(np.stack([np.round(peak_qps), devices], axis=1)[[0, 5, 11]])
-# N+2 for AZ loss
-Three planning rules interviewers listen for. First, plan for peak, buy for average only where autoscaling is
-genuinely fast; scale-up on accelerators takes minutes because of image pull and weight load, so warm
-capacity is a real line item. Second, headroom is a target, not a leftover: seventy percent peak utilisation is a
-common ceiling because queueing delay rises sharply above it and you need survivable capacity when a zone
-fails. Third, lead time: reserved accelerator capacity is negotiated weeks to quarters ahead, so the forecast
-that matters is two quarters out, and being wrong upward is a contract you pay for regardless.
-Interview probe. Traffic triples during a sale. How do you plan? Strong answer. Separate the diurnal from the
-event multiplier. Pre-scale on a schedule rather than reacting, because scale-up latency exceeds the spike&#x27;s rise
-time. Shed load gracefully with a cheaper fallback ranker at a defined queue depth, precompute what can be
-precomputed the night before, and hold reserved capacity for the base with burst on on-demand. Red flag. Can‐
-didate says &quot;autoscaling handles it&quot; with no scale-up latency estimate and no degradation path.
-</p><h3 id="attribution-and-the-monthly-review-698">Attribution and the monthly review</h3><p>
-The question &quot;which model costs the most, and is it worth it&quot; must be answerable in one query. That requires
-every job, endpoint, bucket and index to carry mandatory tags — team, model, feature, environment —
-enforced at admission so that untagged resources are rejected rather than orphaned. Shared resources need a
-documented split rule: a multi-tenant serving cluster is attributed by measured device-seconds per model, a
-shared feature pipeline by output rows consumed.
-569</p></section><section id="page-570"><small>Page 570</small><p>Data ingestion and
-labelling
-Feature pipelines batch
-and stream
-Experiment and
-hyperparameter search
-Production training runs
-Online inference
-endpoints
-Vector index and feature
-store
-Monitoring and log
-ingestion
-Tagged cost ledger Cost per model and per
-feature
-Compare against measured
-lift
-Figure 23.2 — Attribution and the monthly review
-570
-Monthly review and
-decisions</p></section><section id="page-571"><small>Page 571</small><p>Chapter 23. Infrastructure, Platforms and Cost
-The ritual: once a month, one page per model showing cost, traffic, measured lift and cost per outcome,
-ranked by spend. Three standing decisions come out of it — kill, optimise, or leave alone. Most of the value is
-in the kill column: models still serving traffic whose experiment lift has decayed to nothing, and shadow
-deployments that were never turned off.
-</p><h3 id="guardrails-699">Guardrails</h3><p>
-Every one of these exists because of a specific incident.
-•
-Budgets and quotas per team, enforced as hard admission limits on device count and concurrent jobs, not
-as a dashboard people are asked to watch.
-•
-Anomaly alerts on spend, comparing the current day against a trailing median with a relative threshold,
-alerting at the level of a tagged owner so it reaches someone who can act.
-•
-Idle reaping. Notebooks and development instances with attached accelerators are the classic leak: a time-
-to-live with a warning, then automatic shutdown.
-•
-Maximum runtime and maximum cost per job, set at submission, killing the run when exceeded.
-job_policy:
-max_runtime_hours: 24
-max_devices: 16
-max_cost_usd: 5000
-idle_shutdown_minutes: 45
-required_tags: [team, model, feature, environment]
-on_breach: terminate_and_notify_owner
-The reason for all of them is the runaway job: a search sweep with a misconfigured trial count launched on
-Friday evening across a large pool, discovered Monday, having consumed a month&#x27;s budget while producing
-nothing. No amount of care prevents this; only a hard limit does.
-</p><h3 id="communicating-cost-700">Communicating cost</h3><p>
-Present a range with assumptions visible, never a single number. &quot;Between $70$k and $120$k a month,
-driven mainly by peak QPS and whether we can quantise to int8; the low end assumes a $2.5$ peak-to-aver‐
-age ratio and int8, the high end assumes $3.5$ and fp16.&quot; Show the two or three parameters the estimate is
-sensitive to, because the person hearing it wants to know what could make it wrong.
-Always pair cost with value in the same sentence, in the same units and the same time period. And prepare the
-scale question, because it is asked in nearly every senior loop.
-Interview probe. What would this cost at ten times the scale? Strong answer. Split the model into terms that
-scale with traffic and terms that do not. Inference, log ingestion and transfer are linear, so those triple-plus. Index
-memory scales with catalogue size, not with queries, so it is roughly flat. Training and search are fixed.
-Engineering is sublinear. So $89$k becomes about $650$k rather than $890$k — and at that scale, distillation and
-batching move from optional to mandatory because a twenty percent serving win is now worth an engineer-year.
-Red flag. Candidate multiplies the total by ten.
-</p><h3 id="interview-questions-701">Interview questions</h3><p>
-Q. Which cost metric decides whether a machine learning project is continued?
-571</p></section><section id="page-572"><small>Page 572</small><p>Chapter 23. Infrastructure, Platforms and Cost
-Cost per unit of incremental business outcome, where the increment comes from an online experiment. Cost
-per prediction is an engineering metric; it cannot be compared to anything the business tracks. Divide total
-monthly spend by incremental outcomes and compare against gross margin per outcome.
-Q. Why is hyperparameter search often the largest training line?
-The production run happens weekly; search happens in bursts of tens to hundreds of trials, plus full-scale
-confirmations and failed runs. Multiplying a run cost by a realistic trial count usually exceeds annual
-retraining. It is under-examined because search is charged to exploration and never itemised.
-Q. When is self-hosting cheaper than an API?
-When sustained utilisation clears the break-even . With a $3$-dollar device-hour, $2500$
-tokens per second per replica and an assumed $0.50$ per million tokens API price, that is roughly two-thirds
-utilisation before operational overhead and above ninety percent after it. Steady high-volume workloads clear
-it; bursty ones do not.
-Q. Your serving bill doubled overnight with flat traffic. How do you diagnose it?
-Check the tagged ledger by resource first to localise the line. Common causes: a deployment that lost batching
-configuration and now runs batch size one; a rollout that doubled replicas and never scaled back; a fallback
-path routing everything to the large model because the small model&#x27;s health check failed; log verbosity turned
-up during an incident; or an autoscaler minimum raised for a load test and not reverted.
-Q. How do you decide between batch and online inference?
-If no human perceives the prediction within a second of their action, precompute. Batch runs at full device
-occupancy on preemptible capacity with no headroom requirement, commonly a tenth the cost. The cost of
-batch is staleness, so the test is whether the prediction&#x27;s inputs change faster than the refresh interval.
-Q. How do you attribute cost on a shared multi-tenant serving cluster?
-Meter device-seconds per request by model from the serving runtime, aggregate by model tag, and allocate
-cluster cost proportionally, with idle and headroom capacity allocated by the same proportions or charged to a
-platform overhead bucket. Publish the rule; unallocated cost above a few percent destroys trust in the num‐
-bers.
-Q. What headroom should an online endpoint run at, and why not ninety percent?
-Typically sixty to seventy percent peak utilisation. Queueing delay grows non-linearly as utilisation approaches
-one, so tail latency degrades long before throughput saturates, and you need surviving capacity when one
-availability zone is lost — with three zones, losing one removes a third of the fleet.
-Q. Give one change that cut cost the most on a system you built, and what it cost you.
-The strongest answers are structural rather than clever: moving a per-request model call to a nightly
-precompute, distilling a large ranker into a small one, or raising the cache hit rate on skewed traffic. Each has
-a stated price — staleness, a point of accuracy, cache invalidation complexity — and naming that price is what
-distinguishes the answer.
-</p><h3 id="chapter-23-checklist-702">Chapter 23 checklist</h3><p>
-•
-•
-•
-•
-Raise cost unprompted in system design; treat it as a budget alongside latency and accuracy.
-Cost per outcome, not cost per prediction, is what keeps a project alive.
-Itemise all nine lines; the ones people forget are search, log ingestion and online feature memory.
-Multiply the single-run training cost by trials, confirmations and failures before quoting a project cost.
-572</p></section><section id="page-573"><small>Page 573</small><p>Chapter 23. Infrastructure, Platforms and Cost
-•
-•
-•
-•
-•
-•
-•
-•
-Attack the largest line, not the most interesting one, and check the engineer-month payback.
-Self-host versus API is a utilisation break-even with an operational multiplier, not a preference.
-Batch instead of online wherever no human is waiting; it is commonly a ten-fold difference.
-Plan capacity from users times requests times peak-to-average, divided by per-device capacity and head‐
-room.
-Warm capacity and reserved lead time are real line items; autoscaling is not instant on accelerators.
-Enforce tags at admission, or the question &quot;which model costs the most&quot; has no answer.
-Hard quotas, cost ceilings per job and idle reaping exist because of the weekend runaway job.
-Quote a range with its assumptions, pair it with measured value, and know the ten-times answer term by
-term.
-573</p></section><footer><a href="../chapter-22-responsible-machine-learning/">← Previous chapter</a><a href="../chapter-24-the-machine-learning-coding-round/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+serving= devices_for_peak(2.5 * qps_avg, 7.7e11, 1e14) * GPU_HOUR * HOURS_PER_MONTH</code></pre><p>run_hours= train_device_hours(30e6, 3e9 * 512) # 3e9 examples, 512 tokens retrain = 4.3 * run_hours * GPU_HOUR # weekly retrain hpo= (120 * 0.1 * run_hours + 6 * run_hours) / 3 * GPU_HOUR # per quarter -&gt; month</p><pre class="fde-code"><code>print(f&quot;serving {serving:,.0f} retrain {retrain:,.0f} search {hpo:,.0f}&quot;)</code></pre><p>565</p></section><section id="page-566"><small>Page 566</small><p>Chapter 23. Infrastructure, Platforms and Cost Line item Monthly cost Share of infra Driver Online inference compute $46,700 52% peak QPS times FLOPs per query Hyperparameter and architecture search $9,240 10% trials per quarter Raw log and checkpoint storage $8,400 9% retention window Vector index memory $7,200 8% items times dimension times replicas Production retraining $6,600 7% run cost times cadence Online feature store $3,500 4% keys times freshness Monitoring and logging $3,000 3% gigabytes ingested Batch feature computation $2,700 3% vCPU-hours per day Cross-zone data transfer $1,800 2% replication fan-out Infrastructure subtotal $89,200 100% Engineering, four people $100,000 headcount All-in $189,200 The dominant infrastructure term is online inference at fifty-two percent, and the dominant term overall is people. That reordering is the lesson: at this scale, one engineer-month spent shaving twenty percent off serving buys $9,300$ a month, so it pays back in under three months and is worth doing; one engineer-month spent shaving twenty percent off batch feature computation buys $540$ a month and never pays back. Attack the largest line, not the most interesting one. Unit economics fall out immediately. Three billion searches a month gives dollars per search, or three cents per thousand. Per daily active user, all-in, about one cent a month. If the ranker&#x27;s online experiment showed a $1.2$ percent relative conversion lift on a two percent baseline, that is $720{,} 000$ incremental orders a month and $189{,}200 / 720{,}000 = $0.26$ per incremental order against a $ $4$ gross margin — a fifteen-fold return, and the project is safe.</p><h2 id="training-cost-and-the-experiment-multiplier-694">Training cost and the experiment multiplier</h2><p>Chapter 6 derives the compute arithmetic; here it is only a cost input. Training FLOPs are approximately for parameters and tokens, or for a non-language model, epochs times examples times per-example FLOPs. Convert to money in three steps: FLOPs, then device-hours at an achievable utilisation, then dollars. with the model-FLOPs utilisation actually observed (0.35 to 0.55 for well-tuned large-scale training, far lower for small models with data-loading stalls), the device&#x27;s dense peak throughput and the price per device-hour.</p><p>Then the multiplier nobody applies: where is the number of search trials, the fraction of full scale each trial runs at, full-scale runs and the crashed, misconfigured and abandoned runs — which in an honest accounting is twenty to forty</p><p>566</p></section><section id="page-567"><small>Page 567</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>percent of the total. In the worked example the search line exceeds the production retraining line, and that is typical.</p><p>Levers, in rough order of return:</p><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>• Search at reduced scale and extrapolate. Run trials at ten percent of data or a smaller width, keep the ranking of configurations, confirm the top three at full scale. Cheap because rankings of learning rate, weight decay and architecture are largely scale-stable within a factor of ten. Kill bad trials early. Successive halving or a median-stopping rule on validation loss cuts search cost by three to five times with almost no regret, because most trials are distinguishable from the leader long before convergence. Mixed precision. bf16 compute with fp32 master weights: typically two to three times faster with no accuracy loss. Gradient checkpointing. Recompute activations instead of storing them: roughly thirty percent more compute in exchange for a large activation-memory reduction that lets you raise batch size or drop a parallelism dimension. Worth it exactly when the memory saved removes a communication-heavy sharding strategy. Spot or preemptible capacity. Often sixty to eighty percent cheaper. Requires checkpointing every few minutes and an idempotent restart path. Use for search, not for the run whose deadline is a launch. Retrain less often. The cheapest optimisation available. Measure the accuracy decay curve since the last retrain; if week-old models lose half a point and week-two models lose half a point more, retrain fortnightly and halve the line.</p><p>Interview probe. How much did your last model cost to train? Strong answer. The final run was about $770$ device-hours, but the project consumed roughly eleven thousand device-hours once search, failed runs and re- runs after a data bug are counted — a fourteen-fold multiplier over the headline. We cut it the next quarter by moving search to ten percent data with median stopping. Red flag. Candidate quotes the single final run and shows no awareness that it is a small fraction of the project.</p><h2 id="inference-cost-levers-695">Inference cost levers</h2><p>Chapter 13 derives the serving arithmetic — memory bandwidth bound decoding, KV cache size, batching curves. For cost engineering, five levers dominate, and they compose multiplicatively:</p><p>•</p><p>•</p><p>• •</p><p>• Model size. Cost scales roughly linearly in parameters. Distilling a ranker or router down four times is the single largest available win and usually costs a point of accuracy. Batching. Continuous batching moves an accelerator from bandwidth-bound to compute-bound and routinely delivers five to fifteen times the throughput per device, at the price of queueing latency. Quantisation. int8 or fp8 weights roughly halve memory traffic and often halve cost. Caching. Exact-match and prefix caching on skewed traffic removes work outright. A cache hit rate mul‐ tiplies cost by . Routing. Send the easy majority to a small model and escalate on a confidence or verifier signal. With ninety percent handled by a model ten times cheaper, blended cost is of the large-mod‐ el cost.</p><p>Then the decision that is worth all of them combined: batch versus online. An offline job can pack a full device, run on spot capacity, tolerate restarts and run at night. An online endpoint must be provisioned for peak, kept warm and left with headroom. The gap is commonly ten times. Ask of every prediction: does a human see it within a second of an action? If not, precompute it nightly and serve from a key-value store.</p><p>567</p></section><section id="page-568"><small>Page 568</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><h2 id="self-hosted-versus-api-696">Self-hosted versus API</h2><p>Do this as a break-even in utilisation, not as a table of opinions. Let be the device-hour price, the sus‐ tained tokens per second one replica achieves under your batching policy, the fraction of provisioned capa‐ city you actually use averaged over the month, and an operational multiplier for the work the naive compar‐ ison ignores. Cost per million tokens self-hosted: With , and tokens. Against an assumed blended API price , the numerator over the denominator gives $0.33 / u$ dollars per million per million tokens, the break-even utilisation is At and that is : you must keep two-thirds of your fleet busy, month-round, including nights and weekends, merely to tie. Apply a realistic for the costs that never appear in the spreadsheet — on-call rotation, autoscaling lag, model and driver upgrades, capacity held for failover, your own evaluation and safety harness, and the idle warm pool — and , which is unreachable for bursty traffic. Factor Self-hosted API Cost curve fixed per device-hour, marginal token nearly free strictly variable, zero at zero traffic Wins when high sustained utilisation, steady load spiky, low or unproven volume Latency floor controllable, no network hop to a third party provider-dependent, subject to their queue Model choice anything you can fit, fine-tuned freely provider catalogue Data control full residency control contractual Hidden costs on-call, upgrades, failover fleet, eval harness egress, rate-limit engineering, migration risk The honest recommendation for most teams: start on an API, instrument tokens per request and per feature, and revisit self-hosting when sustained utilisation would clear the break-even with the operational multiplier included. A fine-tuned small model on owned hardware then becomes attractive not because it is cheaper per token in isolation, but because high steady volume finally makes large.</p><h2 id="capacity-planning-697">Capacity planning</h2><p>Forecast bottom-up from user growth, not top-down from last month&#x27;s bill. where is forecast monthly actives, requests per user per day and the peak-to-average ratio. Consumer products with a single-region audience run to $3$; globally spread traffic flattens toward $1.5$; event- driven products spike far higher. Then divide peak by per-device capacity and by your headroom target.</p><pre class="fde-code"><code>import numpy as np
+
+months = np.arange(12)</code></pre><p>users = 20e6 * (1.06 ** months) # 6% monthly growth</p><pre class="fde-code"><code>req_per_user_day, rho, per_device_qps, headroom = 5.0, 2.5, 90.0, 0.7</code></pre><p>568</p></section><section id="page-569"><small>Page 569</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><pre class="fde-code"><code>peak_qps= users * req_per_user_day * rho / 86_400</code></pre><p>devices = np.ceil(peak_qps / (per_device_qps * headroom)) + 2 print(np.stack([np.round(peak_qps), devices], axis=1)[[0, 5, 11]])</p><pre class="fde-code"><code>                                                                # N+2 for AZ loss</code></pre><p>Three planning rules interviewers listen for. First, plan for peak, buy for average only where autoscaling is genuinely fast; scale-up on accelerators takes minutes because of image pull and weight load, so warm capacity is a real line item. Second, headroom is a target, not a leftover: seventy percent peak utilisation is a common ceiling because queueing delay rises sharply above it and you need survivable capacity when a zone fails. Third, lead time: reserved accelerator capacity is negotiated weeks to quarters ahead, so the forecast that matters is two quarters out, and being wrong upward is a contract you pay for regardless. Interview probe. Traffic triples during a sale. How do you plan? Strong answer. Separate the diurnal from the event multiplier. Pre-scale on a schedule rather than reacting, because scale-up latency exceeds the spike&#x27;s rise time. Shed load gracefully with a cheaper fallback ranker at a defined queue depth, precompute what can be precomputed the night before, and hold reserved capacity for the base with burst on on-demand. Red flag. Can‐ didate says &quot;autoscaling handles it&quot; with no scale-up latency estimate and no degradation path.</p><h2 id="attribution-and-the-monthly-review-698">Attribution and the monthly review</h2><p>The question &quot;which model costs the most, and is it worth it&quot; must be answerable in one query. That requires every job, endpoint, bucket and index to carry mandatory tags — team, model, feature, environment — enforced at admission so that untagged resources are rejected rather than orphaned. Shared resources need a documented split rule: a multi-tenant serving cluster is attributed by measured device-seconds per model, a shared feature pipeline by output rows consumed.</p><p>569</p></section><section id="page-570"><small>Page 570</small><p>Data ingestion and labelling</p><p>Feature pipelines batch and stream</p><p>Experiment and hyperparameter search</p><p>Production training runs</p><p>Online inference endpoints</p><p>Vector index and feature store</p><p>Monitoring and log ingestion Tagged cost ledger Cost per model and per feature Compare against measured lift</p><p>Figure 23.2 — Attribution and the monthly review</p><p>570 Monthly review and decisions</p></section><section id="page-571"><small>Page 571</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>The ritual: once a month, one page per model showing cost, traffic, measured lift and cost per outcome, ranked by spend. Three standing decisions come out of it — kill, optimise, or leave alone. Most of the value is in the kill column: models still serving traffic whose experiment lift has decayed to nothing, and shadow deployments that were never turned off.</p><h2 id="guardrails-699">Guardrails</h2><p>Every one of these exists because of a specific incident.</p><p>• Budgets and quotas per team, enforced as hard admission limits on device count and concurrent jobs, not as a dashboard people are asked to watch. • Anomaly alerts on spend, comparing the current day against a trailing median with a relative threshold, alerting at the level of a tagged owner so it reaches someone who can act. • Idle reaping. Notebooks and development instances with attached accelerators are the classic leak: a time- to-live with a warning, then automatic shutdown. • Maximum runtime and maximum cost per job, set at submission, killing the run when exceeded.</p><pre class="fde-code"><code>job_policy:
+  max_runtime_hours: 24
+  max_devices: 16
+  max_cost_usd: 5000
+  idle_shutdown_minutes: 45
+  required_tags: [team, model, feature, environment]
+  on_breach: terminate_and_notify_owner</code></pre><p>The reason for all of them is the runaway job: a search sweep with a misconfigured trial count launched on Friday evening across a large pool, discovered Monday, having consumed a month&#x27;s budget while producing nothing. No amount of care prevents this; only a hard limit does.</p><h2 id="communicating-cost-700">Communicating cost</h2><p>Present a range with assumptions visible, never a single number. &quot;Between $70$k and $120$k a month, driven mainly by peak QPS and whether we can quantise to int8; the low end assumes a $2.5$ peak-to-aver‐ age ratio and int8, the high end assumes $3.5$ and fp16.&quot; Show the two or three parameters the estimate is sensitive to, because the person hearing it wants to know what could make it wrong.</p><p>Always pair cost with value in the same sentence, in the same units and the same time period. And prepare the scale question, because it is asked in nearly every senior loop.</p><p>Interview probe. What would this cost at ten times the scale? Strong answer. Split the model into terms that scale with traffic and terms that do not. Inference, log ingestion and transfer are linear, so those triple-plus. Index memory scales with catalogue size, not with queries, so it is roughly flat. Training and search are fixed. Engineering is sublinear. So $89$k becomes about $650$k rather than $890$k — and at that scale, distillation and batching move from optional to mandatory because a twenty percent serving win is now worth an engineer-year. Red flag. Candidate multiplies the total by ten.</p><h2 id="interview-questions-701">Interview questions</h2><p>Q. Which cost metric decides whether a machine learning project is continued?</p><p>571</p></section><section id="page-572"><small>Page 572</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>Cost per unit of incremental business outcome, where the increment comes from an online experiment. Cost per prediction is an engineering metric; it cannot be compared to anything the business tracks. Divide total monthly spend by incremental outcomes and compare against gross margin per outcome.</p><p>Q. Why is hyperparameter search often the largest training line?</p><p>The production run happens weekly; search happens in bursts of tens to hundreds of trials, plus full-scale confirmations and failed runs. Multiplying a run cost by a realistic trial count usually exceeds annual retraining. It is under-examined because search is charged to exploration and never itemised.</p><p>Q. When is self-hosting cheaper than an API? When sustained utilisation clears the break-even . With a $3$-dollar device-hour, $2500$ tokens per second per replica and an assumed $0.50$ per million tokens API price, that is roughly two-thirds utilisation before operational overhead and above ninety percent after it. Steady high-volume workloads clear it; bursty ones do not.</p><p>Q. Your serving bill doubled overnight with flat traffic. How do you diagnose it?</p><p>Check the tagged ledger by resource first to localise the line. Common causes: a deployment that lost batching configuration and now runs batch size one; a rollout that doubled replicas and never scaled back; a fallback path routing everything to the large model because the small model&#x27;s health check failed; log verbosity turned up during an incident; or an autoscaler minimum raised for a load test and not reverted.</p><p>Q. How do you decide between batch and online inference?</p><p>If no human perceives the prediction within a second of their action, precompute. Batch runs at full device occupancy on preemptible capacity with no headroom requirement, commonly a tenth the cost. The cost of batch is staleness, so the test is whether the prediction&#x27;s inputs change faster than the refresh interval.</p><p>Q. How do you attribute cost on a shared multi-tenant serving cluster?</p><p>Meter device-seconds per request by model from the serving runtime, aggregate by model tag, and allocate cluster cost proportionally, with idle and headroom capacity allocated by the same proportions or charged to a platform overhead bucket. Publish the rule; unallocated cost above a few percent destroys trust in the num‐ bers.</p><p>Q. What headroom should an online endpoint run at, and why not ninety percent?</p><p>Typically sixty to seventy percent peak utilisation. Queueing delay grows non-linearly as utilisation approaches one, so tail latency degrades long before throughput saturates, and you need surviving capacity when one availability zone is lost — with three zones, losing one removes a third of the fleet.</p><p>Q. Give one change that cut cost the most on a system you built, and what it cost you.</p><p>The strongest answers are structural rather than clever: moving a per-request model call to a nightly precompute, distilling a large ranker into a small one, or raising the cache hit rate on skewed traffic. Each has a stated price — staleness, a point of accuracy, cache invalidation complexity — and naming that price is what distinguishes the answer.</p><h2 id="chapter-23-checklist-702">Chapter 23 checklist</h2><p>• • • • Raise cost unprompted in system design; treat it as a budget alongside latency and accuracy. Cost per outcome, not cost per prediction, is what keeps a project alive. Itemise all nine lines; the ones people forget are search, log ingestion and online feature memory. Multiply the single-run training cost by trials, confirmations and failures before quoting a project cost.</p><p>572</p></section><section id="page-573"><small>Page 573</small><p>Chapter 23. Infrastructure, Platforms and Cost</p><p>• • • •</p><p>• • • • Attack the largest line, not the most interesting one, and check the engineer-month payback. Self-host versus API is a utilisation break-even with an operational multiplier, not a preference. Batch instead of online wherever no human is waiting; it is commonly a ten-fold difference. Plan capacity from users times requests times peak-to-average, divided by per-device capacity and head‐ room. Warm capacity and reserved lead time are real line items; autoscaling is not instant on accelerators. Enforce tags at admission, or the question &quot;which model costs the most&quot; has no answer. Hard quotas, cost ceilings per job and idle reaping exist because of the weekend runaway job. Quote a range with its assumptions, pair it with measured value, and know the ten-times answer term by term.</p><p>573</p></section><footer><a href="../chapter-22-responsible-machine-learning/">← Previous chapter</a><a href="../chapter-24-the-machine-learning-coding-round/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

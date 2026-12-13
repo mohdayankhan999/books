@@ -1,786 +1,357 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 18. Object Orientation and SOLID That Matters</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 18. Object Orientation and SOLID That Matters</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=371">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#why-the-four-pillars-still-get-asked-473">Why the four pillars still get asked</a><a href="#the-four-pillars-in-the-form-a-senior-candidate-uses-474">The four pillars in the form a senior candidate uses</a><a href="#encapsulation-and-abstraction-in-code-475">Encapsulation and abstraction in code</a><a href="#interface-abstract-class-mixin-the-decision-rule-476">Interface, abstract class, mixin: the decision rule</a><a href="#composition-over-inheritance-taught-as-a-refactor-477">Composition over inheritance, taught as a refactor</a><a href="#fragile-base-classes-the-diamond-and-two-reasons-to-inherit-478">Fragile base classes, the diamond, and two reasons to inherit</a><a href="#delegation-and-when-to-reach-for-it-479">Delegation, and when to reach for it</a><a href="#object-oriented-versus-data-oriented-honestly-480">Object-oriented versus data-oriented, honestly</a><a href="#solid-one-letter-at-a-time-481">SOLID, one letter at a time</a><a href="#s-single-responsibility-is-about-reasons-to-change-482">S — single responsibility is about reasons to change</a><a href="#o-open-closed-through-polymorphism-not-by-editing-a-switch-483">O — open-closed through polymorphism, not by editing a switch</a><a href="#l-liskov-is-about-not-narrowing-what-the-base-type-promised-484">L — Liskov is about not narrowing what the base type promised</a><a href="#i-split-the-fat-interface-485">I — split the fat interface</a><a href="#d-dependency-inversion-means-constructor-injection-486">D — dependency inversion means constructor injection</a><a href="#which-letters-actually-get-weighted-487">Which letters actually get weighted</a><a href="#the-over-application-red-flag-488">The over-application red flag</a><a href="#code-smells-and-the-move-that-fixes-each-489">Code smells and the move that fixes each</a><a href="#the-principles-interviewers-quote-490">The principles interviewers quote</a><a href="#the-refactoring-moves-worth-performing-live-491">The refactoring moves worth performing live</a><a href="#critiquing-a-design-out-loud-492">Critiquing a design out loud</a></nav></details></aside><article><section id="page-371"><small>Page 371</small><p>Chapter 18. Object Orientation and SOLID That Matters
-Chapter 18. Object Orientation and SOLID That
-Matters
-</p><h3 id="why-the-four-pillars-still-get-asked-473">Why the four pillars still get asked</h3><p>
-Nobody asks &quot;what is encapsulation&quot; because they forgot. They ask because the answer separates a candidate
-who memorised a bootcamp slide from one who has felt the cost of a bad boundary at 2 a.m. A definition
-earns you nothing; a definition plus what it buys, what it costs, and one line of code from something you
-shipped earns you the rest of the round.
-The weak answer has a recognisable shape: four nouns, four textbook sentences, a car analogy, no code, no
-cost. The strong answer is one sentence of definition and then immediately a design decision you made
-because of it.
-Interview probe. Explain encapsulation, and tell me where you chose not to use it. Strong answer. Encapsulation
-is keeping state and the invariants over that state behind one gate, so no caller can put the object into an illegal
-shape. I used it for a ledger balance where every mutation had to keep the balance non-negative. I deliberately did
-not use it for the DTOs crossing our Kafka boundary — those are plain records with public fields, because the
-schema is the contract there and getters bought nothing but 400 lines of noise. Red flag. Candidate says encap‐
-sulation means making fields private and adding getters and setters for all of them. That is not encapsulation; that
-is a public field with extra steps.
-</p><h3 id="the-four-pillars-in-the-form-a-senior-candidate-uses-474">The four pillars in the form a senior candidate uses</h3><p>
-Pillar One-sentence answer What it buys What it costs Weak answer
-sounds like
-Encap‐
-sulation
-State plus the invariants
-over it live behind one API,
-so illegal states are un‐
-reachable
-Local reasoning: you
-audit one file to trust an
-invariant. Shrinks the
-blast radius of a bad
-caller
-Indirection, more code, harder ad-hoc in‐
-spection and serialisation. Stops at the
-process boundary — across a network
-your API and schema are the real encap‐
-sulation
-&quot;Private fields
-with getters
-and setters&quot;
-Abstrac‐
-tion
-Naming the operations a
-caller needs and hiding
-which mechanism per‐
-forms them
-Substitutability: swap S3
-for local disk in tests;
-defer a vendor decision
-Lowest-common-denominator APIs.
-Leaks: latency, cost and consistency dif‐
-fer per backend even when the signature
-does not
-&quot;Hiding com‐
-plexity&quot; and
-nothing more
-Inherit‐
-ance
-A subtype reuses and spe‐
-cialises a supertype&#x27;s be‐
-haviour and is usable
-wherever the supertype is
-Shared skeleton, one en‐
-forced order of steps,
-one place to fix a bug
-Strongest coupling in the language. The
-base can break subclasses it never saw;
-the hierarchy fixes one axis of variation
-forever
-&quot;Code reuse&quot;
-as the only
-reason
-Poly‐
-morph‐
-ism
-One call site, many imple‐
-mentations, chosen at
-runtime by the receiver&#x27;s
-type
-New behaviour without
-touching the dispatch
-site. Kills long if isin‐
-stance chains
-Control flow becomes non-local — you
-cannot read the branch, you have to grep
-the type. Dispatch cost is a dict lookup
-and is irrelevant; the reading cost is not
-&quot;Method
-overloading&quot;
-Calibration: at mid level, naming the four with a clean example passes. At senior, you are expected to
-volunteer the cost unprompted. At staff, you are expected to say where the abstraction boundary should sit at
-the system level — which of these are service boundaries and which are just classes.
-371</p></section><section id="page-372"><small>Page 372</small><p>Chapter 18. Object Orientation and SOLID That Matters
-</p><h3 id="encapsulation-and-abstraction-in-code-475">Encapsulation and abstraction in code</h3><p>
-From a payments ledger. The invariant is that an account never goes negative and every mutation is journalled
-with an idempotency key.
-from dataclasses import dataclass, field
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 18. Object Orientation and SOLID That Matters</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 18. Object Orientation and SOLID That Matters</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=371">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#why-the-four-pillars-still-get-asked-473">Why the four pillars still get asked</a><a data-depth="2" href="#the-four-pillars-in-the-form-a-senior-candidate-uses-474">The four pillars in the form a senior candidate uses</a><a data-depth="2" href="#encapsulation-and-abstraction-in-code-475">Encapsulation and abstraction in code</a><a data-depth="1" href="#interface-abstract-class-mixin-the-decision-rule-476">Interface, abstract class, mixin: the decision rule</a><a data-depth="1" href="#composition-over-inheritance-taught-as-a-refactor-477">Composition over inheritance, taught as a refactor</a><a data-depth="1" href="#fragile-base-classes-the-diamond-and-two-reasons-to-inherit-478">Fragile base classes, the diamond, and two reasons to inherit</a><a data-depth="1" href="#delegation-and-when-to-reach-for-it-479">Delegation, and when to reach for it</a><a data-depth="1" href="#object-oriented-versus-data-oriented-honestly-480">Object-oriented versus data-oriented, honestly</a><a data-depth="1" href="#solid-one-letter-at-a-time-481">SOLID, one letter at a time</a><a data-depth="2" href="#s-single-responsibility-is-about-reasons-to-change-482">S — single responsibility is about reasons to change</a><a data-depth="2" href="#o-open-closed-through-polymorphism-not-by-editing-a-switch-483">O — open-closed through polymorphism, not by editing a switch</a><a data-depth="2" href="#l-liskov-is-about-not-narrowing-what-the-base-type-promised-484">L — Liskov is about not narrowing what the base type promised</a><a data-depth="2" href="#i-split-the-fat-interface-485">I — split the fat interface</a><a data-depth="2" href="#d-dependency-inversion-means-constructor-injection-486">D — dependency inversion means constructor injection</a><a data-depth="2" href="#which-letters-actually-get-weighted-487">Which letters actually get weighted</a><a data-depth="1" href="#the-over-application-red-flag-488">The over-application red flag</a><a data-depth="1" href="#code-smells-and-the-move-that-fixes-each-489">Code smells and the move that fixes each</a><a data-depth="1" href="#the-principles-interviewers-quote-490">The principles interviewers quote</a><a data-depth="1" href="#the-refactoring-moves-worth-performing-live-491">The refactoring moves worth performing live</a><a data-depth="1" href="#critiquing-a-design-out-loud-492">Critiquing a design out loud</a></nav></details></aside><article><section id="page-371"><small>Page 371</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><p>Chapter 18. Object Orientation and SOLID That</p><p>Matters</p><h2 id="why-the-four-pillars-still-get-asked-473">Why the four pillars still get asked</h2><p>Nobody asks &quot;what is encapsulation&quot; because they forgot. They ask because the answer separates a candidate who memorised a bootcamp slide from one who has felt the cost of a bad boundary at 2 a.m. A definition earns you nothing; a definition plus what it buys, what it costs, and one line of code from something you shipped earns you the rest of the round.</p><p>The weak answer has a recognisable shape: four nouns, four textbook sentences, a car analogy, no code, no cost. The strong answer is one sentence of definition and then immediately a design decision you made because of it.</p><p>Interview probe. Explain encapsulation, and tell me where you chose not to use it. Strong answer. Encapsulation is keeping state and the invariants over that state behind one gate, so no caller can put the object into an illegal shape. I used it for a ledger balance where every mutation had to keep the balance non-negative. I deliberately did not use it for the DTOs crossing our Kafka boundary — those are plain records with public fields, because the schema is the contract there and getters bought nothing but 400 lines of noise. Red flag. Candidate says encap‐ sulation means making fields private and adding getters and setters for all of them. That is not encapsulation; that is a public field with extra steps.</p><h3 id="the-four-pillars-in-the-form-a-senior-candidate-uses-474">The four pillars in the form a senior candidate uses</h3><p>Pillar One-sentence answer What it buys What it costs Weak answer sounds like</p><p>Encap‐ sulation State plus the invariants over it live behind one API, so illegal states are un‐ reachable Local reasoning: you audit one file to trust an invariant. Shrinks the blast radius of a bad caller Indirection, more code, harder ad-hoc in‐ spection and serialisation. Stops at the process boundary — across a network your API and schema are the real encap‐ sulation &quot;Private fields with getters and setters&quot;</p><p>Abstrac‐ tion Naming the operations a caller needs and hiding which mechanism per‐ forms them Substitutability: swap S3 for local disk in tests; defer a vendor decision Lowest-common-denominator APIs. Leaks: latency, cost and consistency dif‐ fer per backend even when the signature does not &quot;Hiding com‐ plexity&quot; and nothing more</p><p>Inherit‐ ance A subtype reuses and spe‐ cialises a supertype&#x27;s be‐ haviour and is usable wherever the supertype is Shared skeleton, one en‐ forced order of steps, one place to fix a bug Strongest coupling in the language. The base can break subclasses it never saw; the hierarchy fixes one axis of variation forever &quot;Code reuse&quot; as the only reason</p><p>Poly‐ morph‐ ism One call site, many imple‐ mentations, chosen at runtime by the receiver&#x27;s type New behaviour without touching the dispatch site. Kills long if isin‐ stance chains Control flow becomes non-local — you cannot read the branch, you have to grep the type. Dispatch cost is a dict lookup and is irrelevant; the reading cost is not &quot;Method overloading&quot;</p><p>Calibration: at mid level, naming the four with a clean example passes. At senior, you are expected to volunteer the cost unprompted. At staff, you are expected to say where the abstraction boundary should sit at the system level — which of these are service boundaries and which are just classes.</p><p>371</p></section><section id="page-372"><small>Page 372</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><h3 id="encapsulation-and-abstraction-in-code-475">Encapsulation and abstraction in code</h3><p>From a payments ledger. The invariant is that an account never goes negative and every mutation is journalled with an idempotency key.</p><pre class="fde-code"><code>from dataclasses import dataclass, field
+
 @dataclass(frozen=True, slots=True)
 class Entry:
-key: str
-delta_cents: int
+    key: str
+    delta_cents: int
+
 class Account:
-&quot;&quot;&quot;Encapsulation: balance and journal cannot drift apart.&quot;&quot;&quot;
-def __init__(self, account_id: str) -&gt; None:
-self._id= account_id
-self._balance_cents: int = 0
-self._seen: dict[str, int] = {}
-@property
-def balance_cents(self) -&gt; int:
-return self._balance_cents
-def apply(self, entry: Entry) -&gt; int:
-if entry.key in self._seen:
-return self._seen[entry.key] new_balance= self._balance_cents + entry.delta_cents
-if new_balance &lt; 0:
-raise ValueError(f&quot;insufficient funds on {self._id}&quot;)
-self._balance_cents= new_balance
-self._seen[entry.key] = new_balance
-return new_balance
-# at-least-once delivery, applied once
+    &quot;&quot;&quot;Encapsulation: balance and journal cannot drift apart.&quot;&quot;&quot;
+
+    def __init__(self, account_id: str) -&gt; None:
+        self._id= account_id
+        self._balance_cents: int = 0
+        self._seen: dict[str, int] = {}
+
+    @property
+    def balance_cents(self) -&gt; int:
+        return self._balance_cents
+
+    def apply(self, entry: Entry) -&gt; int:
+        if entry.key in self._seen:</code></pre><p>return self._seen[entry.key] new_balance= self._balance_cents + entry.delta_cents</p><pre class="fde-code"><code>        if new_balance &lt; 0:
+            raise ValueError(f&quot;insufficient funds on {self._id}&quot;)
+        self._balance_cents= new_balance
+        self._seen[entry.key] = new_balance
+        return new_balance
+                                                  # at-least-once delivery, applied once
+
 acct = Account(&quot;acc-1&quot;)
-acct.apply(Entry(&quot;dep-1&quot;, 5_000))
-acct.apply(Entry(&quot;dep-1&quot;, 5_000)) assert acct.balance_cents== 5_000
-# replay is a no-op
-There is no setter for _balance_cents, and that is the whole point: the only way to change the balance is
-through the code that also writes the journal and checks the invariant. The cost is real — a batch import that
-wants to load 10 million balances must go through apply one entry at a time, and someone will eventually
-ask for a fast path. That request is the moment to add an explicit, named, audited bulk method rather than to
-make the field public.
-372</p></section><section id="page-373"><small>Page 373</small><p>Chapter 18. Object Orientation and SOLID That Matters
-</p><h3 id="interface-abstract-class-mixin-the-decision-rule-476">Interface, abstract class, mixin: the decision rule</h3><p>
-Construct Use when Costs Python Java
-Interface You need a contract with no
-shared code, and implementers
-are unrelated
-Duplicated logic if the con‐
-tract is non-trivial
-typing.Protocol, or
-ABC with only abstract
-methods
-interface
-Abstract
-class
-You have a real skeleton to share
-and an enforced order of steps
-Single inheritance is now
-spent; subclasses are
-coupled to base internals
-abc.ABC with concrete
-plus abstract methods
-abstract
-class
-Mixin A small orthogonal capability many
-unrelated classes need, with no
-independent identity
-Method resolution order sur‐
-prises; hidden state expecta‐
-tions on the host
-Multiple inheritance,
-mixin last in MRO terms
-Default meth‐
-ods on an in‐
-terface
-Plain func‐
-tion taking
-data
-The behaviour needs no per-
-instance state
-No dispatch point, so exten‐
-sion means editing the func‐
-tion
-Free function plus data‐
-class
-static meth‐
-od
-The rule I would say out loud: contract only, use an interface; contract plus a skeleton you would other‐
-wise copy, use an abstract class; capability with no identity, use a mixin, and no more than one. If a mix‐
-in needs to read self._something that it does not define, it is not a mixin, it is a base class in disguise.
-Python and Java disagree in one way that interviewers probe. In Python, Protocol is structural: any object
-with a matching signature satisfies it, no declaration required, and the check happens in the type checker
-rather than at runtime. In Java, conformance is nominal and declared — you implements, or you do not quali‐
-fy. The practical consequence: Python lets you make a third-party class satisfy your interface without touching
-it, which Java forces you to solve with an adapter.
-Interview probe. My team writes Java. Your examples are in Python. Does anything in your design change?
-Strong answer. The shape does not. Two things do. First, my Protocol classes become explicit interfaces and
-every implementer has to declare them, so an adapter appears wherever I am wrapping a library type I do not
-own. Second, my mixins become interfaces with default methods, or I use composition instead, because Java has
-no multiple inheritance of state. I would keep the same seams — I would just have to name them. Red flag. Can‐
-didate insists duck typing makes interfaces unnecessary. Duck typing removes the declaration, not the contract;
-without a declared or type-checked protocol, the contract lives only in someone&#x27;s head and breaks silently at the
-call site.
-</p><h3 id="composition-over-inheritance-taught-as-a-refactor-477">Composition over inheritance, taught as a refactor</h3><p>
-Take a notification service — the most-asked design in this list. It started with two channels and grew.
-from dataclasses import dataclass
+acct.apply(Entry(&quot;dep-1&quot;, 5_000))</code></pre><p>acct.apply(Entry(&quot;dep-1&quot;, 5_000)) assert acct.balance_cents== 5_000</p><pre class="fde-code"><code>                                                  # replay is a no-op</code></pre><p>There is no setter for _balance_cents, and that is the whole point: the only way to change the balance is through the code that also writes the journal and checks the invariant. The cost is real — a batch import that wants to load 10 million balances must go through apply one entry at a time, and someone will eventually ask for a fast path. That request is the moment to add an explicit, named, audited bulk method rather than to make the field public.</p><p>372</p></section><section id="page-373"><small>Page 373</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><h2 id="interface-abstract-class-mixin-the-decision-rule-476">Interface, abstract class, mixin: the decision rule</h2><p>Construct Use when Costs Python Java Interface You need a contract with no shared code, and implementers are unrelated Duplicated logic if the con‐ tract is non-trivial typing.Protocol, or ABC with only abstract methods interface</p><p>Abstract class You have a real skeleton to share and an enforced order of steps Single inheritance is now spent; subclasses are coupled to base internals abc.ABC with concrete plus abstract methods abstract class Mixin A small orthogonal capability many unrelated classes need, with no independent identity Method resolution order sur‐ prises; hidden state expecta‐ tions on the host Multiple inheritance, mixin last in MRO terms Default meth‐ ods on an in‐ terface</p><p>Plain func‐ tion taking data The behaviour needs no per- instance state No dispatch point, so exten‐ sion means editing the func‐ tion Free function plus data‐ class static meth‐ od</p><p>The rule I would say out loud: contract only, use an interface; contract plus a skeleton you would other‐ wise copy, use an abstract class; capability with no identity, use a mixin, and no more than one. If a mix‐ in needs to read self._something that it does not define, it is not a mixin, it is a base class in disguise.</p><p>Python and Java disagree in one way that interviewers probe. In Python, Protocol is structural: any object with a matching signature satisfies it, no declaration required, and the check happens in the type checker rather than at runtime. In Java, conformance is nominal and declared — you implements, or you do not quali‐ fy. The practical consequence: Python lets you make a third-party class satisfy your interface without touching it, which Java forces you to solve with an adapter.</p><p>Interview probe. My team writes Java. Your examples are in Python. Does anything in your design change? Strong answer. The shape does not. Two things do. First, my Protocol classes become explicit interfaces and every implementer has to declare them, so an adapter appears wherever I am wrapping a library type I do not own. Second, my mixins become interfaces with default methods, or I use composition instead, because Java has no multiple inheritance of state. I would keep the same seams — I would just have to name them. Red flag. Can‐ didate insists duck typing makes interfaces unnecessary. Duck typing removes the declaration, not the contract; without a declared or type-checked protocol, the contract lives only in someone&#x27;s head and breaks silently at the call site.</p><h2 id="composition-over-inheritance-taught-as-a-refactor-477">Composition over inheritance, taught as a refactor</h2><p>Take a notification service — the most-asked design in this list. It started with two channels and grew.</p><pre class="fde-code"><code>from dataclasses import dataclass
+
 @dataclass(frozen=True, slots=True)
 class Message:
-user_id: str
-subject: str
-body: str
+    user_id: str
+    subject: str
+    body: str
+
 class Notifier:
-def send(self, msg: Message) -&gt; bool:
-raise NotImplementedError
-class EmailNotifier(Notifier):
-373</p></section><section id="page-374"><small>Page 374</small><p>Chapter 18. Object Orientation and SOLID That Matters
-def __init__(self, sink: list[str]) -&gt; None:
-self._sink= sink
-def send(self, msg: Message) -&gt; bool:
-self._sink.append(f&quot;email {msg.user_id} {msg.subject}&quot;)
-return True
+    def send(self, msg: Message) -&gt; bool:
+        raise NotImplementedError
+
+class EmailNotifier(Notifier):</code></pre><p>373</p></section><section id="page-374"><small>Page 374</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><pre class="fde-code"><code>    def __init__(self, sink: list[str]) -&gt; None:
+        self._sink= sink
+
+    def send(self, msg: Message) -&gt; bool:
+        self._sink.append(f&quot;email {msg.user_id} {msg.subject}&quot;)
+        return True
+
 class RetryingEmailNotifier(EmailNotifier):
-def __init__(self, sink: list[str], attempts: int = 3) -&gt; None:
-super().__init__(sink)
-self._attempts= attempts
-def send(self, msg: Message) -&gt; bool:
-for
-_
-in range(self._attempts):
-if super().send(msg):
-return True
-return False
+    def __init__(self, sink: list[str], attempts: int = 3) -&gt; None:
+        super().__init__(sink)
+        self._attempts= attempts
+
+    def send(self, msg: Message) -&gt; bool:
+        for
+            _
+              in range(self._attempts):
+            if super().send(msg):
+                return True
+        return False
+
 class ThrottledRetryingEmailNotifier(RetryingEmailNotifier):
-def __init__(self, sink: list[str], cap: int = 1) -&gt; None:
-super().__init__(sink)
-self._cap = cap
-self._sent: dict[str, int] = {}
-def send(self, msg: Message) -&gt; bool:
-used = self._sent.get(msg.user_id, 0)
-if used &gt;= self._cap:
-return False
-self._sent[msg.user_id] = used + 1
-return super().send(msg)
+    def __init__(self, sink: list[str], cap: int = 1) -&gt; None:
+        super().__init__(sink)
+        self._cap = cap
+        self._sent: dict[str, int] = {}
+
+    def send(self, msg: Message) -&gt; bool:
+        used = self._sent.get(msg.user_id, 0)
+        if used &gt;= self._cap:
+            return False
+        self._sent[msg.user_id] = used + 1
+        return super().send(msg)
+
 sink: list[str] = []
 n = ThrottledRetryingEmailNotifier(sink)
 assert n.send(Message(&quot;u1&quot;, &quot;hi&quot;, &quot;body&quot;)) is True
-assert n.send(Message(&quot;u1&quot;, &quot;again&quot;, &quot;body&quot;)) is False
-Notifier
-EmailNotifier SmsNotifier
-RetryingEmailNotifier RetryingSmsNotifier
-ThrottledRetryingEmailNotifier ThrottledRetryingSmsNotifier
-Figure 18.1 — Composition over inheritance, taught as a refactor
-Now product asks for a fourth axis: rendering, because marketing wants a templated body and transactional
-messages must stay plain. Count the classes.
-374</p></section><section id="page-375"><small>Page 375</small><p>Chapter 18. Object Orientation and SOLID That Matters
-Axes fixed by the hierarchy Variants Leaf classes needed
-Channel email, SMS, push, webhook 4
-Channel plus retry plus none, fixed, exponential 12
-Channel plus retry plus throttle plus off, per-user, per-tenant 36
-Channel plus retry plus throttle plus rendering plus plain, template, localised template 108
-108 classes for 4 + 3 + 3 + 3 = 13 independent behaviours. That is the combinatorial explosion, and it is the
-number to say out loud: inheritance multiplies axes, composition adds them. Worse, the exponential-backoff
-logic now exists in 36 places, so the next bug fix is 36 edits and you will miss four.
-The refactor: keep one class that orchestrates, inject each axis as a collaborator behind a protocol.
-from __future__ import annotations
+assert n.send(Message(&quot;u1&quot;, &quot;again&quot;, &quot;body&quot;)) is False</code></pre><p>Notifier EmailNotifier SmsNotifier RetryingEmailNotifier RetryingSmsNotifier ThrottledRetryingEmailNotifier ThrottledRetryingSmsNotifier Figure 18.1 — Composition over inheritance, taught as a refactor</p><p>Now product asks for a fourth axis: rendering, because marketing wants a templated body and transactional messages must stay plain. Count the classes.</p><p>374</p></section><section id="page-375"><small>Page 375</small><p>Chapter 18. Object Orientation and SOLID That Matters Axes fixed by the hierarchy Variants Leaf classes needed Channel email, SMS, push, webhook 4 Channel plus retry plus none, fixed, exponential 12 Channel plus retry plus throttle plus off, per-user, per-tenant 36 Channel plus retry plus throttle plus rendering plus plain, template, localised template 108 108 classes for 4 + 3 + 3 + 3 = 13 independent behaviours. That is the combinatorial explosion, and it is the number to say out loud: inheritance multiplies axes, composition adds them. Worse, the exponential-backoff logic now exists in 36 places, so the next bug fix is 36 edits and you will miss four.</p><p>The refactor: keep one class that orchestrates, inject each axis as a collaborator behind a protocol.</p><pre class="fde-code"><code>from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Protocol
+
 class Transport(Protocol):
-def deliver(self, msg: Message) -&gt; bool: ...
+    def deliver(self, msg: Message) -&gt; bool: ...
+
 class Renderer(Protocol):
-def render(self, msg: Message) -&gt; Message: ...
+    def render(self, msg: Message) -&gt; Message: ...
+
 class Throttle(Protocol):
-def allow(self, user_id: str) -&gt; bool: ...
+    def allow(self, user_id: str) -&gt; bool: ...
+
 class RetryPolicy(Protocol):
-def run(self, attempt: Callable[[], bool]) -&gt; bool: ...
+    def run(self, attempt: Callable[[], bool]) -&gt; bool: ...
+
 @dataclass(slots=True)
 class SmtpTransport:
-sink: list[str]
-def deliver(self, msg: Message) -&gt; bool:
-self.sink.append(f&quot;email {msg.user_id} {msg.subject}&quot;)
-return True
+    sink: list[str]
+    def deliver(self, msg: Message) -&gt; bool:
+        self.sink.append(f&quot;email {msg.user_id} {msg.subject}&quot;)
+        return True
+
 @dataclass(slots=True)
 class SmsTransport:
-sink: list[str]
-def deliver(self, msg: Message) -&gt; bool:
-self.sink.append(f&quot;sms {msg.user_id} {msg.body[:40]}&quot;)
-return True
+    sink: list[str]
+    def deliver(self, msg: Message) -&gt; bool:
+        self.sink.append(f&quot;sms {msg.user_id} {msg.body[:40]}&quot;)
+        return True
+
 class PlainRenderer:
-def render(self, msg: Message) -&gt; Message:
-return msg
+    def render(self, msg: Message) -&gt; Message:
+        return msg
+
 @dataclass(slots=True)
 class TemplateRenderer:
-prefix: str
-def render(self, msg: Message) -&gt; Message:
-return Message(msg.user_id, f&quot;{self.prefix} {msg.subject}&quot;
-, msg.body)
+    prefix: str
+    def render(self, msg: Message) -&gt; Message:
+        return Message(msg.user_id, f&quot;{self.prefix} {msg.subject}&quot;
+                                                                  , msg.body)
+
 class NoThrottle:
-def allow(self, user_id: str) -&gt; bool:
-return True
+    def allow(self, user_id: str) -&gt; bool:
+        return True
+
 @dataclass(slots=True)
 class PerUserCap:
-cap: int
-_used: dict[str, int] = None # type: ignore[assignment]
-def __post_init__(self) -&gt; None:
-375</p></section><section id="page-376"><small>Page 376</small><p>Chapter 18. Object Orientation and SOLID That Matters
-self._used= {}
-def allow(self, user_id: str) -&gt; bool:
-used = self._used.get(user_id, 0)
-if used &gt;= self.cap:
-return False
-self._used[user_id] = used + 1
-return True
+    cap: int
+    _used: dict[str, int] = None # type: ignore[assignment]
+    def __post_init__(self) -&gt; None:</code></pre><p>375</p></section><section id="page-376"><small>Page 376</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><pre class="fde-code"><code>        self._used= {}
+    def allow(self, user_id: str) -&gt; bool:
+        used = self._used.get(user_id, 0)
+        if used &gt;= self.cap:
+            return False
+        self._used[user_id] = used + 1
+        return True
+
 class NoRetry:
-def run(self, attempt: Callable[[], bool]) -&gt; bool:
-return attempt()
+    def run(self, attempt: Callable[[], bool]) -&gt; bool:
+        return attempt()
+
 @dataclass(slots=True)
 class ExponentialBackoff:
-attempts: int = 3
-base_seconds: float = 0.2
-sleep: Callable[[float], None] = lambda _s: None
-def run(self, attempt: Callable[[], bool]) -&gt; bool:
-for i in range(self.attempts):
-if attempt():
-return True
-self.sleep(self.base_seconds * (2 ** i))
-return False
+    attempts: int = 3
+    base_seconds: float = 0.2
+    sleep: Callable[[float], None] = lambda _s: None
+    def run(self, attempt: Callable[[], bool]) -&gt; bool:
+        for i in range(self.attempts):
+            if attempt():
+                return True
+            self.sleep(self.base_seconds * (2 ** i))
+        return False
+
 @dataclass(slots=True)
 class NotificationService:
-transport: Transport
-renderer: Renderer
-throttle: Throttle
-retry: RetryPolicy
-def send(self, msg: Message) -&gt; bool:
-if not self.throttle.allow(msg.user_id):
-return False
-rendered = self.renderer.render(msg)
-return self.retry.run(lambda: self.transport.deliver(rendered))
+    transport: Transport
+    renderer: Renderer
+    throttle: Throttle
+    retry: RetryPolicy
+
+    def send(self, msg: Message) -&gt; bool:
+        if not self.throttle.allow(msg.user_id):
+            return False
+        rendered = self.renderer.render(msg)
+        return self.retry.run(lambda: self.transport.deliver(rendered))
+
 out: list[str] = []
 marketing= NotificationService(
-transport=SmtpTransport(out),
-renderer=TemplateRenderer(&quot;[Offer]&quot;),
-throttle=PerUserCap(cap=1),
-retry=ExponentialBackoff(attempts=3),
+    transport=SmtpTransport(out),
+    renderer=TemplateRenderer(&quot;[Offer]&quot;),
+    throttle=PerUserCap(cap=1),
+    retry=ExponentialBackoff(attempts=3),
 )
 transactional = NotificationService(
-transport=SmsTransport(out),
-renderer=PlainRenderer(),
-throttle=NoThrottle(),
-retry=NoRetry(),
+    transport=SmsTransport(out),
+    renderer=PlainRenderer(),
+    throttle=NoThrottle(),
+    retry=NoRetry(),
 )
 assert marketing.send(Message(&quot;u1&quot;, &quot;sale&quot;, &quot;20 percent off&quot;)) is True
 assert marketing.send(Message(&quot;u1&quot;, &quot;sale again&quot;, &quot;x&quot;)) is False
 assert transactional.send(Message(&quot;u1&quot;, &quot;otp&quot;, &quot;123456&quot;)) is True
-assert out == [&quot;email u1 [Offer] sale&quot;, &quot;sms u1 123456&quot;]
-376</p></section><section id="page-377"><small>Page 377</small><p>Chapter 18. Object Orientation and SOLID That Matters
-NotificationService
-Transport Renderer Throttle RetryPolicy
-Figure 18.2 — Composition over inheritance, taught as a refactor
-Thirteen small classes instead of 108, and a fifth axis costs three more, not a multiplication. Say the costs too,
-because an answer with only upside reads as rehearsed:
-•
-•
-•
-Four constructor arguments per instance. Wiring moves to a factory or a DI container, and a misconfigured
-combination — say NoRetry on a payment receipt — is now a config bug that compiles.
-More indirection when reading a stack trace: send no longer tells you what happens, four collaborators do.
-Ordering is now implicit in NotificationService.send. The hierarchy at least made &quot;throttle wraps retry
-wraps deliver&quot; visible in the class name.
-Rule of thumb. Inheritance for one axis of variation is fine. The moment a second independent axis appears in a
-class name — ThrottledRetryingEmail — stop and inject.
-</p><h3 id="fragile-base-classes-the-diamond-and-two-reasons-to-inherit-478">Fragile base classes, the diamond, and two reasons to inherit</h3><p>
-The inheritance version above has a bug, and it is the fragile base class problem in miniature. Throttle‐
-dRetryingEmailNotifier increments the per-user counter before delegating, and RetryingEmailNotifier
-may then call the transport three times. One throttle unit, three deliveries. The subclass author could not see
-that ordering; it depended on base-class internals that were never part of the contract. Change RetryingE‐
-mailNotifier.send to call self.send instead of super().send and you get infinite recursion. That is the
-definition of fragile: a legal edit to a base class breaks subclasses that never changed.
-The diamond problem is what happens when a class inherits the same ancestor along two paths and the
-language must pick which implementation and which __init__ runs. Python resolves it deterministically with
-a linearised method resolution order and cooperative super(); Java sidesteps it by forbidding multiple inher‐
-itance of state, allowing it only for interface default methods, and making you disambiguate explicitly. In an
-interview, one sentence is enough: it exists, Python&#x27;s MRO solves it as long as every class in the chain calls su‐
-per().__init__, and the real fix is to not have deep multiple inheritance.
-The distinction that actually earns points: inheritance for substitutability versus inheritance for reuse. Sub‐
-stitutability means callers hold the base type and must not care which subtype arrived — that is a contract,
-and Chapter 18&#x27;s Liskov section is where it gets enforced. Reuse means you subclassed to avoid retyping 30
-lines, while no caller ever holds the base type. Reuse-only inheritance is the one to convert to composition,
-because you paid the coupling cost and bought none of the polymorphism.
-377</p></section><section id="page-378"><small>Page 378</small><p>Chapter 18. Object Orientation and SOLID That Matters
-</p><h3 id="delegation-and-when-to-reach-for-it-479">Delegation, and when to reach for it</h3><p>
-Delegation is composition plus forwarding: your object holds another, exposes the same operation, and adds
-something around it. Reach for it at three specific moments.
-•
-•
-•
-You want to change behaviour of a class you do not own. Wrap it, forward everything, override one
-method. Subclassing a library type ties you to its internals across versions.
-You want to add a cross-cutting concern — caching, metrics, circuit breaker, retry — without touching the
-subject. A CachingUserRepo holding a UserRepo is a decorator, and decorators stack in any order at
-runtime, which subclasses cannot.
-You inherited only to reuse two methods and the base drags in state you do not want. Hold an instance of
-it instead, expose the two methods, and the base&#x27;s other 20 stop being your public API.
-The cost of delegation is boilerplate — a wide interface means many one-line forwarders — plus the identity
-problem: isinstance checks on the wrapper fail, and equality and hashing must be forwarded deliberately or
-you get subtle bugs in sets and dict keys.
-</p><h3 id="object-oriented-versus-data-oriented-honestly-480">Object-oriented versus data-oriented, honestly</h3><p>
-Not everything wants to be a class. A pipeline stage that takes 200 columns in and writes 40 out has no
-invariant to protect and no polymorphism to exploit; a frozen dataclass plus module-level functions is smaller,
-trivially testable, pickles across process boundaries, and vectorises. The honest heuristic:
-Signal Reach for classes Reach for dataclass plus functions
-Invariants over mutable state Yes, encapsulate them No invariant to protect
-Multiple implementations behind one call site Yes, polymorphism pays One implementation, ever
-Lifecycle and ownership of resources Yes, connections, buffers, locks Stateless transforms
-Data crosses a serialisation boundary Behaviour cannot travel anyway Yes, plain records win
-Hot loop over millions of rows Per-object overhead hurts Yes, columnar over arrays
-Interview probe. This round is a low-level design round. Why did you just write three functions and a dataclass?
-Strong answer. Because there is exactly one implementation of this transform and no mutable invariant, so a
-class would add a self and buy nothing. Here is where I would introduce a class: the moment we need a second
-pricing strategy, price becomes a PricingStrategy protocol and the function becomes its first implementation
-— that is a five-line change because the data is already separated from the behaviour. I would rather earn the
-abstraction than guess it. In practice. The most-deleted code I have seen in review is a class hierarchy built for a
-second implementation that never arrived. The second-most-deleted is a 900-line module of free functions that all
-mutate the same dict — which is a class that refused to admit it.
-If the round clearly expects classes, do not fight it: give the class, and say in one sentence that you would
-collapse it to data plus functions if the second implementation never materialises. That sentence is the senior
-signal — you chose a style for a reason and you named the condition under which you would change your
-mind.
-378</p></section><section id="page-379"><small>Page 379</small><p>Chapter 18. Object Orientation and SOLID That Matters
-</p><h3 id="solid-one-letter-at-a-time-481">SOLID, one letter at a time</h3><p>
-SOLID is five heuristics with a marketing acronym. Interviewers do not ask you to recite them; they ask you to
-make a change to your own design in the last ten minutes and watch whether the change is additive or
-invasive. Each principle below gets a trigger — the observable symptom that tells you it is being violated — a
-before-and-after pair from a plausible interview problem, and the cost of applying it.
-</p><h3 id="s-single-responsibility-is-about-reasons-to-change-482">S — single responsibility is about reasons to change</h3><p>
-The trigger: you describe a class and the description needs the word &quot;and&quot;. Or two different people would file
-bugs against the same file for unrelated reasons.
-from dataclasses import dataclass
+assert out == [&quot;email u1 [Offer] sale&quot;, &quot;sms u1 123456&quot;]</code></pre><p>376</p></section><section id="page-377"><small>Page 377</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><p>NotificationService Transport Renderer Throttle RetryPolicy Figure 18.2 — Composition over inheritance, taught as a refactor</p><p>Thirteen small classes instead of 108, and a fifth axis costs three more, not a multiplication. Say the costs too, because an answer with only upside reads as rehearsed:</p><p>•</p><p>• • Four constructor arguments per instance. Wiring moves to a factory or a DI container, and a misconfigured combination — say NoRetry on a payment receipt — is now a config bug that compiles. More indirection when reading a stack trace: send no longer tells you what happens, four collaborators do. Ordering is now implicit in NotificationService.send. The hierarchy at least made &quot;throttle wraps retry wraps deliver&quot; visible in the class name.</p><p>Rule of thumb. Inheritance for one axis of variation is fine. The moment a second independent axis appears in a class name — ThrottledRetryingEmail — stop and inject.</p><h2 id="fragile-base-classes-the-diamond-and-two-reasons-to-inherit-478">Fragile base classes, the diamond, and two reasons to inherit</h2><p>The inheritance version above has a bug, and it is the fragile base class problem in miniature. Throttle‐ dRetryingEmailNotifier increments the per-user counter before delegating, and RetryingEmailNotifier may then call the transport three times. One throttle unit, three deliveries. The subclass author could not see that ordering; it depended on base-class internals that were never part of the contract. Change RetryingE‐ mailNotifier.send to call self.send instead of super().send and you get infinite recursion. That is the definition of fragile: a legal edit to a base class breaks subclasses that never changed.</p><p>The diamond problem is what happens when a class inherits the same ancestor along two paths and the language must pick which implementation and which __init__ runs. Python resolves it deterministically with a linearised method resolution order and cooperative super(); Java sidesteps it by forbidding multiple inher‐ itance of state, allowing it only for interface default methods, and making you disambiguate explicitly. In an interview, one sentence is enough: it exists, Python&#x27;s MRO solves it as long as every class in the chain calls su‐ per().__init__, and the real fix is to not have deep multiple inheritance.</p><p>The distinction that actually earns points: inheritance for substitutability versus inheritance for reuse. Sub‐ stitutability means callers hold the base type and must not care which subtype arrived — that is a contract, and Chapter 18&#x27;s Liskov section is where it gets enforced. Reuse means you subclassed to avoid retyping 30 lines, while no caller ever holds the base type. Reuse-only inheritance is the one to convert to composition, because you paid the coupling cost and bought none of the polymorphism.</p><p>377</p></section><section id="page-378"><small>Page 378</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><h2 id="delegation-and-when-to-reach-for-it-479">Delegation, and when to reach for it</h2><p>Delegation is composition plus forwarding: your object holds another, exposes the same operation, and adds something around it. Reach for it at three specific moments.</p><p>•</p><p>•</p><p>• You want to change behaviour of a class you do not own. Wrap it, forward everything, override one method. Subclassing a library type ties you to its internals across versions. You want to add a cross-cutting concern — caching, metrics, circuit breaker, retry — without touching the subject. A CachingUserRepo holding a UserRepo is a decorator, and decorators stack in any order at runtime, which subclasses cannot. You inherited only to reuse two methods and the base drags in state you do not want. Hold an instance of it instead, expose the two methods, and the base&#x27;s other 20 stop being your public API.</p><p>The cost of delegation is boilerplate — a wide interface means many one-line forwarders — plus the identity problem: isinstance checks on the wrapper fail, and equality and hashing must be forwarded deliberately or you get subtle bugs in sets and dict keys.</p><h2 id="object-oriented-versus-data-oriented-honestly-480">Object-oriented versus data-oriented, honestly</h2><p>Not everything wants to be a class. A pipeline stage that takes 200 columns in and writes 40 out has no invariant to protect and no polymorphism to exploit; a frozen dataclass plus module-level functions is smaller, trivially testable, pickles across process boundaries, and vectorises. The honest heuristic: Signal Reach for classes Reach for dataclass plus functions Invariants over mutable state Yes, encapsulate them No invariant to protect Multiple implementations behind one call site Yes, polymorphism pays One implementation, ever Lifecycle and ownership of resources Yes, connections, buffers, locks Stateless transforms Data crosses a serialisation boundary Behaviour cannot travel anyway Yes, plain records win Hot loop over millions of rows Per-object overhead hurts Yes, columnar over arrays Interview probe. This round is a low-level design round. Why did you just write three functions and a dataclass? Strong answer. Because there is exactly one implementation of this transform and no mutable invariant, so a class would add a self and buy nothing. Here is where I would introduce a class: the moment we need a second pricing strategy, price becomes a PricingStrategy protocol and the function becomes its first implementation — that is a five-line change because the data is already separated from the behaviour. I would rather earn the abstraction than guess it. In practice. The most-deleted code I have seen in review is a class hierarchy built for a second implementation that never arrived. The second-most-deleted is a 900-line module of free functions that all mutate the same dict — which is a class that refused to admit it.</p><p>If the round clearly expects classes, do not fight it: give the class, and say in one sentence that you would collapse it to data plus functions if the second implementation never materialises. That sentence is the senior signal — you chose a style for a reason and you named the condition under which you would change your mind.</p><p>378</p></section><section id="page-379"><small>Page 379</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><h2 id="solid-one-letter-at-a-time-481">SOLID, one letter at a time</h2><p>SOLID is five heuristics with a marketing acronym. Interviewers do not ask you to recite them; they ask you to make a change to your own design in the last ten minutes and watch whether the change is additive or invasive. Each principle below gets a trigger — the observable symptom that tells you it is being violated — a before-and-after pair from a plausible interview problem, and the cost of applying it.</p><h3 id="s-single-responsibility-is-about-reasons-to-change-482">S — single responsibility is about reasons to change</h3><p>The trigger: you describe a class and the description needs the word &quot;and&quot;. Or two different people would file bugs against the same file for unrelated reasons.</p><pre class="fde-code"><code>from dataclasses import dataclass
 from decimal import Decimal
+
 @dataclass(frozen=True)
 class LineItem:
-sku: str
-qty: int
-unit_price: Decimal
+    sku: str
+    qty: int
+    unit_price: Decimal
+
 # BEFORE: pricing rules, presentation and delivery in one class.
 class InvoiceService:
-def __init__(self, items: list[LineItem], tax_rate: Decimal) -&gt; None:
-self.items = items
-self.tax_rate= tax_rate
-def process(self, email: str) -&gt; str:
-subtotal = sum((i.qty * i.unit_price for i in self.items), Decimal(0))
-total = subtotal * (1 + self.tax_rate)
-body= f&quot;Total due: {total:.2f}&quot;
-print(f&quot;sending to {email}: {body}&quot;) # SMTP would live here
-return body
-Three reasons to change collide: the tax team changes rounding, the design team changes the invoice layout,
-the platform team swaps SMTP for a queue. Split by reason, not by noun:
-class InvoiceCalculator:
-def __init__(self, tax_rate: Decimal) -&gt; None:
-self.tax_rate= tax_rate
-def total(self, items: list[LineItem]) -&gt; Decimal:
-subtotal = sum((i.qty * i.unit_price for i in items), Decimal(0))
-return (subtotal * (1 + self.tax_rate)).quantize(Decimal(&quot;0.01&quot;))
+    def __init__(self, items: list[LineItem], tax_rate: Decimal) -&gt; None:
+        self.items = items
+        self.tax_rate= tax_rate
+
+    def process(self, email: str) -&gt; str:
+        subtotal = sum((i.qty * i.unit_price for i in self.items), Decimal(0))
+        total = subtotal * (1 + self.tax_rate)
+        body= f&quot;Total due: {total:.2f}&quot;</code></pre><p>print(f&quot;sending to {email}: {body}&quot;) # SMTP would live here</p><pre class="fde-code"><code>        return body</code></pre><p>Three reasons to change collide: the tax team changes rounding, the design team changes the invoice layout, the platform team swaps SMTP for a queue. Split by reason, not by noun:</p><pre class="fde-code"><code>class InvoiceCalculator:
+    def __init__(self, tax_rate: Decimal) -&gt; None:
+        self.tax_rate= tax_rate
+
+    def total(self, items: list[LineItem]) -&gt; Decimal:
+        subtotal = sum((i.qty * i.unit_price for i in items), Decimal(0))
+        return (subtotal * (1 + self.tax_rate)).quantize(Decimal(&quot;0.01&quot;))
+
 class InvoiceRenderer:
-def render(self, total: Decimal) -&gt; str:
-return f&quot;Total due: {total:.2f}&quot;
+    def render(self, total: Decimal) -&gt; str:
+        return f&quot;Total due: {total:.2f}&quot;
+
 class Notifier:
-def send(self, to: str, body: str) -&gt; None:
-print(f&quot;sending to {to}: {body}&quot;)
-The cost is real: three objects to wire instead of one, and a reader tracing a bug now opens three files. Do not
-split a 30-line class into three 10-line classes because the acronym said so — split when the reasons to change
-have actually diverged, which for a class you are inventing on a whiteboard usually means when you can
-name two teams that own the two halves.
-379</p></section><section id="page-380"><small>Page 380</small><p>Chapter 18. Object Orientation and SOLID That Matters
-</p><h3 id="o-open-closed-through-polymorphism-not-by-editing-a-switch-483">O — open-closed through polymorphism, not by editing a switch</h3><p>
-The trigger: adding the fifth payment method, the fifth notification channel or the fifth file format means
-finding and editing an if/elif chain — and there is more than one such chain.
-from decimal import Decimal
+    def send(self, to: str, body: str) -&gt; None:
+        print(f&quot;sending to {to}: {body}&quot;)</code></pre><p>The cost is real: three objects to wire instead of one, and a reader tracing a bug now opens three files. Do not split a 30-line class into three 10-line classes because the acronym said so — split when the reasons to change have actually diverged, which for a class you are inventing on a whiteboard usually means when you can name two teams that own the two halves.</p><p>379</p></section><section id="page-380"><small>Page 380</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><h3 id="o-open-closed-through-polymorphism-not-by-editing-a-switch-483">O — open-closed through polymorphism, not by editing a switch</h3><p>The trigger: adding the fifth payment method, the fifth notification channel or the fifth file format means finding and editing an if/elif chain — and there is more than one such chain.</p><pre class="fde-code"><code>from decimal import Decimal
 from typing import Protocol
+
 # BEFORE
 def fee(method: str, amount: Decimal) -&gt; Decimal:
-if method == &quot;card&quot;:
-return amount * Decimal(&quot;0.029&quot;) + Decimal(&quot;0.30&quot;)
-elif method == &quot;ach&quot;:
-return min(amount * Decimal(&quot;0.008&quot;), Decimal(&quot;5.00&quot;))
-raise ValueError(method)
+    if method == &quot;card&quot;:
+        return amount * Decimal(&quot;0.029&quot;) + Decimal(&quot;0.30&quot;)
+    elif method == &quot;ach&quot;:
+        return min(amount * Decimal(&quot;0.008&quot;), Decimal(&quot;5.00&quot;))
+    raise ValueError(method)
+
 # AFTER
 class FeePolicy(Protocol):
-def fee(self, amount: Decimal) -&gt; Decimal: ...
+    def fee(self, amount: Decimal) -&gt; Decimal: ...
+
 class CardFee:
-def fee(self, amount: Decimal) -&gt; Decimal:
-return amount * Decimal(&quot;0.029&quot;) + Decimal(&quot;0.30&quot;)
+    def fee(self, amount: Decimal) -&gt; Decimal:
+        return amount * Decimal(&quot;0.029&quot;) + Decimal(&quot;0.30&quot;)
+
 class AchFee:
-def fee(self, amount: Decimal) -&gt; Decimal:
-return min(amount * Decimal(&quot;0.008&quot;), Decimal(&quot;5.00&quot;))
+    def fee(self, amount: Decimal) -&gt; Decimal:
+        return min(amount * Decimal(&quot;0.008&quot;), Decimal(&quot;5.00&quot;))
+
 POLICIES: dict[str, FeePolicy] = {&quot;card&quot;: CardFee(), &quot;ach&quot;: AchFee()}
+
 def fee_for(method: str, amount: Decimal) -&gt; Decimal:
-policy= POLICIES.get(method)
-if policy is None:
-raise ValueError(f&quot;unknown payment method {method}&quot;)
-return policy.fee(amount)
-Adding wallet payments is now one new class plus one registry line. What you gave up: the fee logic is no
-longer visible in one screen, so a reviewer comparing card against ACH rates has to open two files, and the
-dispatch is a runtime dictionary lookup rather than a check the type checker can prove exhaustive. A single
-well-contained match on a closed set — three currencies that will never grow — is better code than three
-classes. Open-closed pays when the axis of change is genuinely open.
-Interview probe. You have modelled fees with a switch. I now want per-merchant negotiated rates and a
-promotional zero-fee window. What changes? Strong answer. The switch becomes a FeePolicy per method,
-and the merchant override becomes a decorator wrapping the base policy, so the promotional window is a third
-policy composed on top rather than another branch. One new class per rule, no existing file edited, and I would
-say out loud that the cost is indirection: reading the effective fee for one merchant now means following two or
-three objects. Red flag. Candidate adds a fourth elif and a boolean flag parameter, then adds a second flag to
-disable the first.
-</p><h3 id="l-liskov-is-about-not-narrowing-what-the-base-type-promised-484">L — Liskov is about not narrowing what the base type promised</h3><p>
-The trigger: a subclass method starts with a validation the parent did not have, or raises
-NotImplementedError, or a caller has to test the concrete type before calling.
-class EventSink:
-&quot;&quot;&quot;Contract: emit accepts any JSON-serialisable mapping.&quot;&quot;&quot;
-def emit(self, event: dict[str, str]) -&gt; None:
-raise NotImplementedError
-380</p></section><section id="page-381"><small>Page 381</small><p>Chapter 18. Object Orientation and SOLID That Matters
-class LogSink(EventSink):
-def emit(self, event: dict[str, str]) -&gt; None:
-print(event)
+    policy= POLICIES.get(method)
+    if policy is None:
+        raise ValueError(f&quot;unknown payment method {method}&quot;)
+    return policy.fee(amount)</code></pre><p>Adding wallet payments is now one new class plus one registry line. What you gave up: the fee logic is no longer visible in one screen, so a reviewer comparing card against ACH rates has to open two files, and the dispatch is a runtime dictionary lookup rather than a check the type checker can prove exhaustive. A single well-contained match on a closed set — three currencies that will never grow — is better code than three classes. Open-closed pays when the axis of change is genuinely open.</p><p>Interview probe. You have modelled fees with a switch. I now want per-merchant negotiated rates and a promotional zero-fee window. What changes? Strong answer. The switch becomes a FeePolicy per method, and the merchant override becomes a decorator wrapping the base policy, so the promotional window is a third policy composed on top rather than another branch. One new class per rule, no existing file edited, and I would say out loud that the cost is indirection: reading the effective fee for one merchant now means following two or three objects. Red flag. Candidate adds a fourth elif and a boolean flag parameter, then adds a second flag to disable the first.</p><h3 id="l-liskov-is-about-not-narrowing-what-the-base-type-promised-484">L — Liskov is about not narrowing what the base type promised</h3><p>The trigger: a subclass method starts with a validation the parent did not have, or raises NotImplementedError, or a caller has to test the concrete type before calling.</p><pre class="fde-code"><code>class EventSink:
+    &quot;&quot;&quot;Contract: emit accepts any JSON-serialisable mapping.&quot;&quot;&quot;
+    def emit(self, event: dict[str, str]) -&gt; None:
+        raise NotImplementedError</code></pre><p>380</p></section><section id="page-381"><small>Page 381</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><pre class="fde-code"><code>class LogSink(EventSink):
+    def emit(self, event: dict[str, str]) -&gt; None:
+        print(event)
+
 # VIOLATION: narrows the precondition. Callers written against EventSink break.
 class KafkaSink(EventSink):
-def emit(self, event: dict[str, str]) -&gt; None:
-if &quot;partition_key&quot; not in event:
-raise KeyError(&quot;partition_key required&quot;)
-print(f&quot;produce {event}&quot;)
-Any code holding an EventSink is now conditionally correct. The fix is to move the requirement into the base
-contract so every implementation honours it, and let sinks that do not need a key ignore it:
-class EventSink:
-def emit(self, key: str, event: dict[str, str]) -&gt; None:
-raise NotImplementedError
+    def emit(self, event: dict[str, str]) -&gt; None:
+        if &quot;partition_key&quot; not in event:
+            raise KeyError(&quot;partition_key required&quot;)
+        print(f&quot;produce {event}&quot;)</code></pre><p>Any code holding an EventSink is now conditionally correct. The fix is to move the requirement into the base contract so every implementation honours it, and let sinks that do not need a key ignore it:</p><pre class="fde-code"><code>class EventSink:
+    def emit(self, key: str, event: dict[str, str]) -&gt; None:
+        raise NotImplementedError
+
 class LogSink(EventSink):
-def emit(self, key: str, event: dict[str, str]) -&gt; None:
-print(event) # key unused, still legal
-class KafkaSink(EventSink):
-def emit(self, key: str, event: dict[str, str]) -&gt; None:
-print(f&quot;produce to partition of {key}: {event}&quot;)
-The rule in one line: a subclass may accept more and promise more, never accept less or promise less. The cost
-of widening the base signature is that every implementation carries a parameter some of them ignore — which
-is honest, because the abstraction really does need a routing key.
-</p><h3 id="i-split-the-fat-interface-485">I — split the fat interface</h3><p>
-The trigger: implementations full of raise NotImplementedError, or a mock in a test that has to stub eight
-methods to exercise one.
-from typing import Protocol
+    def emit(self, key: str, event: dict[str, str]) -&gt; None:</code></pre><p>print(event) # key unused, still legal</p><pre class="fde-code"><code>class KafkaSink(EventSink):
+    def emit(self, key: str, event: dict[str, str]) -&gt; None:
+        print(f&quot;produce to partition of {key}: {event}&quot;)</code></pre><p>The rule in one line: a subclass may accept more and promise more, never accept less or promise less. The cost of widening the base signature is that every implementation carries a parameter some of them ignore — which is honest, because the abstraction really does need a routing key.</p><h3 id="i-split-the-fat-interface-485">I — split the fat interface</h3><p>The trigger: implementations full of raise NotImplementedError, or a mock in a test that has to stub eight methods to exercise one.</p><pre class="fde-code"><code>from typing import Protocol
+
 # BEFORE: every job must implement all of it.
 class Job(Protocol):
-def run(self) -&gt; None: ...
-def pause(self) -&gt; None: ...
-def resume(self) -&gt; None: ...
-def checkpoint(self) -&gt; bytes: ...
-def restore(self, blob: bytes) -&gt; None: ...
+    def run(self) -&gt; None: ...
+    def pause(self) -&gt; None: ...
+    def resume(self) -&gt; None: ...
+    def checkpoint(self) -&gt; bytes: ...
+    def restore(self, blob: bytes) -&gt; None: ...
+
 # AFTER
 class Runnable(Protocol):
-def run(self) -&gt; None: ...
+    def run(self) -&gt; None: ...
+
 class Pausable(Protocol):
-def pause(self) -&gt; None: ...
-def resume(self) -&gt; None: ...
+    def pause(self) -&gt; None: ...
+    def resume(self) -&gt; None: ...
+
 class Checkpointable(Protocol):
-def checkpoint(self) -&gt; bytes: ...
-def restore(self, blob: bytes) -&gt; None: ...
-class EmailBlast: def run(self) -&gt; None:
-print(&quot;sending batch&quot;)
+    def checkpoint(self) -&gt; bytes: ...
+    def restore(self, blob: bytes) -&gt; None: ...</code></pre><p>class EmailBlast: def run(self) -&gt; None:</p><pre class="fde-code"><code>        print(&quot;sending batch&quot;)
+
 class TrainingJob:
-# only what it can honour
-381</p></section><section id="page-382"><small>Page 382</small><p>Chapter 18. Object Orientation and SOLID That Matters
-def run(self) -&gt; None: ...
-def checkpoint(self) -&gt; bytes: return b&quot;step=1200&quot;
-def restore(self, blob: bytes) -&gt; None: ...
-The scheduler now takes Runnable and asks isinstance(job, Checkpointable) only where preemption
-matters. Cost: three names where there was one, and capability checks scattered at call sites instead of one
-uniform call. Interface segregation earns itself when the capability sets genuinely differ; if 90% of
-implementations support 90% of methods, one interface is simpler.
-</p><h3 id="d-dependency-inversion-means-constructor-injection-486">D — dependency inversion means constructor injection</h3><p>
-The trigger: the word new — or in Python, a constructor call to a concrete infrastructure class — inside
-business logic. The test for this is whether you can unit-test the class without a database.
-from typing import Protocol
+                                        # only what it can honour</code></pre><p>381</p></section><section id="page-382"><small>Page 382</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><pre class="fde-code"><code>    def run(self) -&gt; None: ...
+    def checkpoint(self) -&gt; bytes: return b&quot;step=1200&quot;
+    def restore(self, blob: bytes) -&gt; None: ...</code></pre><p>The scheduler now takes Runnable and asks isinstance(job, Checkpointable) only where preemption matters. Cost: three names where there was one, and capability checks scattered at call sites instead of one uniform call. Interface segregation earns itself when the capability sets genuinely differ; if 90% of implementations support 90% of methods, one interface is simpler.</p><h3 id="d-dependency-inversion-means-constructor-injection-486">D — dependency inversion means constructor injection</h3><p>The trigger: the word new — or in Python, a constructor call to a concrete infrastructure class — inside business logic. The test for this is whether you can unit-test the class without a database.</p><pre class="fde-code"><code>from typing import Protocol
+
 class OrderRepo(Protocol):
-def save(self, order_id: str, total: int) -&gt; None: ...
+    def save(self, order_id: str, total: int) -&gt; None: ...
+
 # BEFORE
 class BadOrderService:
-def __init__(self) -&gt; None:
-self.repo = PostgresOrderRepo(&quot;postgres://prod/orders&quot;) # hard-wired
+    def __init__(self) -&gt; None:
+        self.repo = PostgresOrderRepo(&quot;postgres://prod/orders&quot;) # hard-wired
+
 # AFTER: the dependency arrives from outside; policy owns the interface.
 class OrderService:
-def __init__(self, repo: OrderRepo) -&gt; None:
-self._repo = repo
-def place(self, order_id: str, total: int) -&gt; None:
-if total &lt;= 0:
-raise ValueError(&quot;total must be positive&quot;)
-self._repo.save(order_id, total)
+    def __init__(self, repo: OrderRepo) -&gt; None:
+        self._repo = repo
+
+    def place(self, order_id: str, total: int) -&gt; None:
+        if total &lt;= 0:
+            raise ValueError(&quot;total must be positive&quot;)
+        self._repo.save(order_id, total)
+
 class PostgresOrderRepo:
-def __init__(self, dsn: str) -&gt; None:
-self.dsn = dsn
-def save(self, order_id: str, total: int) -&gt; None:
-print(f&quot;INSERT into {self.dsn}: {order_id} {total}&quot;)
+    def __init__(self, dsn: str) -&gt; None:
+        self.dsn = dsn
+    def save(self, order_id: str, total: int) -&gt; None:
+        print(f&quot;INSERT into {self.dsn}: {order_id} {total}&quot;)
+
 class FakeRepo:
-def __init__(self) -&gt; None:
-self.saved: list[tuple[str, int]] = []
-def save(self, order_id: str, total: int) -&gt; None:
-self.saved.append((order_id, total))
+    def __init__(self) -&gt; None:
+        self.saved: list[tuple[str, int]] = []
+    def save(self, order_id: str, total: int) -&gt; None:
+        self.saved.append((order_id, total))
+
 svc = OrderService(FakeRepo())
-svc.place(&quot;o-1&quot;, 4200)
-The important half of the principle is often skipped: the OrderRepo interface belongs to the domain package,
-not to the database package. Otherwise you have injected the dependency but not inverted it. Cost: something
-has to do the wiring, and in a large service that something becomes a container or a composition root that is
-itself a place bugs hide.
-382</p></section><section id="page-383"><small>Page 383</small><p>Chapter 18. Object Orientation and SOLID That Matters
-</p><h3 id="which-letters-actually-get-weighted-487">Which letters actually get weighted</h3><p>
-Letter How often it decides a rating What interviewers actually look for
-S High Can you name the reason to change, not just the noun
-O Highest The extension request in the last ten minutes lands as a new class
-L Medium Only probed if you propose inheritance; a wrong answer here is costly
-I Low Noticed as fat-interface smell, rarely named
-D High Testability. Can you swap the store for a fake without touching logic
-O and D carry the round. S is the vocabulary you use to justify a split. L matters exactly when you reach for a
-subclass, which is one reason experienced candidates reach for composition instead. I is a code-review
-comment more than an interview question.
-</p><h3 id="the-over-application-red-flag-488">The over-application red flag</h3><p>
-An interface per class, a factory for every object, IUserServiceImpl — this reads as junior, not senior. Indirec‐
-tion has a price paid by every future reader: more files, longer stack traces, and a &quot;go to definition&quot; that lands
-on an abstract method instead of behaviour.
-The test for whether an abstraction has earned itself:
-383</p></section><section id="page-384"><small>Page 384</small><p>Chapter 18. Object Orientation and SOLID That Matters
-Proposed abstraction
-Two real
-implementations
-today
-no
-Second one named
-and dated
-no
-yes
-Needed to test
-without
-infrastructure
-yes
-no
-yes Crosses a team or
-deploy boundary
-yes
-no
-Keep it
-Inline it and wait
-Figure 18.3 — The over-application red flag
-Two real implementations, or a named second one with a date, or a seam you need for testing, or a boundary
-between owners. None of those and the honest move is a concrete class you can extract later — extraction
-from working code is cheap; deleting a wrong abstraction that six callers have already coupled to is not.
-Rule of thumb. One interface with one implementation is fine when it is a test seam or a module boundary. Five of
-them in a design you invented 20 minutes ago is speculative generality, and saying so before the interviewer does
-earns you points.
-384</p></section><section id="page-385"><small>Page 385</small><p>Chapter 18. Object Orientation and SOLID That Matters
-</p><h3 id="code-smells-and-the-move-that-fixes-each-489">Code smells and the move that fixes each</h3><p>
-Smell Why it hurts Refactoring
-Long method More than one level of abstraction per function;
-untestable branches
-Extract method, replace temp with query
-Large class Multiple reasons to change; merge conflicts
-concentrate here
-Extract class, extract subclass
-Long parameter
-list
-Call sites are unreadable and argument order becomes
-Introduce parameter object, preserve whole ob‐
-a bug
-ject
-Primitive obses‐
-sion
-str for currency and int for cents lets you add euros
-to dollars
-Replace primitive with value object
-Data clumps The same three fields travel together everywhere Introduce parameter object, extract class
-Feature envy A method reads another object&#x27;s fields more than its
-Move method to the data it envies
-own
-Inappropriate in‐
-timacy
-Two classes reach into each other&#x27;s internals; neither
-can change alone
-Move method, hide delegate, extract mediator
-Shotgun surgery One requirement change touches nine files Move behaviour together, inline the scattered
-class
-Switch on type Every new type edits every switch; one gets missed Replace conditional with polymorphism
-Temporal coup‐
-ling
-configure() must precede start(); nothing enforces
-it
-Fold into the constructor or a builder that returns
-a started object
-Speculative gen‐
-erality
-Abstractions with one implementation and a comment
-saying &quot;for future&quot;
-Collapse hierarchy, inline class, delete
-Temporal coupling is the one candidates miss most. If your class has an init() that must be called before
-anything else works, an interviewer will ask what happens when it is not, and the correct answer is that the
-type system should make that state unreachable — a constructor or a factory that returns an already-valid ob‐
-ject.
-</p><h3 id="the-principles-interviewers-quote-490">The principles interviewers quote</h3><p>
-Law of Demeter. Talk to friends, not strangers: one dot of navigation, not four.
-# BEFORE: knows about Order, Customer, Address and its fields.
+svc.place(&quot;o-1&quot;, 4200)</code></pre><p>The important half of the principle is often skipped: the OrderRepo interface belongs to the domain package, not to the database package. Otherwise you have injected the dependency but not inverted it. Cost: something has to do the wiring, and in a large service that something becomes a container or a composition root that is itself a place bugs hide.</p><p>382</p></section><section id="page-383"><small>Page 383</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><h3 id="which-letters-actually-get-weighted-487">Which letters actually get weighted</h3><p>Letter How often it decides a rating What interviewers actually look for S High Can you name the reason to change, not just the noun O Highest The extension request in the last ten minutes lands as a new class L Medium Only probed if you propose inheritance; a wrong answer here is costly I Low Noticed as fat-interface smell, rarely named D High Testability. Can you swap the store for a fake without touching logic O and D carry the round. S is the vocabulary you use to justify a split. L matters exactly when you reach for a subclass, which is one reason experienced candidates reach for composition instead. I is a code-review comment more than an interview question.</p><h2 id="the-over-application-red-flag-488">The over-application red flag</h2><p>An interface per class, a factory for every object, IUserServiceImpl — this reads as junior, not senior. Indirec‐ tion has a price paid by every future reader: more files, longer stack traces, and a &quot;go to definition&quot; that lands on an abstract method instead of behaviour.</p><p>The test for whether an abstraction has earned itself:</p><p>383</p></section><section id="page-384"><small>Page 384</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><p>Proposed abstraction</p><p>Two real implementations today</p><p>no</p><p>Second one named and dated</p><p>no</p><p>yes Needed to test without infrastructure</p><p>yes no</p><p>yes Crosses a team or deploy boundary</p><p>yes no</p><p>Keep it Inline it and wait</p><p>Figure 18.3 — The over-application red flag</p><p>Two real implementations, or a named second one with a date, or a seam you need for testing, or a boundary between owners. None of those and the honest move is a concrete class you can extract later — extraction from working code is cheap; deleting a wrong abstraction that six callers have already coupled to is not.</p><p>Rule of thumb. One interface with one implementation is fine when it is a test seam or a module boundary. Five of them in a design you invented 20 minutes ago is speculative generality, and saying so before the interviewer does earns you points.</p><p>384</p></section><section id="page-385"><small>Page 385</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><h2 id="code-smells-and-the-move-that-fixes-each-489">Code smells and the move that fixes each</h2><p>Smell Why it hurts Refactoring Long method More than one level of abstraction per function; untestable branches Extract method, replace temp with query Large class Multiple reasons to change; merge conflicts concentrate here Extract class, extract subclass</p><p>Long parameter list Call sites are unreadable and argument order becomes Introduce parameter object, preserve whole ob‐ a bug ject</p><p>Primitive obses‐ sion str for currency and int for cents lets you add euros to dollars Replace primitive with value object Data clumps The same three fields travel together everywhere Introduce parameter object, extract class Feature envy A method reads another object&#x27;s fields more than its Move method to the data it envies own</p><p>Inappropriate in‐ timacy Two classes reach into each other&#x27;s internals; neither can change alone Move method, hide delegate, extract mediator Shotgun surgery One requirement change touches nine files Move behaviour together, inline the scattered class Switch on type Every new type edits every switch; one gets missed Replace conditional with polymorphism Temporal coup‐ ling configure() must precede start(); nothing enforces it Fold into the constructor or a builder that returns a started object</p><p>Speculative gen‐ erality Abstractions with one implementation and a comment saying &quot;for future&quot; Collapse hierarchy, inline class, delete</p><p>Temporal coupling is the one candidates miss most. If your class has an init() that must be called before anything else works, an interviewer will ask what happens when it is not, and the correct answer is that the type system should make that state unreachable — a constructor or a factory that returns an already-valid ob‐ ject.</p><h2 id="the-principles-interviewers-quote-490">The principles interviewers quote</h2><p>Law of Demeter. Talk to friends, not strangers: one dot of navigation, not four.</p><pre class="fde-code"><code># BEFORE: knows about Order, Customer, Address and its fields.
 def label(order: &quot;Order&quot;) -&gt; str:
-return order.customer.address.city.upper()
+    return order.customer.address.city.upper()
+
 # AFTER: ask the object you have.
 def label2(order: &quot;Order&quot;) -&gt; str:
-return order.shipping_city()
-The chained version couples the caller to three classes&#x27; internal shape, so an address refactor breaks code that
-never mentioned addresses. The cost of obeying it is a thin delegating method on every hop, which is real
-bloat — this is why the pragmatic form is &quot;do not chain across ownership boundaries&quot;, and chaining inside a
-fluent builder or a query DSL is fine.
-385</p></section><section id="page-386"><small>Page 386</small><p>Chapter 18. Object Orientation and SOLID That Matters
-Tell, don&#x27;t ask. Do not pull state out to decide something; hand the decision to the object holding the state. if
-account.balance &gt;= amount: account.balance -= amount belongs inside account.withdraw(amount),
-where the invariant can be enforced once instead of at every call site.
-Command-query separation. A method either returns data or changes state, not both. stack.pop() violates
-it and is still correct design, which is the honest note: CQS is a bias, not a law. Where it matters is that a query
-with hidden side effects makes caching, retries and logging unsafe — and retry safety is exactly what an
-interviewer probes when they ask about at-least-once delivery.
-DRY and the rule of three. Duplication of knowledge is the problem; duplication of text often is not. Two func‐
-tions that both compute tax are one fact expressed twice — deduplicate. Two validators that happen to have
-the same three lines today may diverge tomorrow; unifying them creates a shared class with a boolean flag,
-then two flags. Wait for the third occurrence, then abstract with evidence of what actually varies.
-YAGNI. Do not build the multi-region write path for a system doing 50 QPS. Say what would trigger it instead:
-&quot;single region until p99 for European users exceeds 200 ms or until we need a residency guarantee&quot;. That
-converts YAGNI from laziness into a plan.
-High cohesion, low coupling. Applicable definitions: cohesion is the fraction of a class&#x27;s methods that touch a
-majority of its fields — near 1 is cohesive, near 0 means you have two classes wearing one name. Coupling is
-the number of other types you must open to understand or change this one; a good proxy in a code review is
-the length of the import list at the top of the file.
-Interview probe. Your MatchmakingService imports 14 types. Is that a problem? Strong answer. It is a signal,
-not a verdict. I would check whether those imports cluster: if ten of them are player-rating types and four are
-queue types, the class is two classes and I would extract RatingBook. If they are 14 unrelated infrastructure cli‐
-ents, it is an orchestrator, and high fan-out is its job — but then it should hold no business rules of its own.
-</p><h3 id="the-refactoring-moves-worth-performing-live-491">The refactoring moves worth performing live</h3><p>
-from dataclasses import dataclass
+    return order.shipping_city()</code></pre><p>The chained version couples the caller to three classes&#x27; internal shape, so an address refactor breaks code that never mentioned addresses. The cost of obeying it is a thin delegating method on every hop, which is real bloat — this is why the pragmatic form is &quot;do not chain across ownership boundaries&quot;, and chaining inside a fluent builder or a query DSL is fine.</p><p>385</p></section><section id="page-386"><small>Page 386</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><p>Tell, don&#x27;t ask. Do not pull state out to decide something; hand the decision to the object holding the state. if account.balance &gt;= amount: account.balance -= amount belongs inside account.withdraw(amount), where the invariant can be enforced once instead of at every call site.</p><p>Command-query separation. A method either returns data or changes state, not both. stack.pop() violates it and is still correct design, which is the honest note: CQS is a bias, not a law. Where it matters is that a query with hidden side effects makes caching, retries and logging unsafe — and retry safety is exactly what an interviewer probes when they ask about at-least-once delivery.</p><p>DRY and the rule of three. Duplication of knowledge is the problem; duplication of text often is not. Two func‐ tions that both compute tax are one fact expressed twice — deduplicate. Two validators that happen to have the same three lines today may diverge tomorrow; unifying them creates a shared class with a boolean flag, then two flags. Wait for the third occurrence, then abstract with evidence of what actually varies.</p><p>YAGNI. Do not build the multi-region write path for a system doing 50 QPS. Say what would trigger it instead: &quot;single region until p99 for European users exceeds 200 ms or until we need a residency guarantee&quot;. That converts YAGNI from laziness into a plan.</p><p>High cohesion, low coupling. Applicable definitions: cohesion is the fraction of a class&#x27;s methods that touch a majority of its fields — near 1 is cohesive, near 0 means you have two classes wearing one name. Coupling is the number of other types you must open to understand or change this one; a good proxy in a code review is the length of the import list at the top of the file.</p><p>Interview probe. Your MatchmakingService imports 14 types. Is that a problem? Strong answer. It is a signal, not a verdict. I would check whether those imports cluster: if ten of them are player-rating types and four are queue types, the class is two classes and I would extract RatingBook. If they are 14 unrelated infrastructure cli‐ ents, it is an orchestrator, and high fan-out is its job — but then it should hold no business rules of its own.</p><h2 id="the-refactoring-moves-worth-performing-live-491">The refactoring moves worth performing live</h2><pre class="fde-code"><code>from dataclasses import dataclass
+
 # 1. Extract method — name the intent, one level of abstraction per function.
 def is_eligible(age: int, tenure_days: int) -&gt; bool:
-return age &gt;= 18 and tenure_days &gt;= 30
+    return age &gt;= 18 and tenure_days &gt;= 30
+
 # 2. Introduce parameter object — kills a long parameter list and a data clump.
 @dataclass(frozen=True)
 class SearchQuery:
-term: str
-page: int = 1
-per_page: int = 20
-include_archived: bool = False
+    term: str
+    page: int = 1
+    per_page: int = 20
+    include_archived: bool = False
+
 def search(q: SearchQuery) -&gt; list[str]:
-return [f&quot;{q.term}#{i}&quot; for i in range(q.per_page)][: q.per_page]
+    return [f&quot;{q.term}#{i}&quot; for i in range(q.per_page)][: q.per_page]
+
 # 3. Replace inheritance with delegation — a Stack is not a list.
 class Stack:
-def __init__(self) -&gt; None:
-self._items: list[int] = []
-def push(self, x: int) -&gt; None:
-self._items.append(x)
-def pop(self) -&gt; int:
-return self._items.pop()
-# 4. Replace constructor with a factory — no half-built objects.
-386</p></section><section id="page-387"><small>Page 387</small><p>Chapter 18. Object Orientation and SOLID That Matters
-class Connection:
-def __init__(self, dsn: str, open_now: bool) -&gt; None:
-self.dsn, self.is_open= dsn, open_now
-@classmethod
-def connect(cls, dsn: str) -&gt; &quot;Connection&quot;:
-return cls(dsn, open_now=True)
-print(search(SearchQuery(&quot;shoes&quot;, per_page=2)), Connection.connect(&quot;db://x&quot;).is_open)
-Extract class is the same move at object scale: when Order grows street, city and postcode, those three
-become an Address value object and the data clump disappears from every signature. Extract interface is
-what you do after the second implementation appears — take the methods the callers actually use, not every
-public method, and put the Protocol next to the caller. Replace conditional with polymorphism is the open-
-closed example above; the tell that you need it is a type or kind field read by more than one switch.
-Costs, briefly: extract method multiplies stack frames and can hurt in a hot loop; parameter objects add an
-allocation and a type to import; delegation means writing the forwarding methods that inheritance gave you
-free; factories hide which class you actually got.
-</p><h3 id="critiquing-a-design-out-loud-492">Critiquing a design out loud</h3><p>
-When asked to review code or someone else&#x27;s design, order your comments by cost of being wrong, and use
-the vocabulary above so the interviewer can score you.
-1.
-2.
-3.
-4.
-5.
-6.
-Correctness and invariants first. &quot;Nothing prevents withdraw from being called concurrently on the same
-account; the balance check and the decrement are not atomic.&quot;
-Then the axis of change. &quot;Adding a payment method edits three switches, so this is closed for extension
-where the requirements say it will grow most.&quot;
-Then coupling. &quot;The service reaches through order.customer.address — a Demeter violation that makes
-the address model unchangeable.&quot;
-Then cohesion and naming. &quot; Manager holds pricing rules and HTTP retries; two reasons to change, so I
-would extract.&quot;
-Then the smells with their refactorings named, one line each.
-Then what you would not change, and why. This is the sentence that reads senior: &quot;The 40-line settle
-method is long but it is a linear script with no branching, and splitting it would scatter a sequence that has
-to be read in order. I would leave it and add tests.&quot;
-Red flag. Candidate lists every smell in the file with equal weight, or opens with formatting and naming while a
-race condition sits unmentioned. Reviewing is triage, and a review that does not rank is indistinguishable from a
-linter.
-387</p></section><footer><a href="../chapter-17-the-low-level-design-round/">← Previous chapter</a><a href="../chapter-19-design-patterns-that-come-up/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    def __init__(self) -&gt; None:
+        self._items: list[int] = []
+    def push(self, x: int) -&gt; None:
+        self._items.append(x)
+    def pop(self) -&gt; int:
+        return self._items.pop()
+
+# 4. Replace constructor with a factory — no half-built objects.</code></pre><p>386</p></section><section id="page-387"><small>Page 387</small><p>Chapter 18. Object Orientation and SOLID That Matters</p><pre class="fde-code"><code>class Connection:
+    def __init__(self, dsn: str, open_now: bool) -&gt; None:
+        self.dsn, self.is_open= dsn, open_now
+
+    @classmethod
+    def connect(cls, dsn: str) -&gt; &quot;Connection&quot;:
+        return cls(dsn, open_now=True)
+
+print(search(SearchQuery(&quot;shoes&quot;, per_page=2)), Connection.connect(&quot;db://x&quot;).is_open)</code></pre><p>Extract class is the same move at object scale: when Order grows street, city and postcode, those three become an Address value object and the data clump disappears from every signature. Extract interface is what you do after the second implementation appears — take the methods the callers actually use, not every public method, and put the Protocol next to the caller. Replace conditional with polymorphism is the open- closed example above; the tell that you need it is a type or kind field read by more than one switch.</p><p>Costs, briefly: extract method multiplies stack frames and can hurt in a hot loop; parameter objects add an allocation and a type to import; delegation means writing the forwarding methods that inheritance gave you free; factories hide which class you actually got.</p><h2 id="critiquing-a-design-out-loud-492">Critiquing a design out loud</h2><p>When asked to review code or someone else&#x27;s design, order your comments by cost of being wrong, and use the vocabulary above so the interviewer can score you.</p><p>1.</p><p>2.</p><p>3.</p><p>4.</p><p>5. 6. Correctness and invariants first. &quot;Nothing prevents withdraw from being called concurrently on the same account; the balance check and the decrement are not atomic.&quot; Then the axis of change. &quot;Adding a payment method edits three switches, so this is closed for extension where the requirements say it will grow most.&quot; Then coupling. &quot;The service reaches through order.customer.address — a Demeter violation that makes the address model unchangeable.&quot; Then cohesion and naming. &quot; Manager holds pricing rules and HTTP retries; two reasons to change, so I would extract.&quot; Then the smells with their refactorings named, one line each. Then what you would not change, and why. This is the sentence that reads senior: &quot;The 40-line settle method is long but it is a linear script with no branching, and splitting it would scatter a sequence that has to be read in order. I would leave it and add tests.&quot;</p><p>Red flag. Candidate lists every smell in the file with equal weight, or opens with formatting and naming while a race condition sits unmentioned. Reviewing is triage, and a review that does not rank is indistinguishable from a linter.</p><p>387</p></section><footer><a href="../chapter-17-the-low-level-design-round/">← Previous chapter</a><a href="../chapter-19-design-patterns-that-come-up/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

@@ -1,760 +1,266 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 17. The Low-Level Design Round</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 17. The Low-Level Design Round</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=355">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#which-round-you-are-actually-in-456">Which round you are actually in</a><a href="#what-the-rubric-actually-scores-457">What the rubric actually scores</a><a href="#the-method-458">The method</a><a href="#scoping-discipline-in-memory-first-459">Scoping discipline: in-memory first</a><a href="#where-to-start-coding-460">Where to start coding</a><a href="#what-to-stub-and-how-to-say-so-461">What to stub, and how to say so</a><a href="#a-five-minute-pass-requirements-to-entities-462">A five-minute pass: requirements to entities</a><a href="#naming-is-the-cheapest-senior-signal-you-can-send-463">Naming is the cheapest senior signal you can send</a><a href="#types-that-carry-meaning-464">Types that carry meaning</a><a href="#structuring-for-extension-465">Structuring for extension</a><a href="#killing-the-god-class-before-it-hatches-466">Killing the god class before it hatches</a><a href="#errors-that-carry-meaning-467">Errors that carry meaning</a><a href="#immutability-defensive-copying-and-the-frozen-dataclass-468">Immutability, defensive copying, and the frozen dataclass</a><a href="#making-it-testable-when-there-is-no-time-to-test-469">Making it testable when there is no time to test</a><a href="#the-extension-request-at-minute-thirty-five-470">The extension request at minute thirty-five</a><a href="#the-red-flags-interviewers-are-actually-scoring-471">The red flags interviewers are actually scoring</a></nav></details></aside><article><section id="page-355"><small>Page 355</small><p>Chapter 17. The Low-Level Design Round
-Chapter 17. The Low-Level Design Round
-The second design round is not a smaller version of the first one. It scores different things, rewards different
-habits, and fails candidates for different reasons — most often for answering the high-level question again
-when nobody asked for it.
-</p><h3 id="which-round-you-are-actually-in-456">Which round you are actually in</h3><p>
-&quot;Low-level design&quot; is a label four different interviews wear. The grading differs enough that walking in with
-one plan for all four is how strong engineers get mediocre scores.
-Variant Length Artifact expected What is graded hardest Where it shows up
-Object-
-oriented design
-discussion
-45 min Whiteboard or shared doc: classes, re‐
-sponsibilities, a few method signa‐
-tures, maybe 40 lines of code
-Decomposition and extens‐
-ibility. Code is evidence,
-not the deliverable
-Big tech generalist
-loops, product com‐
-panies
-Machine cod‐
-ing
-90–120 min A program that runs and produces
-correct output for the stated cases
-Working correctness first,
-structure second
-Indian engineering
-hubs, fintech, high-
-growth startups
-Take-home 2–8 hours,
-own ma‐
-chine
-A small repo with tests and a README Code quality, tests, judge‐
-ment about what to leave
-out
-Startups, remote-first
-companies
-Extend-this-
-code
-60–90 min A patch to an existing 200–800 line
-codebase
-Reading speed, respecting
-existing seams, not rewrit‐
-ing
-Platform teams, senior
-and staff loops
-You can usually tell which one you are in from the logistics before anyone says a word. A 45-minute slot with
-no laptop requirement is the discussion. A 90-minute slot with &quot;please have your IDE ready and a language
-you are fluent in&quot; is machine coding. A shared repo link in the calendar invite is extend-this-code. If it is still
-ambiguous at minute zero, ask one question: &quot;Do you want a running program at the end, or a design we talk
-through?&quot; That answer changes everything downstream, and asking it costs you fifteen seconds.
-The single most expensive misunderstanding is in machine coding. A working ugly solution beats a beauti‐
-ful incomplete one, every time. The rubric for those rounds is typically gated: if the program does not run
-and handle the sample input, the structure section is not even scored. Candidates lose that round by spending
-35 of 90 minutes on an abstract Command hierarchy and a plugin registry, then submitting something that
-cannot process the second sample command. The cost of the opposite choice is real and you should acknow‐
-ledge it out loud — &quot;I am going to use a dict of lambdas here rather than a class per command; if we needed
-to load commands from a config file I would promote it to a registry&quot; — but pay that cost knowingly.
-In the discussion variant the polarity flips. Nobody can run your whiteboard, so structure is all the signal there
-is. There, an incomplete but well-seamed design beats a complete pile of procedural code.
-Interview probe. We have 90 minutes and this spec has six commands. How are you going to spend the time?
-Strong answer. Twelve minutes on requirements and entities, then I implement commands one through three end
-to end with a working main loop by minute 50, then four through six, then edge cases. If I am behind at minute 70
-I will stop adding features and make sure what exists runs, and I will tell you which commands are unimplemented
-rather than leave you to find out. Red flag. Candidate opens by drawing an inheritance hierarchy for all six
-commands, and at minute 80 has no runnable entry point.
-355</p></section><section id="page-356"><small>Page 356</small><p>Chapter 17. The Low-Level Design Round
-</p><h3 id="what-the-rubric-actually-scores-457">What the rubric actually scores</h3><p>
-Interview rubrics for this round are remarkably consistent across companies. Six dimensions, and you can lose
-the round on any one of them.
-Dimension Earns credit Loses credit
-Decomposition One reason to change per class; a reader can guess what
-each class does from its name
-A Manager or Service class holding all the
-logic and all the state
-Extensibility at the
-pushed axis
-New behaviour arrives as a new class implementing an ex‐
-isting interface, with no edits to existing classes
-Every new feature means another branch in
-an if chain inside the core method
-Abstraction without
-over-engineering
-Two or three interfaces, each at a place where behaviour
-genuinely varies
-Interfaces with one implementation each, a
-factory for a factory, generics nobody needs
-Code quality and
-naming
-charge_for(items) not process(data); short methods;
-no dead parameters
-Single-letter names outside comprehen‐
-sions, 60-line methods, commented-out
-code
-Edge-case correct‐
-ness
-Empty collection, duplicate, zero and negative quantity,
-concurrent-ish reentry, item not found
-Happy path only, and surprise when the in‐
-terviewer types the empty input
-Communication Narrating decisions and their cost, asking before assum‐
-ing
-Silence for eight minutes, or answering a
-question about trade-offs with a preference
-Calibration matters here. At mid level, correct decomposition and a running program is a hire: you are allowed
-to be pushed onto the extensibility axis by the interviewer. At senior, you are expected to name the axis of
-variation yourself, before being asked, and to put the seam there. At staff, you are additionally expected to
-argue for not abstracting something — to say &quot;I am deliberately hardcoding the tax rule because the spec has
-one jurisdiction and a strategy interface here would be speculative; the cost is that a second jurisdiction means
-editing this class&quot; and to be right about it. Staff candidates fail this round more often for over-engineering than
-for under-engineering.
-</p><h3 id="the-method-458">The method</h3><p>
-Follow the same ordered pass every time. The steps are cheap; skipping them is what produces the 40-minute
-rewrite.
-1.
-2.
-3.
-4.
-5.
-6.
-7.
-Clarify requirements and pin the scope. Get the behaviours down to a list of four to six you commit to,
-and say out loud what you are parking.
-List the entities from the nouns. Read the problem statement back and extract nouns. Most will become
-classes; some collapse into fields; one or two are the interesting ones.
-Assign exactly one responsibility per entity. Write it as a sentence. If your sentence needs &quot;and&quot;, you
-have two classes.
-Name the axis of variation, then define the interface at that seam. Ask yourself which requirement is
-most likely to arrive as &quot;and now also…&quot;. That is where the interface goes.
-Draw the relationships. Who holds whom, one-to-one or one-to-many, and who is allowed to know about
-whom. Direction of dependency is a scored decision.
-Trace one non-trivial scenario end to end. Out loud, naming each method call. This is the cheapest bug-
-finder in the round; it routinely surfaces a missing class.
-Write code from the core outward. Domain model first, then the one operation that proves the design
-works.
-356</p></section><section id="page-357"><small>Page 357</small><p>Chapter 17. The Low-Level Design Round
-Clarify requirements and
-pin scope
-State in-memory
-assumptions out loud
-List entities from the
-nouns
-Assign one
-responsibility per
-entity
-Name the axis of
-variation
-Define interfaces at the
-seams
-Draw relationships and
-dependency direction
-Trace one scenario end
-to end
-Code the domain model
-Code the one proving
-operation
-Stub the edges and say
-so
-Walk the edge cases
-aloud
-Figure 17.1 — The method
-The back edge from the trace to the entity list is the point of the trace. If walking the scenario forces you to say
-&quot;and then something decides which discount wins&quot;, that something is a class you have not named yet. Finding
-it at minute 15 costs a sentence; finding it at minute 60 costs a rewrite.
-Here is the time budget. Treat the numbers as a metronome, not a contract, and glance at the clock at each
-boundary.
-357</p></section><section id="page-358"><small>Page 358</small><p>Chapter 17. The Low-Level Design Round
-Step 45-minute discussion 90-minute machine coding
-Clarify requirements, pin scope, state assumptions 5 min 8 min
-Entities, responsibilities, seams 8 min 10 min
-Relationships and class diagram 5 min 4 min, rough, on paper
-Trace one scenario 3 min 3 min
-Code the domain model and proving operation 15 min 30 min
-Remaining features — 20 min
-Edge cases, concurrency question, extensions 7 min 10 min
-Buffer and cleanup 2 min 5 min
-Two notes on the budget. In the 45-minute variant, 15 minutes of code means about 60 to 100 lines — the
-domain model plus one method body, not a full program, and you say so as you start. In the 90-minute variant
-the diagram is deliberately shorter: you draw it for yourself, not for a grader, and you spend the savings on
-getting a runnable main loop early. Getting something that runs by minute 45 is worth more than any dia‐
-gram.
-</p><h3 id="scoping-discipline-in-memory-first-459">Scoping discipline: in-memory first</h3><p>
-The default scope for every low-level design round, unless the interviewer says otherwise:
-•
-•
-•
-•
-•
-•
-In-memory only. Dicts, lists, sets. No database, no ORM, no SQL.
-No framework. No Spring, no FastAPI, no dependency-injection container. Plain classes.
-No persistence. No file I/O, no serialisation format, no migrations.
-No network. No HTTP clients, no message brokers, no retries and no circuit breaker.
-No auth, no multi-tenancy, no observability. Unless the requirements mention a user with permissions.
-Single process. Mention thread-safety when asked; do not build it unopposed.
-Say this as a short script in the first three minutes: &quot;I am going to keep everything in memory, single process,
-no database and no framework, and I will hide the storage behind a small repository interface so a real store
-could be swapped in later. Does that match what you want?&quot; Ninety-five percent of the time the interviewer
-says yes and you have bought yourself the whole hour. Occasionally they say &quot;actually, assume it is multi-
-threaded&quot; — and you have discovered that for free instead of at minute 40.
-The candidate who opens a low-level design round with a database schema has misread the question, and
-interviewers read it as a specific failure: an inability to separate the domain model from its storage. The high-
-level round asks where does the data live and how does it scale. This round asks what are the objects and how do
-they collaborate. A schema answers neither of the second round&#x27;s questions — it has no behaviour in it, no
-polymorphism, no place to put a rule. Worse, starting from tables tends to produce anaemic classes that are
-just row-shaped bags of fields with a Service doing all the work, which is exactly the decomposition the
-rubric penalises. If you genuinely need durability in scope, the right move is a one-method Repository pro‐
-tocol with an in-memory implementation, twelve lines, and a sentence saying a SQL implementation would
-slot in behind it at the cost of transaction boundaries you would then have to reason about.
-358</p></section><section id="page-359"><small>Page 359</small><p>Chapter 17. The Low-Level Design Round
-Interview probe. Would you store this in Postgres or Cassandra? Strong answer. For this round I would keep it in
-a dict behind a BookingRepository protocol so the design does not depend on the answer. If you want the stor‐
-age discussion, I would pick Postgres because the booking invariant is a range overlap check that wants a trans‐
-action and an exclusion constraint; Cassandra would make that check a read-modify-write race. But I would
-rather spend the remaining time on the overlap logic itself. Red flag. Candidate spends nine minutes on partition
-keys and replication factor in a 45-minute object-oriented design round.
-</p><h3 id="where-to-start-coding-460">Where to start coding</h3><p>
-Not main. Not the input parser. Not the command dispatcher. Start with the domain model — the two to four
-data classes that carry the state — and then write the one operation that proves the design. That is the
-method the whole problem is really about: price(cart) in a checkout, park(vehicle) in a parking lot, al‐
-low(key) in a rate limiter, move(from, to) in a board game.
-Why this order: the proving operation is the only code that can falsify your decomposition. If your entities are
-wrong, writing that one method hurts immediately — you find yourself reaching across three objects for state,
-or passing the same parameter down four levels. Parsers and menus never tell you that; they compile happily
-on top of a broken model, and by the time you notice you have spent 25 minutes.
-Here is the core of a checkout with pluggable pricing rules. The seam is PricingRule, because &quot;add another
-kind of promotion&quot; is the axis every interviewer pushes on for this problem.
-from __future__ import annotations
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 17. The Low-Level Design Round</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 17. The Low-Level Design Round</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=355">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#which-round-you-are-actually-in-456">Which round you are actually in</a><a data-depth="1" href="#what-the-rubric-actually-scores-457">What the rubric actually scores</a><a data-depth="1" href="#the-method-458">The method</a><a data-depth="1" href="#scoping-discipline-in-memory-first-459">Scoping discipline: in-memory first</a><a data-depth="1" href="#where-to-start-coding-460">Where to start coding</a><a data-depth="2" href="#what-to-stub-and-how-to-say-so-461">What to stub, and how to say so</a><a data-depth="1" href="#a-five-minute-pass-requirements-to-entities-462">A five-minute pass: requirements to entities</a><a data-depth="1" href="#naming-is-the-cheapest-senior-signal-you-can-send-463">Naming is the cheapest senior signal you can send</a><a data-depth="1" href="#types-that-carry-meaning-464">Types that carry meaning</a><a data-depth="1" href="#structuring-for-extension-465">Structuring for extension</a><a data-depth="1" href="#killing-the-god-class-before-it-hatches-466">Killing the god class before it hatches</a><a data-depth="1" href="#errors-that-carry-meaning-467">Errors that carry meaning</a><a data-depth="1" href="#immutability-defensive-copying-and-the-frozen-dataclass-468">Immutability, defensive copying, and the frozen dataclass</a><a data-depth="1" href="#making-it-testable-when-there-is-no-time-to-test-469">Making it testable when there is no time to test</a><a data-depth="1" href="#the-extension-request-at-minute-thirty-five-470">The extension request at minute thirty-five</a><a data-depth="1" href="#the-red-flags-interviewers-are-actually-scoring-471">The red flags interviewers are actually scoring</a></nav></details></aside><article><section id="page-355"><small>Page 355</small><p>Chapter 17. The Low-Level Design Round</p><p>Chapter 17. The Low-Level Design Round</p><p>The second design round is not a smaller version of the first one. It scores different things, rewards different habits, and fails candidates for different reasons — most often for answering the high-level question again when nobody asked for it.</p><h2 id="which-round-you-are-actually-in-456">Which round you are actually in</h2><p>&quot;Low-level design&quot; is a label four different interviews wear. The grading differs enough that walking in with one plan for all four is how strong engineers get mediocre scores. Variant Length Artifact expected What is graded hardest Where it shows up Object- oriented design discussion 45 min Whiteboard or shared doc: classes, re‐ sponsibilities, a few method signa‐ tures, maybe 40 lines of code Decomposition and extens‐ ibility. Code is evidence, not the deliverable Big tech generalist loops, product com‐ panies</p><p>Machine cod‐ ing 90–120 min A program that runs and produces correct output for the stated cases Working correctness first, structure second Indian engineering hubs, fintech, high- growth startups Take-home 2–8 hours, own ma‐ chine A small repo with tests and a README Code quality, tests, judge‐ ment about what to leave out Startups, remote-first companies</p><p>Extend-this- code 60–90 min A patch to an existing 200–800 line codebase Reading speed, respecting existing seams, not rewrit‐ ing Platform teams, senior and staff loops</p><p>You can usually tell which one you are in from the logistics before anyone says a word. A 45-minute slot with no laptop requirement is the discussion. A 90-minute slot with &quot;please have your IDE ready and a language you are fluent in&quot; is machine coding. A shared repo link in the calendar invite is extend-this-code. If it is still ambiguous at minute zero, ask one question: &quot;Do you want a running program at the end, or a design we talk through?&quot; That answer changes everything downstream, and asking it costs you fifteen seconds.</p><p>The single most expensive misunderstanding is in machine coding. A working ugly solution beats a beauti‐ ful incomplete one, every time. The rubric for those rounds is typically gated: if the program does not run and handle the sample input, the structure section is not even scored. Candidates lose that round by spending 35 of 90 minutes on an abstract Command hierarchy and a plugin registry, then submitting something that cannot process the second sample command. The cost of the opposite choice is real and you should acknow‐ ledge it out loud — &quot;I am going to use a dict of lambdas here rather than a class per command; if we needed to load commands from a config file I would promote it to a registry&quot; — but pay that cost knowingly.</p><p>In the discussion variant the polarity flips. Nobody can run your whiteboard, so structure is all the signal there is. There, an incomplete but well-seamed design beats a complete pile of procedural code.</p><p>Interview probe. We have 90 minutes and this spec has six commands. How are you going to spend the time? Strong answer. Twelve minutes on requirements and entities, then I implement commands one through three end to end with a working main loop by minute 50, then four through six, then edge cases. If I am behind at minute 70 I will stop adding features and make sure what exists runs, and I will tell you which commands are unimplemented rather than leave you to find out. Red flag. Candidate opens by drawing an inheritance hierarchy for all six commands, and at minute 80 has no runnable entry point.</p><p>355</p></section><section id="page-356"><small>Page 356</small><p>Chapter 17. The Low-Level Design Round</p><h2 id="what-the-rubric-actually-scores-457">What the rubric actually scores</h2><p>Interview rubrics for this round are remarkably consistent across companies. Six dimensions, and you can lose the round on any one of them. Dimension Earns credit Loses credit Decomposition One reason to change per class; a reader can guess what each class does from its name A Manager or Service class holding all the logic and all the state</p><p>Extensibility at the pushed axis New behaviour arrives as a new class implementing an ex‐ isting interface, with no edits to existing classes Every new feature means another branch in an if chain inside the core method</p><p>Abstraction without over-engineering Two or three interfaces, each at a place where behaviour genuinely varies Interfaces with one implementation each, a factory for a factory, generics nobody needs</p><p>Code quality and naming charge_for(items) not process(data); short methods; no dead parameters Single-letter names outside comprehen‐ sions, 60-line methods, commented-out code</p><p>Edge-case correct‐ ness Empty collection, duplicate, zero and negative quantity, concurrent-ish reentry, item not found Happy path only, and surprise when the in‐ terviewer types the empty input Communication Narrating decisions and their cost, asking before assum‐ ing Silence for eight minutes, or answering a question about trade-offs with a preference</p><p>Calibration matters here. At mid level, correct decomposition and a running program is a hire: you are allowed to be pushed onto the extensibility axis by the interviewer. At senior, you are expected to name the axis of variation yourself, before being asked, and to put the seam there. At staff, you are additionally expected to argue for not abstracting something — to say &quot;I am deliberately hardcoding the tax rule because the spec has one jurisdiction and a strategy interface here would be speculative; the cost is that a second jurisdiction means editing this class&quot; and to be right about it. Staff candidates fail this round more often for over-engineering than for under-engineering.</p><h2 id="the-method-458">The method</h2><p>Follow the same ordered pass every time. The steps are cheap; skipping them is what produces the 40-minute rewrite.</p><p>1.</p><p>2.</p><p>3.</p><p>4.</p><p>5.</p><p>6.</p><p>7. Clarify requirements and pin the scope. Get the behaviours down to a list of four to six you commit to, and say out loud what you are parking. List the entities from the nouns. Read the problem statement back and extract nouns. Most will become classes; some collapse into fields; one or two are the interesting ones. Assign exactly one responsibility per entity. Write it as a sentence. If your sentence needs &quot;and&quot;, you have two classes. Name the axis of variation, then define the interface at that seam. Ask yourself which requirement is most likely to arrive as &quot;and now also…&quot;. That is where the interface goes. Draw the relationships. Who holds whom, one-to-one or one-to-many, and who is allowed to know about whom. Direction of dependency is a scored decision. Trace one non-trivial scenario end to end. Out loud, naming each method call. This is the cheapest bug- finder in the round; it routinely surfaces a missing class. Write code from the core outward. Domain model first, then the one operation that proves the design works.</p><p>356</p></section><section id="page-357"><small>Page 357</small><p>Chapter 17. The Low-Level Design Round</p><p>Clarify requirements and pin scope</p><p>State in-memory assumptions out loud</p><p>List entities from the nouns</p><p>Assign one responsibility per entity</p><p>Name the axis of variation</p><p>Define interfaces at the seams</p><p>Draw relationships and dependency direction</p><p>Trace one scenario end to end</p><p>Code the domain model</p><p>Code the one proving operation</p><p>Stub the edges and say so</p><p>Walk the edge cases aloud</p><p>Figure 17.1 — The method</p><p>The back edge from the trace to the entity list is the point of the trace. If walking the scenario forces you to say &quot;and then something decides which discount wins&quot;, that something is a class you have not named yet. Finding it at minute 15 costs a sentence; finding it at minute 60 costs a rewrite.</p><p>Here is the time budget. Treat the numbers as a metronome, not a contract, and glance at the clock at each boundary.</p><p>357</p></section><section id="page-358"><small>Page 358</small><p>Chapter 17. The Low-Level Design Round Step 45-minute discussion 90-minute machine coding Clarify requirements, pin scope, state assumptions 5 min 8 min Entities, responsibilities, seams 8 min 10 min Relationships and class diagram 5 min 4 min, rough, on paper Trace one scenario 3 min 3 min Code the domain model and proving operation 15 min 30 min Remaining features — 20 min Edge cases, concurrency question, extensions 7 min 10 min Buffer and cleanup 2 min 5 min Two notes on the budget. In the 45-minute variant, 15 minutes of code means about 60 to 100 lines — the domain model plus one method body, not a full program, and you say so as you start. In the 90-minute variant the diagram is deliberately shorter: you draw it for yourself, not for a grader, and you spend the savings on getting a runnable main loop early. Getting something that runs by minute 45 is worth more than any dia‐ gram.</p><h2 id="scoping-discipline-in-memory-first-459">Scoping discipline: in-memory first</h2><p>The default scope for every low-level design round, unless the interviewer says otherwise:</p><p>• • • • • • In-memory only. Dicts, lists, sets. No database, no ORM, no SQL. No framework. No Spring, no FastAPI, no dependency-injection container. Plain classes. No persistence. No file I/O, no serialisation format, no migrations. No network. No HTTP clients, no message brokers, no retries and no circuit breaker. No auth, no multi-tenancy, no observability. Unless the requirements mention a user with permissions. Single process. Mention thread-safety when asked; do not build it unopposed.</p><p>Say this as a short script in the first three minutes: &quot;I am going to keep everything in memory, single process, no database and no framework, and I will hide the storage behind a small repository interface so a real store could be swapped in later. Does that match what you want?&quot; Ninety-five percent of the time the interviewer says yes and you have bought yourself the whole hour. Occasionally they say &quot;actually, assume it is multi- threaded&quot; — and you have discovered that for free instead of at minute 40.</p><p>The candidate who opens a low-level design round with a database schema has misread the question, and interviewers read it as a specific failure: an inability to separate the domain model from its storage. The high- level round asks where does the data live and how does it scale. This round asks what are the objects and how do they collaborate. A schema answers neither of the second round&#x27;s questions — it has no behaviour in it, no polymorphism, no place to put a rule. Worse, starting from tables tends to produce anaemic classes that are just row-shaped bags of fields with a Service doing all the work, which is exactly the decomposition the rubric penalises. If you genuinely need durability in scope, the right move is a one-method Repository pro‐ tocol with an in-memory implementation, twelve lines, and a sentence saying a SQL implementation would slot in behind it at the cost of transaction boundaries you would then have to reason about.</p><p>358</p></section><section id="page-359"><small>Page 359</small><p>Chapter 17. The Low-Level Design Round</p><p>Interview probe. Would you store this in Postgres or Cassandra? Strong answer. For this round I would keep it in a dict behind a BookingRepository protocol so the design does not depend on the answer. If you want the stor‐ age discussion, I would pick Postgres because the booking invariant is a range overlap check that wants a trans‐ action and an exclusion constraint; Cassandra would make that check a read-modify-write race. But I would rather spend the remaining time on the overlap logic itself. Red flag. Candidate spends nine minutes on partition keys and replication factor in a 45-minute object-oriented design round.</p><h2 id="where-to-start-coding-460">Where to start coding</h2><p>Not main. Not the input parser. Not the command dispatcher. Start with the domain model — the two to four data classes that carry the state — and then write the one operation that proves the design. That is the method the whole problem is really about: price(cart) in a checkout, park(vehicle) in a parking lot, al‐ low(key) in a rate limiter, move(from, to) in a board game.</p><p>Why this order: the proving operation is the only code that can falsify your decomposition. If your entities are wrong, writing that one method hurts immediately — you find yourself reaching across three objects for state, or passing the same parameter down four levels. Parsers and menus never tell you that; they compile happily on top of a broken model, and by the time you notice you have spent 25 minutes.</p><p>Here is the core of a checkout with pluggable pricing rules. The seam is PricingRule, because &quot;add another kind of promotion&quot; is the axis every interviewer pushes on for this problem.</p><pre class="fde-code"><code>from __future__ import annotations
+
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Protocol
+
 CENTS = Decimal(&quot;0.01&quot;)
+
 def money(value: Decimal) -&gt; Decimal:
-return value.quantize(CENTS, rounding=ROUND_HALF_UP)
+    return value.quantize(CENTS, rounding=ROUND_HALF_UP)
+
 @dataclass(frozen=True)
 class Product:
-sku: str
-unit_price: Decimal
+    sku: str
+    unit_price: Decimal
+
 @dataclass(frozen=True)
 class LineItem:
-product: Product
-qty: int
-def gross(self) -&gt; Decimal:
-return money(self.product.unit_price * self.qty)
+    product: Product
+    qty: int
+
+    def gross(self) -&gt; Decimal:
+        return money(self.product.unit_price * self.qty)
+
 @dataclass(frozen=True)
 class Discount:
-label: str
-amount: Decimal
+    label: str
+    amount: Decimal
+
 class PricingRule(Protocol):
-&quot;&quot;&quot;One rule per promotion type. Rules read the cart and never mutate it.&quot;&quot;&quot;
-359</p></section><section id="page-360"><small>Page 360</small><p>Chapter 17. The Low-Level Design Round
-def apply(self, items: list[LineItem]) -&gt; list[Discount]: ...
+    &quot;&quot;&quot;One rule per promotion type. Rules read the cart and never mutate it.&quot;&quot;&quot;</code></pre><p>359</p></section><section id="page-360"><small>Page 360</small><p>Chapter 17. The Low-Level Design Round</p><pre class="fde-code"><code>    def apply(self, items: list[LineItem]) -&gt; list[Discount]: ...
+
 @dataclass(frozen=True)
 class PercentOffSku:
-sku: str
-percent: Decimal
-def apply(self, items: list[LineItem]) -&gt; list[Discount]:
-out: list[Discount] = []
-for item in items:
-if item.product.sku == self.sku:
-cut = money(item.gross() * self.percent / Decimal(100))
-if cut &gt; 0:
-out.append(Discount(f&quot;{self.percent} percent off {self.sku}&quot;
-, cut))
-return out
+    sku: str
+    percent: Decimal
+
+    def apply(self, items: list[LineItem]) -&gt; list[Discount]:
+        out: list[Discount] = []
+        for item in items:
+            if item.product.sku == self.sku:
+                cut = money(item.gross() * self.percent / Decimal(100))
+                if cut &gt; 0:
+                    out.append(Discount(f&quot;{self.percent} percent off {self.sku}&quot;
+                                                                                , cut))
+        return out
+
 @dataclass(frozen=True)
 class BuyNGetOneFree:
-sku: str
-n: int
-def apply(self, items: list[LineItem]) -&gt; list[Discount]:
-qty= sum(i.qty for i in items if i.product.sku == self.sku)
-groups = qty // (self.n + 1)
-if groups == 0:
-return []
-unit = next(i.product.unit_price for i in items if i.product.sku == self.sku)
-return [Discount(f&quot;buy {self.n} get 1 free on {self.sku}&quot;
-, money(unit * groups))]
+    sku: str
+    n: int
+
+    def apply(self, items: list[LineItem]) -&gt; list[Discount]:
+        qty= sum(i.qty for i in items if i.product.sku == self.sku)
+        groups = qty // (self.n + 1)
+        if groups == 0:
+            return []
+        unit = next(i.product.unit_price for i in items if i.product.sku == self.sku)
+        return [Discount(f&quot;buy {self.n} get 1 free on {self.sku}&quot;
+                                                                 , money(unit * groups))]
+
 @dataclass(frozen=True)
 class Receipt:
-subtotal: Decimal
-discounts: tuple[Discount, ...]
-total: Decimal
+    subtotal: Decimal
+    discounts: tuple[Discount, ...]
+    total: Decimal
+
 class Checkout:
-def __init__(self, rules: list[PricingRule]) -&gt; None:
-self._rules: list[PricingRule] = list(rules)
-def price(self, items: list[LineItem]) -&gt; Receipt:
-subtotal = money(sum((i.gross() for i in items), Decimal(0)))
-discounts = tuple(d for rule in self._rules for d in rule.apply(items))
-cut = money(sum((d.amount for d in discounts), Decimal(0)))
-return Receipt(subtotal, discounts, money(max(subtotal- cut, Decimal(0))))
+    def __init__(self, rules: list[PricingRule]) -&gt; None:
+        self._rules: list[PricingRule] = list(rules)
+
+    def price(self, items: list[LineItem]) -&gt; Receipt:
+        subtotal = money(sum((i.gross() for i in items), Decimal(0)))
+        discounts = tuple(d for rule in self._rules for d in rule.apply(items))
+        cut = money(sum((d.amount for d in discounts), Decimal(0)))
+        return Receipt(subtotal, discounts, money(max(subtotal- cut, Decimal(0))))
+
 if __name__ == &quot;__main__&quot;:
-beans = Product(&quot;BEANS&quot;, Decimal(&quot;2.50&quot;))
-milk = Product(&quot;MILK&quot;, Decimal(&quot;1.20&quot;))
-cart = [LineItem(beans, 3), LineItem(milk, 2)]
-checkout = Checkout([BuyNGetOneFree(&quot;BEANS&quot;, 2), PercentOffSku(&quot;MILK&quot;, Decimal(10))])
-receipt= checkout.price(cart)
-assert receipt.subtotal == Decimal(&quot;9.90&quot;)
-assert receipt.total == Decimal(&quot;7.16&quot;)
-assert Checkout([]).price([]).total == Decimal(&quot;0.00&quot;)
-print(receipt.total, [d.label for d in receipt.discounts])
-That is roughly 70 lines and it earns its place: it demonstrates the seam, it runs, and the two asserts show you
-thought about the empty cart. What it costs is worth naming out loud. Rules are applied independently and
-their discounts summed, so two overlapping promotions on the same SKU can stack past what the merchant
-intended, and the order of the list does not matter — deliberately, because order-dependence is a bug magnet.
-360</p></section><section id="page-361"><small>Page 361</small><p>Chapter 17. The Low-Level Design Round
-If the interviewer wants &quot;best single discount wins&quot; or &quot;promotions apply in priority order to a shrinking base&quot;,
-that is a DiscountResolver between the rules and the receipt, and I would add it as a new collaborator rather
-than by changing PricingRule. Saying that sentence is worth more than the 70 lines.
-</p><h3 id="what-to-stub-and-how-to-say-so-461">What to stub, and how to say so</h3><p>
-Stub deliberately, name the stub for what it is, and state what the stub hides. The pattern: a Protocol at the
-boundary and a trivial implementation.
-from typing import Protocol
+    beans = Product(&quot;BEANS&quot;, Decimal(&quot;2.50&quot;))
+    milk = Product(&quot;MILK&quot;, Decimal(&quot;1.20&quot;))
+    cart = [LineItem(beans, 3), LineItem(milk, 2)]
+    checkout = Checkout([BuyNGetOneFree(&quot;BEANS&quot;, 2), PercentOffSku(&quot;MILK&quot;, Decimal(10))])
+    receipt= checkout.price(cart)
+    assert receipt.subtotal == Decimal(&quot;9.90&quot;)
+    assert receipt.total == Decimal(&quot;7.16&quot;)
+    assert Checkout([]).price([]).total == Decimal(&quot;0.00&quot;)
+    print(receipt.total, [d.label for d in receipt.discounts])</code></pre><p>That is roughly 70 lines and it earns its place: it demonstrates the seam, it runs, and the two asserts show you thought about the empty cart. What it costs is worth naming out loud. Rules are applied independently and their discounts summed, so two overlapping promotions on the same SKU can stack past what the merchant intended, and the order of the list does not matter — deliberately, because order-dependence is a bug magnet.</p><p>360</p></section><section id="page-361"><small>Page 361</small><p>Chapter 17. The Low-Level Design Round</p><p>If the interviewer wants &quot;best single discount wins&quot; or &quot;promotions apply in priority order to a shrinking base&quot;, that is a DiscountResolver between the rules and the receipt, and I would add it as a new collaborator rather than by changing PricingRule. Saying that sentence is worth more than the 70 lines.</p><h3 id="what-to-stub-and-how-to-say-so-461">What to stub, and how to say so</h3><p>Stub deliberately, name the stub for what it is, and state what the stub hides. The pattern: a Protocol at the boundary and a trivial implementation.</p><pre class="fde-code"><code>from typing import Protocol
+
 class InventoryPort(Protocol):
-def reserve(self, sku: str, qty: int) -&gt; bool: ...
+    def reserve(self, sku: str, qty: int) -&gt; bool: ...
+
 class AlwaysAvailableInventory:
-&quot;&quot;&quot;Test double. Hides the out-of-stock path deliberately.&quot;&quot;&quot;
-def reserve(self, sku: str, qty: int) -&gt; bool:
-return True
-assert AlwaysAvailableInventory().reserve(&quot;BEANS&quot;, 3) is True
-Thing How to stub it The sentence you say
-Persistence Dict behind a repository pro‐
-tocol
-&quot;In-memory now; a SQL version slots in here and brings transaction
-boundaries with it&quot;
-Clock and time Clock protocol with a Fixed‐
-Clock
-&quot;Injected so expiry tests do not sleep; production passes the system
-clock&quot;
-ID generation Counter or uuid4 &quot;Monotonic counter for readable output; real one would be a UUID or a
-Snowflake ID&quot;
-External calls Protocol returning a canned
-value
-&quot;Assumed to always succeed, which hides retry and timeout handling&quot;
-Notification and
-email
-A method that appends to a
-&quot;I record the intent so I can assert on it; delivery is out of scope&quot;
-list
-Never leave a pass body with no comment and no mention. An unexplained empty method reads as forgot‐
-ten; the same method with &quot;stubbed, and here is what it would do&quot; reads as scoped.
-Interview probe. You left cancel_booking unimplemented. Was that on purpose? Strong answer. Yes. Cancella‐
-tion is a state transition plus a refund policy, and the refund policy is a whole second rule hierarchy. I prioritised
-booking and overlap detection because those prove the design. If you want, I will do cancellation next and skip
-the reporting method. Red flag. Candidate says &quot;oh, I ran out of time&quot; about a method they never mentioned,
-having spent the same minutes on a builder for a two-field object.
-</p><h3 id="a-five-minute-pass-requirements-to-entities-462">A five-minute pass: requirements to entities</h3><p>
-Pace matters more than any individual insight, so here is the first five minutes at real speed. Prompt: &quot;Design a
-supermarket checkout that applies promotions.&quot;
-361</p></section><section id="page-362"><small>Page 362</small><p>Chapter 17. The Low-Level Design Round
-Minute 0:00–1:30, clarify and pin. Four questions, no more: Are promotions fixed at deploy time or con‐
-figured per store? Can two promotions apply to the same item? Do we need tax? Do we need to print a receipt
-breakdown or just the total? Suppose the answers are: configured, yes they can stack, no tax, yes a break‐
-down. Commit out loud: &quot;Then I support scanning items, at least two promotion types including a percentage
-discount and a buy-N-get-one-free, stacking, and a receipt that itemises discounts. I am parking tax, payment,
-refunds, and inventory. Everything in memory, no database, single process.&quot;
-Minute 1:30–3:00, nouns to entities. Say the nouns as you write them: supermarket, checkout, item,
-product, price, promotion, discount, receipt, total, store.
-Noun Verdict Why
-Product, price Product, price is a field Price has no behaviour of its own here
-Item scanned, quantity LineItem Product plus quantity; quantity is not a class
-Promotion PricingRule protocol The axis of variation. This is the one that matters
-Discount Discount value object Needs a label for the receipt, so not just a number
-Receipt, total Receipt Total is a field, computed once
-Checkout Checkout Orchestrates. Holds the rules, owns price
-Supermarket, store Dropped No behaviour in scope. Say &quot;dropping, it adds nothing today&quot;
-Minute 3:00–4:00, responsibilities, one sentence each. Product knows its unit price. LineItem knows how
-much it costs before promotions. PricingRule turns a cart into zero or more discounts. Checkout sums the
-gross, collects discounts from every rule, and produces a receipt. Note that none of those sentences needs
-&quot;and&quot; except Checkout, whose &quot;and&quot; is orchestration — that is what an orchestrator is for.
-Minute 4:00–5:00, seam and trace. &quot;The seam is PricingRule; a new promotion is a new class and Check‐
-out never changes. Tracing three tins of beans at 2.50 and two milks at 1.20: gross is 7.50 plus 2.40, so 9.90;
-buy-two-get-one-free sees quantity 3, gives one group, discount 2.50; ten percent off milk gives 0.24; total
-7.16.&quot; Then start typing.
-Five minutes, and the design is decided, the scope is agreed, and the arithmetic that will become your first
-assert is already spoken. Everything after that is typing and edge cases.
-</p><h3 id="naming-is-the-cheapest-senior-signal-you-can-send-463">Naming is the cheapest senior signal you can send</h3><p>
-You get roughly 25 minutes of typing in a 45-minute low-level design round. Naming costs zero of those
-minutes — you have to type something — and it is the first thing the interviewer&#x27;s eye resolves. A file full of
-data, mgr, helper, process and flag reads as mid-level even when the structure underneath is correct,
-because the reader cannot tell what the code means without executing it in their head.
-Three habits cover almost all of it.
-Intention-revealing names. The name says what the value means, not what type it is or how it was obtained.
-expiry beats ts2. remaining_capacity beats n. is_within_grace_period beats check. If you find yourself
-writing a comment to explain a variable, the comment is the name you should have used.
-Length scales with scope. A loop index used across two lines can be i. A field on a class that five methods
-read needs a full phrase. This is a real rule, not aesthetics: the cost of a long name is reading friction at every
-use site, and the benefit is not having to scroll to find the declaration. Inside a three-line comprehension the
-benefit is zero, so keep it short.
-362</p></section><section id="page-363"><small>Page 363</small><p>Chapter 17. The Low-Level Design Round
-One word per concept, taken from the problem domain. If the interviewer says &quot;ride&quot;, do not write Trip,
-Journey and Booking in the same class. Pick Ride and use it in the class, the variable, the exception and the
-method name. Consistent vocabulary is what lets the interviewer skim your code at the end instead of re-
-deriving it.
-Name in the wild What it hides What to write instead
-OrderManager Does it validate, persist, price, or all
-three?
-OrderRepository, PricingService,
-OrderValidator
-utils.py / helpers.py A landfill with no owner and no cohesion money.py, time_windows.py — named after the
-concept
-process(data) Every verb in the system collapsed into
-apply_discounts(order)
-one
-flag, status, type A boolean or string standing in for a real
-state
-is_cancelled, SlotState.OCCUPIED
-getData() returning a mutable
-list
-Whether the caller may mutate it snapshot_of_items() returning a tuple
-temp, result, obj The step&#x27;s actual meaning deduped_events, net_total
-Manager, Helper, Util, Processor and Handler are not banned words — RequestHandler is a real thing —
-but each one is a prompt to ask what the class actually does. If the answer has an &quot;and&quot; in it, the name is
-covering for a missing split.
-Red flag. Candidate writes class ParkingLotManager with methods process(), handle() and doWork(), then
-explains verbally what each one does. The interviewer&#x27;s note is &quot;code did not communicate; needed narration&quot;. At
-senior level the code is expected to carry the explanation.
-</p><h3 id="types-that-carry-meaning-464">Types that carry meaning</h3><p>
-The single highest-leverage change to interview code is replacing primitives that could be anything with types
-that can only be one thing. Enums instead of string constants. Value objects instead of tuples. Integer minor
-units instead of float for money. NewType identifiers instead of bare str. Every one of these turns a runtime
-bug into a signature you can read.
-Here is the &quot;before&quot; — the shape most candidates produce at minute twelve, and it is not wrong so much as
-unreadable:
-def price_order(items: list[dict], kind: str, uid: str) -&gt; tuple[bool, str, float]:
-t = 0.0
-for i in items:
-t += i[&quot;price&quot;] * i[&quot;qty&quot;]
-if kind == &quot;weekend&quot;:
-t = t * 0.9
-elif kind == &quot;member&quot;:
-t = t * 0.85
-if t &lt; 0:
-return (False, &quot;bad total&quot;, 0.0)
-return (True,
-&quot;&quot;
-, round(t, 2))
-Four defects the interviewer will see instantly. kind accepts any string, so a typo is a silent no-discount. items
-is a bag of dicts with no schema. Money is a float, so a 10 cent item times 3 is 0.30000000000000004 and
-363</p></section><section id="page-364"><small>Page 364</small><p>Chapter 17. The Low-Level Design Round
-the errors compound across a basket. And the return is a tuple[bool, str, float] that every caller must de‐
-structure correctly and none can be asked to handle.
-The &quot;after&quot; fixes all four without adding a framework:
-from dataclasses import dataclass
+    &quot;&quot;&quot;Test double. Hides the out-of-stock path deliberately.&quot;&quot;&quot;
+
+    def reserve(self, sku: str, qty: int) -&gt; bool:
+        return True
+
+assert AlwaysAvailableInventory().reserve(&quot;BEANS&quot;, 3) is True</code></pre><p>Thing How to stub it The sentence you say Persistence Dict behind a repository pro‐ tocol &quot;In-memory now; a SQL version slots in here and brings transaction boundaries with it&quot; Clock and time Clock protocol with a Fixed‐ Clock &quot;Injected so expiry tests do not sleep; production passes the system clock&quot; ID generation Counter or uuid4 &quot;Monotonic counter for readable output; real one would be a UUID or a Snowflake ID&quot; External calls Protocol returning a canned value &quot;Assumed to always succeed, which hides retry and timeout handling&quot;</p><p>Notification and email A method that appends to a &quot;I record the intent so I can assert on it; delivery is out of scope&quot; list</p><p>Never leave a pass body with no comment and no mention. An unexplained empty method reads as forgot‐ ten; the same method with &quot;stubbed, and here is what it would do&quot; reads as scoped.</p><p>Interview probe. You left cancel_booking unimplemented. Was that on purpose? Strong answer. Yes. Cancella‐ tion is a state transition plus a refund policy, and the refund policy is a whole second rule hierarchy. I prioritised booking and overlap detection because those prove the design. If you want, I will do cancellation next and skip the reporting method. Red flag. Candidate says &quot;oh, I ran out of time&quot; about a method they never mentioned, having spent the same minutes on a builder for a two-field object.</p><h2 id="a-five-minute-pass-requirements-to-entities-462">A five-minute pass: requirements to entities</h2><p>Pace matters more than any individual insight, so here is the first five minutes at real speed. Prompt: &quot;Design a supermarket checkout that applies promotions.&quot;</p><p>361</p></section><section id="page-362"><small>Page 362</small><p>Chapter 17. The Low-Level Design Round</p><p>Minute 0:00–1:30, clarify and pin. Four questions, no more: Are promotions fixed at deploy time or con‐ figured per store? Can two promotions apply to the same item? Do we need tax? Do we need to print a receipt breakdown or just the total? Suppose the answers are: configured, yes they can stack, no tax, yes a break‐ down. Commit out loud: &quot;Then I support scanning items, at least two promotion types including a percentage discount and a buy-N-get-one-free, stacking, and a receipt that itemises discounts. I am parking tax, payment, refunds, and inventory. Everything in memory, no database, single process.&quot;</p><p>Minute 1:30–3:00, nouns to entities. Say the nouns as you write them: supermarket, checkout, item, product, price, promotion, discount, receipt, total, store. Noun Verdict Why Product, price Product, price is a field Price has no behaviour of its own here Item scanned, quantity LineItem Product plus quantity; quantity is not a class Promotion PricingRule protocol The axis of variation. This is the one that matters Discount Discount value object Needs a label for the receipt, so not just a number Receipt, total Receipt Total is a field, computed once Checkout Checkout Orchestrates. Holds the rules, owns price Supermarket, store Dropped No behaviour in scope. Say &quot;dropping, it adds nothing today&quot; Minute 3:00–4:00, responsibilities, one sentence each. Product knows its unit price. LineItem knows how much it costs before promotions. PricingRule turns a cart into zero or more discounts. Checkout sums the gross, collects discounts from every rule, and produces a receipt. Note that none of those sentences needs &quot;and&quot; except Checkout, whose &quot;and&quot; is orchestration — that is what an orchestrator is for.</p><p>Minute 4:00–5:00, seam and trace. &quot;The seam is PricingRule; a new promotion is a new class and Check‐ out never changes. Tracing three tins of beans at 2.50 and two milks at 1.20: gross is 7.50 plus 2.40, so 9.90; buy-two-get-one-free sees quantity 3, gives one group, discount 2.50; ten percent off milk gives 0.24; total 7.16.&quot; Then start typing.</p><p>Five minutes, and the design is decided, the scope is agreed, and the arithmetic that will become your first assert is already spoken. Everything after that is typing and edge cases.</p><h2 id="naming-is-the-cheapest-senior-signal-you-can-send-463">Naming is the cheapest senior signal you can send</h2><p>You get roughly 25 minutes of typing in a 45-minute low-level design round. Naming costs zero of those minutes — you have to type something — and it is the first thing the interviewer&#x27;s eye resolves. A file full of data, mgr, helper, process and flag reads as mid-level even when the structure underneath is correct, because the reader cannot tell what the code means without executing it in their head.</p><p>Three habits cover almost all of it.</p><p>Intention-revealing names. The name says what the value means, not what type it is or how it was obtained. expiry beats ts2. remaining_capacity beats n. is_within_grace_period beats check. If you find yourself writing a comment to explain a variable, the comment is the name you should have used.</p><p>Length scales with scope. A loop index used across two lines can be i. A field on a class that five methods read needs a full phrase. This is a real rule, not aesthetics: the cost of a long name is reading friction at every use site, and the benefit is not having to scroll to find the declaration. Inside a three-line comprehension the benefit is zero, so keep it short.</p><p>362</p></section><section id="page-363"><small>Page 363</small><p>Chapter 17. The Low-Level Design Round</p><p>One word per concept, taken from the problem domain. If the interviewer says &quot;ride&quot;, do not write Trip, Journey and Booking in the same class. Pick Ride and use it in the class, the variable, the exception and the method name. Consistent vocabulary is what lets the interviewer skim your code at the end instead of re- deriving it. Name in the wild What it hides What to write instead OrderManager Does it validate, persist, price, or all three? OrderRepository, PricingService, OrderValidator utils.py / helpers.py A landfill with no owner and no cohesion money.py, time_windows.py — named after the concept process(data) Every verb in the system collapsed into apply_discounts(order) one flag, status, type A boolean or string standing in for a real state is_cancelled, SlotState.OCCUPIED</p><p>getData() returning a mutable list Whether the caller may mutate it snapshot_of_items() returning a tuple temp, result, obj The step&#x27;s actual meaning deduped_events, net_total Manager, Helper, Util, Processor and Handler are not banned words — RequestHandler is a real thing — but each one is a prompt to ask what the class actually does. If the answer has an &quot;and&quot; in it, the name is covering for a missing split.</p><p>Red flag. Candidate writes class ParkingLotManager with methods process(), handle() and doWork(), then explains verbally what each one does. The interviewer&#x27;s note is &quot;code did not communicate; needed narration&quot;. At senior level the code is expected to carry the explanation.</p><h2 id="types-that-carry-meaning-464">Types that carry meaning</h2><p>The single highest-leverage change to interview code is replacing primitives that could be anything with types that can only be one thing. Enums instead of string constants. Value objects instead of tuples. Integer minor units instead of float for money. NewType identifiers instead of bare str. Every one of these turns a runtime bug into a signature you can read.</p><p>Here is the &quot;before&quot; — the shape most candidates produce at minute twelve, and it is not wrong so much as unreadable:</p><pre class="fde-code"><code>def price_order(items: list[dict], kind: str, uid: str) -&gt; tuple[bool, str, float]:
+    t = 0.0
+    for i in items:
+        t += i[&quot;price&quot;] * i[&quot;qty&quot;]
+    if kind == &quot;weekend&quot;:
+        t = t * 0.9
+    elif kind == &quot;member&quot;:
+        t = t * 0.85
+    if t &lt; 0:
+        return (False, &quot;bad total&quot;, 0.0)
+    return (True,
+                  &quot;&quot;
+                    , round(t, 2))</code></pre><p>Four defects the interviewer will see instantly. kind accepts any string, so a typo is a silent no-discount. items is a bag of dicts with no schema. Money is a float, so a 10 cent item times 3 is 0.30000000000000004 and</p><p>363</p></section><section id="page-364"><small>Page 364</small><p>Chapter 17. The Low-Level Design Round</p><p>the errors compound across a basket. And the return is a tuple[bool, str, float] that every caller must de‐ structure correctly and none can be asked to handle.</p><p>The &quot;after&quot; fixes all four without adding a framework:</p><pre class="fde-code"><code>from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 from typing import NewType, Self
+
 CustomerId = NewType(&quot;CustomerId&quot;, str)
 OrderId = NewType(&quot;OrderId&quot;, str)
+
 class Currency(StrEnum):
-USD = &quot;USD&quot;
-INR = &quot;INR&quot;
+    USD = &quot;USD&quot;
+    INR = &quot;INR&quot;
+
 class PricingError(Exception):
-&quot;&quot;&quot;Base class for every failure this module raises.&quot;&quot;&quot;
+    &quot;&quot;&quot;Base class for every failure this module raises.&quot;&quot;&quot;
+
 class CurrencyMismatch(PricingError):
-def __init__(self, left: Currency, right: Currency) -&gt; None:
-super().__init__(f&quot;cannot combine {left} with {right}&quot;)
-self.left = left
-self.right= right
+    def __init__(self, left: Currency, right: Currency) -&gt; None:
+        super().__init__(f&quot;cannot combine {left} with {right}&quot;)
+        self.left = left
+        self.right= right
+
 class EmptyOrder(PricingError):
-pass
+    pass
+
 @dataclass(frozen=True, slots=True)
-class Money:
-minor_units: int currency: Currency
-# cents. Never a float.
-def __post_init__(self) -&gt; None:
-if self.minor_units &lt; 0:
-raise PricingError(&quot;money cannot be negative&quot;)
-def __add__(self, other: Self) -&gt; Self:
-if other.currency is not self.currency:
-raise CurrencyMismatch(self.currency, other.currency)
-return type(self)(self.minor_units + other.minor_units, self.currency)
-def scaled(self, factor: Decimal) -&gt; &quot;Money&quot;:
-cents = int((Decimal(self.minor_units) * factor).to_integral_value())
-return Money(cents, self.currency)
-def __str__(self) -&gt; str:
-return f&quot;{self.minor_units / 100:.2f} {self.currency}&quot;
+class Money:</code></pre><p>minor_units: int currency: Currency</p><pre class="fde-code"><code>                              # cents. Never a float.
+
+    def __post_init__(self) -&gt; None:
+        if self.minor_units &lt; 0:
+            raise PricingError(&quot;money cannot be negative&quot;)
+
+    def __add__(self, other: Self) -&gt; Self:
+        if other.currency is not self.currency:
+            raise CurrencyMismatch(self.currency, other.currency)
+        return type(self)(self.minor_units + other.minor_units, self.currency)
+
+    def scaled(self, factor: Decimal) -&gt; &quot;Money&quot;:
+        cents = int((Decimal(self.minor_units) * factor).to_integral_value())
+        return Money(cents, self.currency)
+
+    def __str__(self) -&gt; str:
+        return f&quot;{self.minor_units / 100:.2f} {self.currency}&quot;
+
 @dataclass(frozen=True, slots=True)
 class LineItem:
-sku: str
-unit_price: Money
-quantity: int
-def subtotal(self) -&gt; Money:
-return self.unit_price.scaled(Decimal(self.quantity))
-364</p></section><section id="page-365"><small>Page 365</small><p>Chapter 17. The Low-Level Design Round
-@dataclass(frozen=True, slots=True)
+    sku: str
+    unit_price: Money
+    quantity: int
+
+    def subtotal(self) -&gt; Money:
+        return self.unit_price.scaled(Decimal(self.quantity))</code></pre><p>364</p></section><section id="page-365"><small>Page 365</small><p>Chapter 17. The Low-Level Design Round</p><pre class="fde-code"><code>@dataclass(frozen=True, slots=True)
 class Order:
-order_id: OrderId
-customer_id: CustomerId
-items: tuple[LineItem, ...]
-def gross(self) -&gt; Money:
-if not self.items:
-raise EmptyOrder(f&quot;order {self.order_id} has no line items&quot;)
-total = self.items[0].subtotal()
-for item in self.items[1:]:
-total = total + item.subtotal()
-return total
-Say the cost out loud, because a trade-off with one side is not a trade-off. Money is 20 lines you would import
-from a library in production, and it forces a rounding decision at every scaled() call — I truncate, and I
-would say &quot;in production the rounding mode and the allocation of the remainder across line items are a
-business decision, not mine&quot;. NewType is erased at runtime, so it buys you static checking only; if the inter‐
-viewer is not running mypy, its value is documentation. Frozen dataclasses mean every state change allocates a
-new object, which matters if you are told the object is on a hot path at 100k operations per second. Fifteen
-minutes into a 45-minute round, this is still the right default: the alternative costs you correctness arguments
-you cannot afford later.
-Interview probe. Why not just use a float for money and round at the end? Strong answer. Binary floats cannot
-represent 0.10, so error accumulates: summing 0.10 three times gives 0.30000000000000004, and across a 200-
-line invoice the drift is visible to accounting. Integer minor units make addition exact and push the only rounding
-to explicit multiply and divide operations, where I can state the rounding mode. The cost is that I must carry the
-currency&#x27;s exponent myself — JPY has zero decimal places, KWD has three — so minor_units is meaningless
-without the Currency beside it, which is exactly why they live in one value object.
-</p><h3 id="structuring-for-extension-465">Structuring for extension</h3><p>
-The design question underneath every low-level design round is: when behaviour varies, is the variation
-behind a seam, or is it an if-chain in the middle of a method? Put an interface — in Python, a Protocol —
-exactly at the points where the interviewer is likely to ask for a new variant, and nowhere else. Two seams in a
-45-minute problem is right. Six is over-engineering and gets marked as such.
-from datetime import datetime, timezone
+    order_id: OrderId
+    customer_id: CustomerId
+    items: tuple[LineItem, ...]
+
+    def gross(self) -&gt; Money:
+        if not self.items:
+            raise EmptyOrder(f&quot;order {self.order_id} has no line items&quot;)
+        total = self.items[0].subtotal()
+        for item in self.items[1:]:
+            total = total + item.subtotal()
+        return total</code></pre><p>Say the cost out loud, because a trade-off with one side is not a trade-off. Money is 20 lines you would import from a library in production, and it forces a rounding decision at every scaled() call — I truncate, and I would say &quot;in production the rounding mode and the allocation of the remainder across line items are a business decision, not mine&quot;. NewType is erased at runtime, so it buys you static checking only; if the inter‐ viewer is not running mypy, its value is documentation. Frozen dataclasses mean every state change allocates a new object, which matters if you are told the object is on a hot path at 100k operations per second. Fifteen minutes into a 45-minute round, this is still the right default: the alternative costs you correctness arguments you cannot afford later.</p><p>Interview probe. Why not just use a float for money and round at the end? Strong answer. Binary floats cannot represent 0.10, so error accumulates: summing 0.10 three times gives 0.30000000000000004, and across a 200- line invoice the drift is visible to accounting. Integer minor units make addition exact and push the only rounding to explicit multiply and divide operations, where I can state the rounding mode. The cost is that I must carry the currency&#x27;s exponent myself — JPY has zero decimal places, KWD has three — so minor_units is meaningless without the Currency beside it, which is exactly why they live in one value object.</p><h2 id="structuring-for-extension-465">Structuring for extension</h2><p>The design question underneath every low-level design round is: when behaviour varies, is the variation behind a seam, or is it an if-chain in the middle of a method? Put an interface — in Python, a Protocol — exactly at the points where the interviewer is likely to ask for a new variant, and nowhere else. Two seams in a 45-minute problem is right. Six is over-engineering and gets marked as such.</p><pre class="fde-code"><code>from datetime import datetime, timezone
 from typing import Protocol, Sequence
+
 class Clock(Protocol):
-def now(self) -&gt; datetime: ...
+    def now(self) -&gt; datetime: ...
+
 class SystemClock:
-def now(self) -&gt; datetime:
-return datetime.now(timezone.utc)
+    def now(self) -&gt; datetime:
+        return datetime.now(timezone.utc)
+
 @dataclass(frozen=True, slots=True)
 class FixedClock:
-instant: datetime
-def now(self) -&gt; datetime:
-return self.instant
-365</p></section><section id="page-366"><small>Page 366</small><p>Chapter 17. The Low-Level Design Round
-class PricingRule(Protocol):
-name: str
-def discount(self, order: Order, at: datetime) -&gt; Money: ...
+    instant: datetime
+
+    def now(self) -&gt; datetime:
+        return self.instant</code></pre><p>365</p></section><section id="page-366"><small>Page 366</small><p>Chapter 17. The Low-Level Design Round</p><pre class="fde-code"><code>class PricingRule(Protocol):
+    name: str
+
+    def discount(self, order: Order, at: datetime) -&gt; Money: ...
+
 RULES: dict[str, PricingRule] = {}
+
 def register(rule: PricingRule) -&gt; None:
-if rule.name in RULES:
-raise PricingError(f&quot;duplicate pricing rule {rule.name}&quot;)
-RULES[rule.name] = rule
+    if rule.name in RULES:
+        raise PricingError(f&quot;duplicate pricing rule {rule.name}&quot;)
+    RULES[rule.name] = rule
+
 class WeekendRule:
-name = &quot;weekend&quot;
-def discount(self, order: Order, at: datetime) -&gt; Money:
-gross = order.gross()
-if at.weekday() &lt; 5:
-return Money(0, gross.currency)
-return gross.scaled(Decimal(&quot;0.10&quot;))
+    name = &quot;weekend&quot;
+
+    def discount(self, order: Order, at: datetime) -&gt; Money:
+        gross = order.gross()
+        if at.weekday() &lt; 5:
+            return Money(0, gross.currency)
+        return gross.scaled(Decimal(&quot;0.10&quot;))
+
 class MemberRule:
-name = &quot;member&quot;
-def __init__(self, member_ids: frozenset[CustomerId]) -&gt; None:
-self._member_ids= member_ids
-def discount(self, order: Order, at: datetime) -&gt; Money:
-gross = order.gross()
-if order.customer_id not in self._member_ids:
-return Money(0, gross.currency)
-return gross.scaled(Decimal(&quot;0.15&quot;))
+    name = &quot;member&quot;
+
+    def __init__(self, member_ids: frozenset[CustomerId]) -&gt; None:
+        self._member_ids= member_ids
+
+    def discount(self, order: Order, at: datetime) -&gt; Money:
+        gross = order.gross()
+        if order.customer_id not in self._member_ids:
+            return Money(0, gross.currency)
+        return gross.scaled(Decimal(&quot;0.15&quot;))
+
 @dataclass(frozen=True, slots=True)
 class Quote:
-gross: Money
-discount: Money
-net: Money
+    gross: Money
+    discount: Money
+    net: Money
+
 class CheckoutService:
-def __init__(self, rules: Sequence[PricingRule], clock: Clock) -&gt; None:
-self._rules: tuple[PricingRule, ...] = tuple(rules) # defensive copy
-self._clock= clock
-def quote(self, order: Order) -&gt; Quote:
-at = self._clock.now()
-gross = order.gross()
-discount = Money(0, gross.currency)
-for rule in self._rules:
-discount = discount + rule.discount(order, at)
-if discount.minor_units &gt; gross.minor_units:
-discount = gross
-return Quote(gross, discount,
-Money(gross.minor_units- discount.minor_units, gross.currency))
+    def __init__(self, rules: Sequence[PricingRule], clock: Clock) -&gt; None:</code></pre><p>self._rules: tuple[PricingRule, ...] = tuple(rules) # defensive copy</p><pre class="fde-code"><code>        self._clock= clock
+
+    def quote(self, order: Order) -&gt; Quote:
+        at = self._clock.now()
+        gross = order.gross()
+        discount = Money(0, gross.currency)
+        for rule in self._rules:
+            discount = discount + rule.discount(order, at)
+        if discount.minor_units &gt; gross.minor_units:
+            discount = gross
+        return Quote(gross, discount,
+                     Money(gross.minor_units- discount.minor_units, gross.currency))
+
 register(WeekendRule())
-register(MemberRule(frozenset({CustomerId(&quot;c-1&quot;)})))
-366</p></section><section id="page-367"><small>Page 367</small><p>Chapter 17. The Low-Level Design Round
-Three structural choices are worth narrating as you type them. CheckoutService receives its rules and its
-clock through the constructor instead of building them inside — that is what makes it testable without
-patching. The registry lives at the module edge, not inside the service, so the service never learns the names of
-concrete rules. And PricingRule is a Protocol, so a rule does not inherit from anything; it just has the
-method. The cost of the seam is one extra indirection: tracing a discount now means a registry lookup and a
-dynamic dispatch instead of reading one method top to bottom. For a variation point they will definitely poke,
-that is a good trade. For a variation point they will not, it is noise.
-Edge module wires the
-registry
-RULES dict by rule name CheckoutService
-PricingRule protocol
-Order frozen entity Clock protocol
-WeekendRule MemberRule LaunchWeekRule added
-later
-SystemClock FixedClock for tests
-Figure 17.2 — Structuring for extension
-</p><h3 id="killing-the-god-class-before-it-hatches-466">Killing the god class before it hatches</h3><p>
-The responsibility test is one sentence: describe the class without using &quot;and&quot; or &quot;or&quot;. If you cannot, split it. In
-this code, Order knows its own totals and nothing else. CheckoutService orchestrates rules and owns the
-clock. The registry does wiring. Nobody does two of those.
-The most common god class in low-level design rounds both decides and executes. A ParkingLot that picks a
-slot, mutates the slot, mints the ticket, computes the fee and takes the payment is five responsibilities in one
-file, and the moment the interviewer changes the allocation policy you are editing the same method that
-handles payment. Split it into a SlotAllocator that takes the current state and returns a chosen slot with no
-mutation, and a ParkingLot that applies the decision. The allocator is then a pure function you can assert on
-in one line, and swapping &quot;nearest to entrance&quot; for &quot;nearest to elevator&quot; touches one class.
-The same split as entity versus service: the entity holds state and the invariants that are true of it alone; the
-service coordinates several entities, talks to the outside world, and owns the policies. Put order.gross() on
-the entity because it needs nothing external. Put quote(order) on the service because it needs the clock and
-the rule set. The cost of this split is that reading one end-to-end flow means opening two files, and beginners
-over-apply it into anemic entities with no behaviour at all. The corrective question is: does this method need
-anything the object does not already hold? If no, it belongs on the object.
-</p><h3 id="errors-that-carry-meaning-467">Errors that carry meaning</h3><p>
-Four rules, all cheap.
-367</p></section><section id="page-368"><small>Page 368</small><p>Chapter 17. The Low-Level Design Round
-Define domain exceptions with a shared base. PricingError with CurrencyMismatch and EmptyOrder un‐
-der it lets a caller catch the whole module or one specific failure. Raising bare Exception or ValueEr‐
-ror(&quot;bad&quot;) gives the caller nothing to branch on.
-Validate at the boundary, then trust inward. Money.__post_init__ rejects negatives once, at construction.
-Every method downstream can then assume non-negative without re-checking. This is why value objects
-reduce total validation code rather than adding it.
-Raise for broken invariants, return a result for expected outcomes. An empty order is a bug in the caller
-— raise. A card declined by the gateway is a normal Tuesday — return a PaymentResult with a status enum.
-My rule of thumb: if a reasonable caller will write if around it, return a value; if the only sensible response is
-to abort the operation, raise.
-Never swallow. except Exception: pass is one of the fastest downlevelling signals in the round. If you truly
-must continue, log with the exception and say out loud &quot;in production this increments a metric and the retry is
-bounded&quot;.
-Interview probe. Your discount rule calls an external campaign service and it times out. What does quote() do?
-Strong answer. Rule evaluation is wrapped per rule; a failing optional rule is logged and contributes zero discount
-so checkout still completes, because a missing 10 percent discount is recoverable and a failed checkout is not.
-But that is a policy decision, so I would make it explicit: rules declare required: bool, and a required rule failing
-propagates as PricingUnavailable. What I would not do is catch broadly and return the gross silently — the
-customer would be overcharged with no trace.
-</p><h3 id="immutability-defensive-copying-and-the-frozen-dataclass-468">Immutability, defensive copying, and the frozen dataclass</h3><p>
-Frozen dataclasses are the right answer for anything that is a value: money, coordinates, a time window, an
-event record, a request DTO. They give you __eq__ and __hash__ for free, so you can use them as dict keys
-and assert on them with ==, and they cannot be mutated by a collaborator you forgot about. slots=True also
-cuts memory and blocks typo&#x27;d attribute assignment.
-They are the wrong answer for anything with a lifecycle. A ParkingSlot that goes free to occupied to out-of-
-service is an entity with identity; freezing it forces you to rebuild and re-register the object on every transition,
-which is more code and more bugs than a private _state field with a guarded transition method.
-Defensive copying is the other half. self._rules = tuple(rules) in the constructor means a caller who later
-appends to their list cannot change my behaviour. Exposing internal collections is the mirror image: return
-tuple(self._items) or a types.MappingProxyType, never the live list. The cost is a copy per call, which is
-and can matter if a getter is called in a loop; when it does, expose an iterator or a read-only view instead
-and say why.
-</p><h3 id="making-it-testable-when-there-is-no-time-to-test-469">Making it testable when there is no time to test</h3><p>
-You will not write a test suite in 45 minutes. You should still write code that is obviously testable, and then
-verbally assert on it.
-Push the rules into pure functions or pure methods — same inputs, same output, no I/O, no clock, no random‐
-ness. order.gross() and WeekendRule.discount() are pure. Everything impure gets injected: a Clock in‐
-stead of datetime.now(), a Random instance instead of module-level random, an ID generator instead of
-uuid4() inline. That is the whole trick, and it is the thing interviewers watch for at senior level, because
-untestable code is what makes real systems ossify.
-368</p></section><section id="page-369"><small>Page 369</small><p>Chapter 17. The Low-Level Design Round
-Then, in the last minutes, say two assertions out loud and type them if you have 30 seconds:
-saturday= datetime(2026, 9, 5, 12, 0, tzinfo=timezone.utc)
+register(MemberRule(frozenset({CustomerId(&quot;c-1&quot;)})))</code></pre><p>366</p></section><section id="page-367"><small>Page 367</small><p>Chapter 17. The Low-Level Design Round</p><p>Three structural choices are worth narrating as you type them. CheckoutService receives its rules and its clock through the constructor instead of building them inside — that is what makes it testable without patching. The registry lives at the module edge, not inside the service, so the service never learns the names of concrete rules. And PricingRule is a Protocol, so a rule does not inherit from anything; it just has the method. The cost of the seam is one extra indirection: tracing a discount now means a registry lookup and a dynamic dispatch instead of reading one method top to bottom. For a variation point they will definitely poke, that is a good trade. For a variation point they will not, it is noise.</p><p>Edge module wires the registry RULES dict by rule name CheckoutService PricingRule protocol Order frozen entity Clock protocol WeekendRule MemberRule LaunchWeekRule added later SystemClock FixedClock for tests Figure 17.2 — Structuring for extension</p><h2 id="killing-the-god-class-before-it-hatches-466">Killing the god class before it hatches</h2><p>The responsibility test is one sentence: describe the class without using &quot;and&quot; or &quot;or&quot;. If you cannot, split it. In this code, Order knows its own totals and nothing else. CheckoutService orchestrates rules and owns the clock. The registry does wiring. Nobody does two of those.</p><p>The most common god class in low-level design rounds both decides and executes. A ParkingLot that picks a slot, mutates the slot, mints the ticket, computes the fee and takes the payment is five responsibilities in one file, and the moment the interviewer changes the allocation policy you are editing the same method that handles payment. Split it into a SlotAllocator that takes the current state and returns a chosen slot with no mutation, and a ParkingLot that applies the decision. The allocator is then a pure function you can assert on in one line, and swapping &quot;nearest to entrance&quot; for &quot;nearest to elevator&quot; touches one class.</p><p>The same split as entity versus service: the entity holds state and the invariants that are true of it alone; the service coordinates several entities, talks to the outside world, and owns the policies. Put order.gross() on the entity because it needs nothing external. Put quote(order) on the service because it needs the clock and the rule set. The cost of this split is that reading one end-to-end flow means opening two files, and beginners over-apply it into anemic entities with no behaviour at all. The corrective question is: does this method need anything the object does not already hold? If no, it belongs on the object.</p><h2 id="errors-that-carry-meaning-467">Errors that carry meaning</h2><p>Four rules, all cheap.</p><p>367</p></section><section id="page-368"><small>Page 368</small><p>Chapter 17. The Low-Level Design Round</p><p>Define domain exceptions with a shared base. PricingError with CurrencyMismatch and EmptyOrder un‐ der it lets a caller catch the whole module or one specific failure. Raising bare Exception or ValueEr‐ ror(&quot;bad&quot;) gives the caller nothing to branch on.</p><p>Validate at the boundary, then trust inward. Money.__post_init__ rejects negatives once, at construction. Every method downstream can then assume non-negative without re-checking. This is why value objects reduce total validation code rather than adding it.</p><p>Raise for broken invariants, return a result for expected outcomes. An empty order is a bug in the caller — raise. A card declined by the gateway is a normal Tuesday — return a PaymentResult with a status enum. My rule of thumb: if a reasonable caller will write if around it, return a value; if the only sensible response is to abort the operation, raise.</p><p>Never swallow. except Exception: pass is one of the fastest downlevelling signals in the round. If you truly must continue, log with the exception and say out loud &quot;in production this increments a metric and the retry is bounded&quot;.</p><p>Interview probe. Your discount rule calls an external campaign service and it times out. What does quote() do? Strong answer. Rule evaluation is wrapped per rule; a failing optional rule is logged and contributes zero discount so checkout still completes, because a missing 10 percent discount is recoverable and a failed checkout is not. But that is a policy decision, so I would make it explicit: rules declare required: bool, and a required rule failing propagates as PricingUnavailable. What I would not do is catch broadly and return the gross silently — the customer would be overcharged with no trace.</p><h2 id="immutability-defensive-copying-and-the-frozen-dataclass-468">Immutability, defensive copying, and the frozen dataclass</h2><p>Frozen dataclasses are the right answer for anything that is a value: money, coordinates, a time window, an event record, a request DTO. They give you __eq__ and __hash__ for free, so you can use them as dict keys and assert on them with ==, and they cannot be mutated by a collaborator you forgot about. slots=True also cuts memory and blocks typo&#x27;d attribute assignment.</p><p>They are the wrong answer for anything with a lifecycle. A ParkingSlot that goes free to occupied to out-of- service is an entity with identity; freezing it forces you to rebuild and re-register the object on every transition, which is more code and more bugs than a private _state field with a guarded transition method.</p><p>Defensive copying is the other half. self._rules = tuple(rules) in the constructor means a caller who later appends to their list cannot change my behaviour. Exposing internal collections is the mirror image: return tuple(self._items) or a types.MappingProxyType, never the live list. The cost is a copy per call, which is and can matter if a getter is called in a loop; when it does, expose an iterator or a read-only view instead and say why.</p><h2 id="making-it-testable-when-there-is-no-time-to-test-469">Making it testable when there is no time to test</h2><p>You will not write a test suite in 45 minutes. You should still write code that is obviously testable, and then verbally assert on it.</p><p>Push the rules into pure functions or pure methods — same inputs, same output, no I/O, no clock, no random‐ ness. order.gross() and WeekendRule.discount() are pure. Everything impure gets injected: a Clock in‐ stead of datetime.now(), a Random instance instead of module-level random, an ID generator instead of uuid4() inline. That is the whole trick, and it is the thing interviewers watch for at senior level, because untestable code is what makes real systems ossify.</p><p>368</p></section><section id="page-369"><small>Page 369</small><p>Chapter 17. The Low-Level Design Round</p><p>Then, in the last minutes, say two assertions out loud and type them if you have 30 seconds:</p><pre class="fde-code"><code>saturday= datetime(2026, 9, 5, 12, 0, tzinfo=timezone.utc)
 order = Order(OrderId(&quot;o-1&quot;), CustomerId(&quot;c-1&quot;),
-(LineItem(&quot;sku-a&quot;, Money(1000, Currency.USD), 3),))
+              (LineItem(&quot;sku-a&quot;, Money(1000, Currency.USD), 3),))
 service = CheckoutService([RULES[&quot;weekend&quot;], RULES[&quot;member&quot;]], FixedClock(saturday))
+
 quote= service.quote(order)
-assert quote.gross == Money(3000, Currency.USD)
-assert quote.net == Money(2250, Currency.USD) # 30.00 minus 3.00 minus 4.50
-That runs, and it demonstrates the injected clock earning its keep: without FixedClock this test passes on Sat‐
-urdays and fails Monday through Friday. Interviewers remember the candidate who made a time-dependent
-rule deterministic.
-</p><h3 id="the-extension-request-at-minute-thirty-five-470">The extension request at minute thirty-five</h3><p>
-Almost every low-level design round ends with a change request. It is not a new problem; it is a probe of
-whether your seams are in the right place. Recognising the shape lets you answer in two lines instead of a re‐
-write.
-Problem family The request you should expect The two-line change if the seam exists
-Parking lot Add EV slots that also bill for charging time New EvRate implementing the fee protocol, plus one
-registry line
-Elevator Add an express car that only serves floors
-above 10
-New ExpressPolicy implementing the scheduling pro‐
-tocol
-Rate limiter Different limits per endpoint, and per API
-key
-Key the bucket store by a LimitKey value object; policy
-lookup stays
-Vending machine Accept cards in addition to coins New PaymentMethod implementation; state machine un‐
-touched
-Splitwise or expense
-split
-Add percentage and share-based splits New SplitStrategy; Expense validates that shares sum
-to the total
-Cache Swap LRU for LFU New EvictionPolicy; the store keeps the mapping
-Logger Add a second sink and a per-sink level New Sink implementation appended to the sink list
-Chess or board game Add a new piece, or an board New MoveGenerator for the piece; board size already a
-field
-A case the design absorbs. &quot;Marketing wants launch week: 20 percent off SKU sku-a only, and only between
-two timestamps.&quot; Nothing existing changes:
-class LaunchWeekRule:
-name = &quot;launch_week&quot;
-def __init__(self, sku: str, starts: datetime, ends: datetime) -&gt; None:
-self._sku, self._starts, self._ends= sku, starts, ends
-def discount(self, order: Order, at: datetime) -&gt; Money:
-gross = order.gross()
-if not (self._starts &lt;= at &lt; self._ends):
-return Money(0, gross.currency)
-matching= [item for item in order.items if item.sku == self._sku]
-if not matching:
-369</p></section><section id="page-370"><small>Page 370</small><p>Chapter 17. The Low-Level Design Round
-return Money(0, gross.currency)
-total = matching[0].subtotal()
-for item in matching[1:]:
-total = total + item.subtotal()
-return total.scaled(Decimal(&quot;0.20&quot;))
+assert quote.gross == Money(3000, Currency.USD)</code></pre><p>assert quote.net == Money(2250, Currency.USD) # 30.00 minus 3.00 minus 4.50 That runs, and it demonstrates the injected clock earning its keep: without FixedClock this test passes on Sat‐ urdays and fails Monday through Friday. Interviewers remember the candidate who made a time-dependent rule deterministic.</p><h2 id="the-extension-request-at-minute-thirty-five-470">The extension request at minute thirty-five</h2><p>Almost every low-level design round ends with a change request. It is not a new problem; it is a probe of whether your seams are in the right place. Recognising the shape lets you answer in two lines instead of a re‐ write. Problem family The request you should expect The two-line change if the seam exists Parking lot Add EV slots that also bill for charging time New EvRate implementing the fee protocol, plus one registry line Elevator Add an express car that only serves floors above 10 New ExpressPolicy implementing the scheduling pro‐ tocol Rate limiter Different limits per endpoint, and per API key Key the bucket store by a LimitKey value object; policy lookup stays Vending machine Accept cards in addition to coins New PaymentMethod implementation; state machine un‐ touched</p><p>Splitwise or expense split Add percentage and share-based splits New SplitStrategy; Expense validates that shares sum to the total Cache Swap LRU for LFU New EvictionPolicy; the store keeps the mapping Logger Add a second sink and a per-sink level New Sink implementation appended to the sink list Chess or board game Add a new piece, or an board New MoveGenerator for the piece; board size already a field</p><p>A case the design absorbs. &quot;Marketing wants launch week: 20 percent off SKU sku-a only, and only between two timestamps.&quot; Nothing existing changes:</p><pre class="fde-code"><code>class LaunchWeekRule:
+    name = &quot;launch_week&quot;
+
+    def __init__(self, sku: str, starts: datetime, ends: datetime) -&gt; None:
+        self._sku, self._starts, self._ends= sku, starts, ends
+
+    def discount(self, order: Order, at: datetime) -&gt; Money:
+        gross = order.gross()
+        if not (self._starts &lt;= at &lt; self._ends):
+            return Money(0, gross.currency)
+        matching= [item for item in order.items if item.sku == self._sku]
+        if not matching:</code></pre><p>369</p></section><section id="page-370"><small>Page 370</small><p>Chapter 17. The Low-Level Design Round</p><pre class="fde-code"><code>            return Money(0, gross.currency)
+        total = matching[0].subtotal()
+        for item in matching[1:]:
+            total = total + item.subtotal()
+        return total.scaled(Decimal(&quot;0.20&quot;))
+
 register(LaunchWeekRule(&quot;sku-a&quot;,
-datetime(2026, 9, 1, tzinfo=timezone.utc),
-datetime(2026, 9, 8, tzinfo=timezone.utc)))
-CheckoutService, Order, Money and the other rules are untouched. The date window works because the
-clock is injected, and the SKU filter works because Order exposes its line items as a tuple.
-A case it does not absorb — say so rather than bluffing. &quot;Discounts must stack in a defined order, and each
-one applies to the already-discounted subtotal.&quot; My loop hands every rule the original order, so discount()&#x27;s
-contract is wrong: it needs the running subtotal, not the gross. Every implementation changes. The honest
-answer is: this is a change to the seam&#x27;s contract, so I change discount(self, order: Order, at: datetime)
-to discount(self, order: Order, subtotal: Money, at: datetime), make CheckoutService thread the
-running subtotal through an explicitly ordered rule list, and accept that I touch all four rules once. Then I
-would name the cost — rules become order-dependent, so the pipeline order is now business-visible configura‐
-tion and needs a test that pins it. Recognising which change is a two-line extension and which is a contract
-change is itself a senior signal; claiming a rewrite is a two-line change is not.
-</p><h3 id="the-red-flags-interviewers-are-actually-scoring-471">The red flags interviewers are actually scoring</h3><p>
-Red flag What the interviewer con‐
-cludes
-The fix in the room
-Every attribute public, no invariants You have never maintained a
-class other people call
-One _private field plus a guarded mutator
-One 80-line method You cannot decompose under
-pressure
-Extract three named methods; the names become the
-comments
-Comments explaining what the
-code does
-The names failed and you
-patched over it
-Rename; delete the comment
-Copy-pasted if branches differing
-by a constant
-You will not notice when they
-diverge
-One function parameterised by the constant, or a rule
-object
-A pattern with no reason — abstract
-factory for one product
-Pattern recall without judge‐
-ment
-Say &quot;one implementation today, so a function is
-enough; I would add the protocol at the second&quot;
-Inheritance for code reuse — Or‐
-der(DatabaseHelper)
-Weak grasp of coupling Compose: hold a repository, do not inherit one
-except Exception: pass Correctness is negotiable to
-you
-Catch the specific type, or let it propagate
-Stringly-typed states compared with
-Typos become silent bugs A StrEnum
-==
-Rule of thumb. If you would be embarrassed to open this file in a code review at your current job, the interviewer
-is having the reaction you are anticipating. Write it the way you would write it at work, just smaller — the scoring
-rubric is a code review, not a whiteboard sketch.
-370</p></section><footer><a href="../chapter-16-service-topology-and-api-design/">← Previous chapter</a><a href="../chapter-18-object-orientation-and-solid-that-matters/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+                        datetime(2026, 9, 1, tzinfo=timezone.utc),
+                        datetime(2026, 9, 8, tzinfo=timezone.utc)))</code></pre><p>CheckoutService, Order, Money and the other rules are untouched. The date window works because the clock is injected, and the SKU filter works because Order exposes its line items as a tuple.</p><p>A case it does not absorb — say so rather than bluffing. &quot;Discounts must stack in a defined order, and each one applies to the already-discounted subtotal.&quot; My loop hands every rule the original order, so discount()&#x27;s contract is wrong: it needs the running subtotal, not the gross. Every implementation changes. The honest answer is: this is a change to the seam&#x27;s contract, so I change discount(self, order: Order, at: datetime) to discount(self, order: Order, subtotal: Money, at: datetime), make CheckoutService thread the running subtotal through an explicitly ordered rule list, and accept that I touch all four rules once. Then I would name the cost — rules become order-dependent, so the pipeline order is now business-visible configura‐ tion and needs a test that pins it. Recognising which change is a two-line extension and which is a contract change is itself a senior signal; claiming a rewrite is a two-line change is not.</p><h2 id="the-red-flags-interviewers-are-actually-scoring-471">The red flags interviewers are actually scoring</h2><p>Red flag What the interviewer con‐ cludes The fix in the room Every attribute public, no invariants You have never maintained a class other people call One _private field plus a guarded mutator One 80-line method You cannot decompose under pressure Extract three named methods; the names become the comments</p><p>Comments explaining what the code does The names failed and you patched over it Rename; delete the comment</p><p>Copy-pasted if branches differing by a constant You will not notice when they diverge One function parameterised by the constant, or a rule object</p><p>A pattern with no reason — abstract factory for one product Pattern recall without judge‐ ment Say &quot;one implementation today, so a function is enough; I would add the protocol at the second&quot;</p><p>Inheritance for code reuse — Or‐ der(DatabaseHelper) Weak grasp of coupling Compose: hold a repository, do not inherit one except Exception: pass Correctness is negotiable to you Catch the specific type, or let it propagate</p><p>Stringly-typed states compared with Typos become silent bugs A StrEnum ==</p><p>Rule of thumb. If you would be embarrassed to open this file in a code review at your current job, the interviewer is having the reaction you are anticipating. Write it the way you would write it at work, just smaller — the scoring rubric is a code review, not a whiteboard sketch.</p><p>370</p></section><footer><a href="../chapter-16-service-topology-and-api-design/">← Previous chapter</a><a href="../chapter-18-object-orientation-and-solid-that-matters/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

@@ -1,481 +1,87 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 5. Neural Network Fundamentals</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 5. Neural Network Fundamentals</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=140">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-perceptron-and-the-limits-of-a-linear-boundary-162">The perceptron and the limits of a linear boundary</a><a href="#xor-the-concrete-failure-163">XOR: the concrete failure</a><a href="#stacking-layers-the-multilayer-perceptron-164">Stacking layers: the multilayer perceptron</a><a href="#universal-approximation-stated-and-then-qualified-165">Universal approximation, stated and then qualified</a><a href="#forward-propagation-as-matrix-arithmetic-166">Forward propagation as matrix arithmetic</a><a href="#output-layers-and-their-matching-losses-167">Output layers and their matching losses</a><a href="#never-softmax-then-log-168">Never softmax then log</a><a href="#the-computational-graph-and-why-reverse-mode-wins-169">The computational graph and why reverse mode wins</a><a href="#a-two-layer-forward-pass-in-numpy-170">A two-layer forward pass in NumPy</a><a href="#backpropagation-derived-for-a-two-layer-network-171">Backpropagation derived for a two-layer network</a><a href="#notation-and-forward-pass-172">Notation and forward pass</a><a href="#through-the-softmax-and-cross-entropy-173">Through the softmax and cross-entropy</a><a href="#through-the-affine-layer-174">Through the affine layer</a><a href="#through-the-activation-175">Through the activation</a><a href="#the-layer-recursion-176">The -layer recursion</a><a href="#the-cost-of-backpropagation-177">The cost of backpropagation</a><a href="#implementation-and-gradient-checking-178">Implementation and gradient checking</a><a href="#vanishing-and-exploding-gradients-179">Vanishing and exploding gradients</a><a href="#activations-derivatives-and-failure-modes-180">Activations, derivatives and failure modes</a><a href="#initialisation-from-variance-propagation-181">Initialisation from variance propagation</a><a href="#residual-connections-as-a-gradient-path-182">Residual connections as a gradient path</a><a href="#optimisers-in-practice-183">Optimisers in practice</a><a href="#the-learning-rate-184">The learning rate</a><a href="#learning-rate-range-test-185">Learning-rate range test</a><a href="#schedules-186">Schedules</a><a href="#warmup-187">Warmup</a><a href="#batch-size-188">Batch size</a><a href="#normalisation-189">Normalisation</a><a href="#why-normalisation-helps-190">Why normalisation helps</a><a href="#pre-norm-versus-post-norm-191">Pre-norm versus post-norm</a><a href="#regularisation-192">Regularisation</a><a href="#gradient-clipping-193">Gradient clipping</a><a href="#hyperparameter-search-194">Hyperparameter search</a><a href="#ten-fundamentals-questions-195">Ten fundamentals questions</a><a href="#chapter-5-checklist-196">Chapter 5 checklist</a></nav></details></aside><article><section id="page-140"><small>Page 140</small><p>Chapter 5. Neural Network Fundamentals
-Chapter 5. Neural Network Fundamentals
-This chapter builds a neural network from the smallest thing that learns — a single linear threshold unit — up
-to a trained multilayer network, and it does so in the order an interviewer will walk you through it. This part
-covers the forward half: what a perceptron can and cannot represent, why stacking affine maps with non-
-linearities between them changes the function class, what universal approximation actually promises, the
-shape and FLOP arithmetic of a forward pass, the output-layer and loss pairings you are expected to imple‐
-ment without a library, and the computational graph that makes automatic differentiation possible. It is graded
-because almost every deeper topic in the loop — attention, normalisation, quantisation, memory budgeting for
-a training run — is an application of the arithmetic here. Candidates who can state shapes at every step and
-derive a fused loss from scratch pass; candidates who can only name layers do not.
-</p><h3 id="the-perceptron-and-the-limits-of-a-linear-boundary-162">The perceptron and the limits of a linear boundary</h3><p>
-A perceptron maps an input vector threshold:
-to a binary label using a single affine function followed by a
-Here perplane is the weight vector, the bias, and labels are . The decision boundary is the hy‐
-, so the model can express exactly the set of half-space classifiers, nothing more.
-Training uses the mistake-driven update: iterate over examples, and whenever whenever the example is misclassified or exactly on the boundary — apply
-— that is,
-, which
-with learning rate . This is stochastic gradient descent on the hinge-like loss is why the update only fires on mistakes: the loss is exactly zero and flat elsewhere.
-The convergence guarantee is worth deriving because interviewers use it to check whether you can reason
-about margins. Assume the data is linearly separable: there exists with and for
-all , and every input satisfies . Set , , , and let be the weight vector after mis‐
-takes. Each mistake moves the weight vector along the true direction by at least the margin:
-so after mistakes . At the same time the squared length grows slowly, because a mistake means
-:
-so . Cauchy–Schwarz gives , hence and
-140</p></section><section id="page-141"><small>Page 141</small><p>Chapter 5. Neural Network Fundamentals
-The mistake count is independent of the dimension and of the number of examples; it depends only on the
-margin relative to the data scale. That is a genuinely strong result — and it is also the whole trap, because it
-assumes separability.
-</p><h3 id="xor-the-concrete-failure-163">XOR: the concrete failure</h3><p>
-Take the four points of XOR: , , , . Suppose some classifies them,
-with positive score for label 1 and non-positive for label 0. The two positive points give
-Adding them yields . The two negative points give and ; adding those
-yields . The two conclusions contradict each other, so no linear threshold unit represents XOR.
-Note what the proof used: only convexity of half-spaces and the fact that the two classes&#x27; convex hulls intersect
-at $(0.5, 0.5)$. Any dataset whose class hulls overlap is unreachable for a linear model, and XOR is just the
-two-dimensional minimum example.
-The fix is a hidden layer that changes the representation before the linear decision. With two threshold units,
-let (logical OR) and (logical AND). In the plane the four
-inputs collapse to three points and the classes are now linearly separable: solves it. The hid‐
-den layer did not add capacity by being &quot;bigger&quot;; it added capacity by producing a new coordinate system in
-which a linear boundary suffices. That is the entire motivation for depth, and it is why the perceptron belongs
-in this chapter as a design argument rather than as history.
-Interview probe. Your linear model is stuck at 50 percent accuracy on a balanced binary task and the loss has
-plateaued. How do you tell whether this is an optimisation problem or a representation problem? Strong answer.
-Check separability of the training set directly: fit the linear model to a tiny subsample it should be able to
-memorise. If it cannot drive training loss towards zero on 20 points, the hypothesis class is the constraint, not the
-optimiser. Then add one hidden layer with a non-linearity and confirm the same subsample is now memorised.
-Also inspect whether the useful signal is an interaction of features — XOR-like structure — which a linear model
-can only capture if you hand-engineer the product feature. Red flag. Candidate reaches for a lower learning rate,
-more epochs or a different optimiser without ever testing whether the target function is inside the model&#x27;s reach.
-</p><h3 id="stacking-layers-the-multilayer-perceptron-164">Stacking layers: the multilayer perceptron</h3><p>
-A multilayer perceptron (MLP) alternates affine transformations with elementwise non-linearities. With
-and layers:
-Shapes, stated once and never left implicit again: for a single example, , , ,
-so the pre-activation and . The non-linearity acts elementwise, so it does
-not change shape. The final layer usually omits and emits logits that a loss interprets.
-Why is essential? Remove it and compose two layers:
-The result is again affine, with effective weight and effective bias in . Induction extends
-this to any depth: a stack of linear layers computes a single linear map. Depth without non-linearity buys
-nothing in expressiveness. It does change one thing — the rank of the effective matrix is bounded by , so
-141</p></section><section id="page-142"><small>Page 142</small><p>Chapter 5. Neural Network Fundamentals
-a narrow linear layer is a low-rank bottleneck, which is exactly the mechanism LoRA exploits — but the
-function class remains linear, and no amount of training escapes it.
-</p><h3 id="universal-approximation-stated-and-then-qualified-165">Universal approximation, stated and then qualified</h3><p>
-The universal approximation theorem, in the form worth quoting: let be a continuous function on a
-compact set and let be a non-polynomial continuous activation. Then for any there exist a
-width , weights , and such that the single-hidden-layer network
-satisfies .
-Now the qualifications, which are the actual interview content:
-•
-•
-•
-It is an existence statement about , with no bound. For a general Lipschitz target in dimensions, the
-width needed to reach error can scale like — the curse of dimensionality in its rawest form. &quot;One
-hidden layer suffices&quot; and &quot;one hidden layer is practical&quot; are different claims.
-It says nothing about learnability. It asserts that a parameter setting exists, not that gradient descent from a
-random initialisation reaches it, nor that the loss surface is navigable.
-It says nothing about generalisation. Approximation is on the training domain; the theorem is silent about
-a held-out sample.
-•
-It requires compactness and continuity. Discontinuous targets and unbounded domains need care.
-The practical reason depth beats width is compositional. Real targets factor as compositions of simpler
-functions — edges, then textures, then parts, then objects; characters, then tokens, then phrases, then syntax.
-A depth- network expresses composition natively: layer builds its features from layer &#x27;s features, so a
-feature computed once is reused by every downstream unit. A shallow network must re-express each com‐
-posed feature from raw inputs, paying for it in width every time it is needed. The piecewise-linear view
-sharpens this: with a piecewise-linear activation, each layer folds the input space, and the number of linear
-regions a network can carve grows exponentially in depth but only polynomially in width. Depth converts
-multiplication of representational capacity into addition of parameters.
-Interview probe. A colleague argues that since a single hidden layer is a universal approximator, deep networks
-are just an engineering fashion. What is wrong with the argument? Strong answer. The theorem is about exist‐
-ence at unbounded width, not about parameter efficiency, optimisation or generalisation. For compositional
-targets, depth reuses intermediate features, so the parameter count needed for a given error can be exponentially
-smaller than for a shallow network. Separately, the shallow construction is not something SGD is known to find.
-Universality is a lower bound on the hypothesis class, not a statement about the learning algorithm. Red flag.
-Candidate defends depth purely with &quot;it works better empirically&quot; and cannot name the compositional or region-
-counting argument, or believes the theorem guarantees a training procedure will succeed.
-</p><h3 id="forward-propagation-as-matrix-arithmetic-166">Forward propagation as matrix arithmetic</h3><p>
-Batch the computation. With batch size , stack examples as rows: . Then
-with and the bias broadcast down the rows. The row-major convention matches every frame‐
-work&#x27;s nn.Linear, which stores weight as (d_out, d_in) and computes x @ W.T + b.
-142</p></section><section id="page-143"><small>Page 143</small><p>Chapter 5. Neural Network Fundamentals
-multiply-accumulate operations, and the accepted
-FLOP count. The matmul performs convention counts a multiply-accumulate as 2 FLOPs:
-Bias addition and the activation contribute over layers, and noting that the parameter count of layer fies the rule every candidate should have memorised:
-, negligible when is is in the hundreds or more. Summing
-, the whole network satis‐
-where is the total parameter count. The backward pass costs roughly twice the forward pass — one matmul
-for the gradient with respect to the input and one for the gradient with respect to the weights — so a full
-training step is about FLOPs per example.
-A concrete network. Take .
-•
-•
-•
-•
-Layer 1: weights plus $1024$ biases $= 803{,}840$.
-Layer 2: plus $1024$ $= 1{,}049{,}600$.
-Layer 3: plus $10$ $= 10{,}250$.
-Total $P = 1{,}863{,}690$, dominated by the two 0.1 percent.
-products; biases are $2058$ of the total, about
-In fp32 the weights occupy MFLOP, matching the rule.
-MB. Forward FLOPs per example
-Activation memory. Training must retain, for every layer, whatever the backward pass needs — typically the
-layer input and often the pre-activation. Per example that is roughly stored
-floats, so activation memory is about bytes. Set that equal to parameter memory to find the
-crossover batch size:
-Above a batch of a few hundred, activations dominate parameters — and at activations are about 80
-MB against 7.45 MB of weights, an order of magnitude more. This is why &quot;how big is the model&quot; is the wrong
-first question when a training job runs out of memory; the right question is what the batch size and the stored-
-activation width are.
-Interview probe. Training a modest MLP OOMs at batch size 2048 but runs at 256, even though the weights are
-only a few megabytes. Explain, and give two fixes with their costs. Strong answer. Parameter memory is inde‐
-pendent of batch size; activation memory scales linearly with it, and above a crossover of roughly parameters
-divided by summed layer widths, activations dominate. Fixes: gradient accumulation over micro-batches keeps
-the effective batch size while capping stored activations, at no FLOP cost but more optimiser-step latency;
-activation checkpointing stores only layer boundaries and recomputes the rest in the backward pass, trading
-roughly 30 percent more compute for a large memory reduction. Red flag. Candidate proposes reducing model
-width first, or claims that the optimiser state is the dominant term without checking that it scales with parameters
-rather than with batch size.
-Two further practical points. First, small-batch layers are memory-bandwidth-bound, not compute-bound: a
-matmul moves about bytes for FLOPs, so arithmetic intensity grows with —
-this is why inference at batch size 1 leaves accelerators idle. Second, parameter counts hide nothing in an MLP
-143</p></section><section id="page-144"><small>Page 144</small><p>Chapter 5. Neural Network Fundamentals
-but hide a great deal in a transformer, where sequence-length-quadratic terms appear outside the parameter
-budget.
-</p><h3 id="output-layers-and-their-matching-losses-167">Output layers and their matching losses</h3><p>
-The output layer is a modelling decision that fixes the loss, because the loss should be the negative log-
-likelihood of the distribution the output layer parameterises.
-Task Output layer Loss Fused implementation Gradient with re‐
-spect to logits
-Real-valued re‐
-gression
-Linear, one unit per
-target
-Squared error, Gaussian
-likelihood with fixed vari‐
-ance
-none needed prediction minus tar‐
-get
-Heavy-tailed re‐
-gression
-Linear Huber or absolute error none needed clipped residual
-Binary classifica‐
-tion
-Linear, one logit Binary cross-entropy,
-Bernoulli likelihood
-binary cross-entropy with logits sigmoid of logit
-minus label
-Multi-class, one
-label
-Linear, K logits Categorical cross-entropy softmax cross-entropy, or log-
-softmax plus negative log-likeli‐
-hood
-softmax probability
-minus one-hot label
-Multi-label, K in‐
-dependent tags
-Linear, K logits Sum of K binary cross-en‐
-tropies
-binary cross-entropy with logits elementwise sigmoid
-minus label
-Ordinal or
-counts
-Linear, then Pois‐
-son rate via expo‐
-nential
-Poisson negative log-likeli‐
-hood
-log-domain formulation predicted rate minus
-count
-The striking pattern in the last column: for every canonical pairing the gradient of the loss with respect to the
-logits is prediction minus target. That is not a coincidence — it is the property of matching a generalised linear
-model&#x27;s canonical link to its exponential-family likelihood, and it is the cleanest thing to say when an
-interviewer asks why these pairings are standard.
-</p><h3 id="never-softmax-then-log-168">Never softmax then log</h3><p>
-For logits and true class , the categorical cross-entropy is
-Computing the softmax first and then taking the logarithm is two failures in one. If some overflows to infinity and the whole vector becomes NaN. If the true class has low probability,
-is large,
-underflows to exactly zero in fp32 once the gap exceeds about 88, and is , so the loss is infinite even
-though the fused expression gives a perfectly finite value near the logit gap. The fix is the log-sum-exp shift
-with :
-144</p></section><section id="page-145"><small>Page 145</small><p>Chapter 5. Neural Network Fundamentals
-Every exponent is now at most zero, so nothing overflows, and at least one term equals one, so the sum is at
-least one and the logarithm is finite. The fused loss is stable across the whole
-logit range, and its gradient possibly tiny probability.
-(softmax minus one-hot) is computed directly, avoiding a division by a
-The binary case has the same structure. Starting from gives and substituting
-, which overflows for very negative. Rewriting
-covers that branch, and the two branches combine into the standard stable
-the log term as form:
-The exponent is never positive, so this never overflows. This is exactly what bin‐
-ary_cross_entropy_with_logits implements, and it is why passing already-sigmoided probabilities into a
-plain BCE is a bug an interviewer will look for.
-Interview probe. A model trains fine for an hour then the loss goes to NaN. Where do you look first? Strong an‐
-swer. First distinguish a forward-pass numerical failure from an exploding gradient. Check whether the logits grew
-without bound, which happens when a separable subset lets the model push confidence up indefinitely; then
-check whether the loss was computed with a fused log-sum-exp path or with an explicit softmax followed by a
-log, which produces infinities from underflowed probabilities. Log the maximum absolute logit and the gradient
-norm per step; if the logit magnitude drifts up before the NaN, it is a loss-numerics or a missing-clipping problem,
-not corrupted data. Red flag. Candidate immediately lowers the learning rate and restarts without instrumenting
-logits and gradient norms, or claims fp32 cannot underflow.
-</p><h3 id="the-computational-graph-and-why-reverse-mode-wins-169">The computational graph and why reverse mode wins</h3><p>
-A forward pass is a directed acyclic graph whose nodes are intermediate values and whose edges are primitive
-operations, each with a known local derivative. Building the graph is what makes automatic differentiation
-mechanical: differentiate each primitive once, then apply the chain rule along the graph.
-145</p></section><section id="page-146"><small>Page 146</small><p>Chapter 5. Neural Network Fundamentals
-X batch B by 784
-W1 1024 by 784 b1 length 1024
-Z1 equals X times W1t
-plus b1
-H1 equals phi of Z1
-W2 10 by 1024 b2 length 10
-Z2 equals H1 times W2t
-plus b2
-Y labels length B
-Loss scalar softmax
-cross entropy
-. Every
-Figure 5.1 — The computational graph and why reverse mode wins
-Treat the network as a function with Jacobian , decomposed into primitive steps so that
-. Matrix products are associative, and the association order is the entire difference between the
-two modes.
-Forward mode evaluates for a chosen direction by multiplying right to left: intermediate is a vector, cost is a small constant times one forward evaluation, and no intermediate values
-need storing. But recovering all of needs such passes, one per input coordinate.
-Reverse mode evaluates for a chosen output direction . Again every intermediate is a vector, but recovering all of coordinate — and it must retain the forward intermediates, because each by multiplying left to right:
-passes, one per output
-needs depends on them.
-Property Forward mode Reverse mode
-Natural product Jacobian times vector vector times Jacobian
-Passes for full Jacobian one per input one per output
-Time for a scalar loss with P parameters proportional to P forward passes about two to four forward passes
-Extra memory negligible stores forward intermediates
-Best when few inputs, many outputs many inputs, one scalar output
-Training a network is the extreme case of the second column: is millions to billions, because the
-loss is a scalar. One reverse pass with yields the entire gradient at a cost of a small multiple of the
-forward pass, whereas forward mode would need one pass per parameter. Reverse mode buys that time with
-memory, which is precisely the activation-memory budget computed above, and which is why activation
-checkpointing exists as a lever.
-146</p></section><section id="page-147"><small>Page 147</small><p>Chapter 5. Neural Network Fundamentals
-Interview probe. When would you actually reach for forward-mode differentiation in a machine learning system?
-Strong answer. When the number of inputs being differentiated is small relative to outputs: directional derivatives
-for a Jacobian-vector product in a Hessian-vector calculation, sensitivity of many outputs to a handful of hyper‐
-parameters, or per-example Jacobians of a small physics parameterisation. Hessian-vector products are the clean
-example, computed as forward-over-reverse, which costs a constant number of passes rather than one per para‐
-meter. Red flag. Candidate says forward mode is simply obsolete, or cannot state that the choice depends on the
-ratio of input to output dimension.
-</p><h3 id="a-two-layer-forward-pass-in-numpy-170">A two-layer forward pass in NumPy</h3><p>
-Everything above, in code, with shapes asserted at every step. This is the object the next part differentiates.
-import numpy as np
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 5. Neural Network Fundamentals</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 5. Neural Network Fundamentals</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=140">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#the-perceptron-and-the-limits-of-a-linear-boundary-162">The perceptron and the limits of a linear boundary</a><a data-depth="2" href="#xor-the-concrete-failure-163">XOR: the concrete failure</a><a data-depth="1" href="#stacking-layers-the-multilayer-perceptron-164">Stacking layers: the multilayer perceptron</a><a data-depth="1" href="#universal-approximation-stated-and-then-qualified-165">Universal approximation, stated and then qualified</a><a data-depth="1" href="#forward-propagation-as-matrix-arithmetic-166">Forward propagation as matrix arithmetic</a><a data-depth="1" href="#output-layers-and-their-matching-losses-167">Output layers and their matching losses</a><a data-depth="2" href="#never-softmax-then-log-168">Never softmax then log</a><a data-depth="1" href="#the-computational-graph-and-why-reverse-mode-wins-169">The computational graph and why reverse mode wins</a><a data-depth="1" href="#a-two-layer-forward-pass-in-numpy-170">A two-layer forward pass in NumPy</a><a data-depth="1" href="#backpropagation-derived-for-a-two-layer-network-171">Backpropagation derived for a two-layer network</a><a data-depth="2" href="#notation-and-forward-pass-172">Notation and forward pass</a><a data-depth="2" href="#through-the-softmax-and-cross-entropy-173">Through the softmax and cross-entropy</a><a data-depth="2" href="#through-the-affine-layer-174">Through the affine layer</a><a data-depth="2" href="#through-the-activation-175">Through the activation</a><a data-depth="2" href="#the-layer-recursion-176">The -layer recursion</a><a data-depth="1" href="#the-cost-of-backpropagation-177">The cost of backpropagation</a><a data-depth="1" href="#implementation-and-gradient-checking-178">Implementation and gradient checking</a><a data-depth="1" href="#vanishing-and-exploding-gradients-179">Vanishing and exploding gradients</a><a data-depth="1" href="#activations-derivatives-and-failure-modes-180">Activations, derivatives and failure modes</a><a data-depth="1" href="#initialisation-from-variance-propagation-181">Initialisation from variance propagation</a><a data-depth="1" href="#residual-connections-as-a-gradient-path-182">Residual connections as a gradient path</a><a data-depth="1" href="#optimisers-in-practice-183">Optimisers in practice</a><a data-depth="1" href="#the-learning-rate-184">The learning rate</a><a data-depth="2" href="#learning-rate-range-test-185">Learning-rate range test</a><a data-depth="2" href="#schedules-186">Schedules</a><a data-depth="2" href="#warmup-187">Warmup</a><a data-depth="1" href="#batch-size-188">Batch size</a><a data-depth="1" href="#normalisation-189">Normalisation</a><a data-depth="2" href="#why-normalisation-helps-190">Why normalisation helps</a><a data-depth="2" href="#pre-norm-versus-post-norm-191">Pre-norm versus post-norm</a><a data-depth="1" href="#regularisation-192">Regularisation</a><a data-depth="1" href="#gradient-clipping-193">Gradient clipping</a><a data-depth="1" href="#hyperparameter-search-194">Hyperparameter search</a><a data-depth="1" href="#ten-fundamentals-questions-195">Ten fundamentals questions</a><a data-depth="1" href="#chapter-5-checklist-196">Chapter 5 checklist</a></nav></details></aside><article><section id="page-140"><small>Page 140</small><p>Chapter 5. Neural Network Fundamentals</p><p>Chapter 5. Neural Network Fundamentals</p><p>This chapter builds a neural network from the smallest thing that learns — a single linear threshold unit — up to a trained multilayer network, and it does so in the order an interviewer will walk you through it. This part covers the forward half: what a perceptron can and cannot represent, why stacking affine maps with non- linearities between them changes the function class, what universal approximation actually promises, the shape and FLOP arithmetic of a forward pass, the output-layer and loss pairings you are expected to imple‐ ment without a library, and the computational graph that makes automatic differentiation possible. It is graded because almost every deeper topic in the loop — attention, normalisation, quantisation, memory budgeting for a training run — is an application of the arithmetic here. Candidates who can state shapes at every step and derive a fused loss from scratch pass; candidates who can only name layers do not.</p><h2 id="the-perceptron-and-the-limits-of-a-linear-boundary-162">The perceptron and the limits of a linear boundary</h2><p>A perceptron maps an input vector threshold: to a binary label using a single affine function followed by a Here perplane is the weight vector, the bias, and labels are . The decision boundary is the hy‐ , so the model can express exactly the set of half-space classifiers, nothing more. Training uses the mistake-driven update: iterate over examples, and whenever whenever the example is misclassified or exactly on the boundary — apply — that is,</p><p>, which with learning rate . This is stochastic gradient descent on the hinge-like loss is why the update only fires on mistakes: the loss is exactly zero and flat elsewhere. The convergence guarantee is worth deriving because interviewers use it to check whether you can reason about margins. Assume the data is linearly separable: there exists with and for all , and every input satisfies . Set , , , and let be the weight vector after mis‐ takes. Each mistake moves the weight vector along the true direction by at least the margin: so after mistakes . At the same time the squared length grows slowly, because a mistake means :</p><p>so . Cauchy–Schwarz gives , hence and</p><p>140</p></section><section id="page-141"><small>Page 141</small><p>Chapter 5. Neural Network Fundamentals The mistake count is independent of the dimension and of the number of examples; it depends only on the margin relative to the data scale. That is a genuinely strong result — and it is also the whole trap, because it assumes separability.</p><h3 id="xor-the-concrete-failure-163">XOR: the concrete failure</h3><p>Take the four points of XOR: , , , . Suppose some classifies them, with positive score for label 1 and non-positive for label 0. The two positive points give</p><p>Adding them yields . The two negative points give and ; adding those yields . The two conclusions contradict each other, so no linear threshold unit represents XOR. Note what the proof used: only convexity of half-spaces and the fact that the two classes&#x27; convex hulls intersect at $(0.5, 0.5)$. Any dataset whose class hulls overlap is unreachable for a linear model, and XOR is just the two-dimensional minimum example.</p><p>The fix is a hidden layer that changes the representation before the linear decision. With two threshold units, let (logical OR) and (logical AND). In the plane the four inputs collapse to three points and the classes are now linearly separable: solves it. The hid‐ den layer did not add capacity by being &quot;bigger&quot;; it added capacity by producing a new coordinate system in which a linear boundary suffices. That is the entire motivation for depth, and it is why the perceptron belongs in this chapter as a design argument rather than as history.</p><p>Interview probe. Your linear model is stuck at 50 percent accuracy on a balanced binary task and the loss has plateaued. How do you tell whether this is an optimisation problem or a representation problem? Strong answer. Check separability of the training set directly: fit the linear model to a tiny subsample it should be able to memorise. If it cannot drive training loss towards zero on 20 points, the hypothesis class is the constraint, not the optimiser. Then add one hidden layer with a non-linearity and confirm the same subsample is now memorised. Also inspect whether the useful signal is an interaction of features — XOR-like structure — which a linear model can only capture if you hand-engineer the product feature. Red flag. Candidate reaches for a lower learning rate, more epochs or a different optimiser without ever testing whether the target function is inside the model&#x27;s reach.</p><h2 id="stacking-layers-the-multilayer-perceptron-164">Stacking layers: the multilayer perceptron</h2><p>A multilayer perceptron (MLP) alternates affine transformations with elementwise non-linearities. With and layers: Shapes, stated once and never left implicit again: for a single example, , , , so the pre-activation and . The non-linearity acts elementwise, so it does not change shape. The final layer usually omits and emits logits that a loss interprets. Why is essential? Remove it and compose two layers: The result is again affine, with effective weight and effective bias in . Induction extends this to any depth: a stack of linear layers computes a single linear map. Depth without non-linearity buys nothing in expressiveness. It does change one thing — the rank of the effective matrix is bounded by , so 141</p></section><section id="page-142"><small>Page 142</small><p>Chapter 5. Neural Network Fundamentals</p><p>a narrow linear layer is a low-rank bottleneck, which is exactly the mechanism LoRA exploits — but the function class remains linear, and no amount of training escapes it.</p><h2 id="universal-approximation-stated-and-then-qualified-165">Universal approximation, stated and then qualified</h2><p>The universal approximation theorem, in the form worth quoting: let be a continuous function on a compact set and let be a non-polynomial continuous activation. Then for any there exist a width , weights , and such that the single-hidden-layer network satisfies .</p><p>Now the qualifications, which are the actual interview content:</p><p>•</p><p>•</p><p>• It is an existence statement about , with no bound. For a general Lipschitz target in dimensions, the width needed to reach error can scale like — the curse of dimensionality in its rawest form. &quot;One hidden layer suffices&quot; and &quot;one hidden layer is practical&quot; are different claims. It says nothing about learnability. It asserts that a parameter setting exists, not that gradient descent from a random initialisation reaches it, nor that the loss surface is navigable. It says nothing about generalisation. Approximation is on the training domain; the theorem is silent about a held-out sample. • It requires compactness and continuity. Discontinuous targets and unbounded domains need care.</p><p>The practical reason depth beats width is compositional. Real targets factor as compositions of simpler functions — edges, then textures, then parts, then objects; characters, then tokens, then phrases, then syntax. A depth- network expresses composition natively: layer builds its features from layer &#x27;s features, so a feature computed once is reused by every downstream unit. A shallow network must re-express each com‐ posed feature from raw inputs, paying for it in width every time it is needed. The piecewise-linear view sharpens this: with a piecewise-linear activation, each layer folds the input space, and the number of linear regions a network can carve grows exponentially in depth but only polynomially in width. Depth converts multiplication of representational capacity into addition of parameters.</p><p>Interview probe. A colleague argues that since a single hidden layer is a universal approximator, deep networks are just an engineering fashion. What is wrong with the argument? Strong answer. The theorem is about exist‐ ence at unbounded width, not about parameter efficiency, optimisation or generalisation. For compositional targets, depth reuses intermediate features, so the parameter count needed for a given error can be exponentially smaller than for a shallow network. Separately, the shallow construction is not something SGD is known to find. Universality is a lower bound on the hypothesis class, not a statement about the learning algorithm. Red flag. Candidate defends depth purely with &quot;it works better empirically&quot; and cannot name the compositional or region- counting argument, or believes the theorem guarantees a training procedure will succeed.</p><h2 id="forward-propagation-as-matrix-arithmetic-166">Forward propagation as matrix arithmetic</h2><p>Batch the computation. With batch size , stack examples as rows: . Then with and the bias broadcast down the rows. The row-major convention matches every frame‐ work&#x27;s nn.Linear, which stores weight as (d_out, d_in) and computes x @ W.T + b.</p><p>142</p></section><section id="page-143"><small>Page 143</small><p>Chapter 5. Neural Network Fundamentals</p><p>multiply-accumulate operations, and the accepted FLOP count. The matmul performs convention counts a multiply-accumulate as 2 FLOPs: Bias addition and the activation contribute over layers, and noting that the parameter count of layer fies the rule every candidate should have memorised: , negligible when is is in the hundreds or more. Summing , the whole network satis‐ where is the total parameter count. The backward pass costs roughly twice the forward pass — one matmul for the gradient with respect to the input and one for the gradient with respect to the weights — so a full training step is about FLOPs per example. A concrete network. Take .</p><p>• • • • Layer 1: weights plus $1024$ biases $= 803{,}840$. Layer 2: plus $1024$ $= 1{,}049{,}600$. Layer 3: plus $10$ $= 10{,}250$. Total $P = 1{,}863{,}690$, dominated by the two 0.1 percent. products; biases are $2058$ of the total, about In fp32 the weights occupy MFLOP, matching the rule. MB. Forward FLOPs per example</p><p>Activation memory. Training must retain, for every layer, whatever the backward pass needs — typically the layer input and often the pre-activation. Per example that is roughly stored floats, so activation memory is about bytes. Set that equal to parameter memory to find the crossover batch size: Above a batch of a few hundred, activations dominate parameters — and at activations are about 80 MB against 7.45 MB of weights, an order of magnitude more. This is why &quot;how big is the model&quot; is the wrong first question when a training job runs out of memory; the right question is what the batch size and the stored- activation width are.</p><p>Interview probe. Training a modest MLP OOMs at batch size 2048 but runs at 256, even though the weights are only a few megabytes. Explain, and give two fixes with their costs. Strong answer. Parameter memory is inde‐ pendent of batch size; activation memory scales linearly with it, and above a crossover of roughly parameters divided by summed layer widths, activations dominate. Fixes: gradient accumulation over micro-batches keeps the effective batch size while capping stored activations, at no FLOP cost but more optimiser-step latency; activation checkpointing stores only layer boundaries and recomputes the rest in the backward pass, trading roughly 30 percent more compute for a large memory reduction. Red flag. Candidate proposes reducing model width first, or claims that the optimiser state is the dominant term without checking that it scales with parameters rather than with batch size.</p><p>Two further practical points. First, small-batch layers are memory-bandwidth-bound, not compute-bound: a matmul moves about bytes for FLOPs, so arithmetic intensity grows with — this is why inference at batch size 1 leaves accelerators idle. Second, parameter counts hide nothing in an MLP</p><p>143</p></section><section id="page-144"><small>Page 144</small><p>Chapter 5. Neural Network Fundamentals</p><p>but hide a great deal in a transformer, where sequence-length-quadratic terms appear outside the parameter budget.</p><h2 id="output-layers-and-their-matching-losses-167">Output layers and their matching losses</h2><p>The output layer is a modelling decision that fixes the loss, because the loss should be the negative log- likelihood of the distribution the output layer parameterises. Task Output layer Loss Fused implementation Gradient with re‐ spect to logits</p><p>Real-valued re‐ gression Linear, one unit per target Squared error, Gaussian likelihood with fixed vari‐ ance none needed prediction minus tar‐ get</p><p>Heavy-tailed re‐ gression Linear Huber or absolute error none needed clipped residual Binary classifica‐ tion Linear, one logit Binary cross-entropy, Bernoulli likelihood binary cross-entropy with logits sigmoid of logit minus label</p><p>Multi-class, one label Linear, K logits Categorical cross-entropy softmax cross-entropy, or log- softmax plus negative log-likeli‐ hood softmax probability minus one-hot label</p><p>Multi-label, K in‐ dependent tags Linear, K logits Sum of K binary cross-en‐ tropies binary cross-entropy with logits elementwise sigmoid minus label</p><p>Ordinal or counts Linear, then Pois‐ son rate via expo‐ nential Poisson negative log-likeli‐ hood log-domain formulation predicted rate minus count</p><p>The striking pattern in the last column: for every canonical pairing the gradient of the loss with respect to the logits is prediction minus target. That is not a coincidence — it is the property of matching a generalised linear model&#x27;s canonical link to its exponential-family likelihood, and it is the cleanest thing to say when an interviewer asks why these pairings are standard.</p><h3 id="never-softmax-then-log-168">Never softmax then log</h3><p>For logits and true class , the categorical cross-entropy is Computing the softmax first and then taking the logarithm is two failures in one. If some overflows to infinity and the whole vector becomes NaN. If the true class has low probability, is large, underflows to exactly zero in fp32 once the gap exceeds about 88, and is , so the loss is infinite even though the fused expression gives a perfectly finite value near the logit gap. The fix is the log-sum-exp shift with :</p><p>144</p></section><section id="page-145"><small>Page 145</small><p>Chapter 5. Neural Network Fundamentals</p><p>Every exponent is now at most zero, so nothing overflows, and at least one term equals one, so the sum is at least one and the logarithm is finite. The fused loss is stable across the whole logit range, and its gradient possibly tiny probability. (softmax minus one-hot) is computed directly, avoiding a division by a The binary case has the same structure. Starting from gives and substituting , which overflows for very negative. Rewriting covers that branch, and the two branches combine into the standard stable the log term as form: The exponent is never positive, so this never overflows. This is exactly what bin‐ ary_cross_entropy_with_logits implements, and it is why passing already-sigmoided probabilities into a plain BCE is a bug an interviewer will look for.</p><p>Interview probe. A model trains fine for an hour then the loss goes to NaN. Where do you look first? Strong an‐ swer. First distinguish a forward-pass numerical failure from an exploding gradient. Check whether the logits grew without bound, which happens when a separable subset lets the model push confidence up indefinitely; then check whether the loss was computed with a fused log-sum-exp path or with an explicit softmax followed by a log, which produces infinities from underflowed probabilities. Log the maximum absolute logit and the gradient norm per step; if the logit magnitude drifts up before the NaN, it is a loss-numerics or a missing-clipping problem, not corrupted data. Red flag. Candidate immediately lowers the learning rate and restarts without instrumenting logits and gradient norms, or claims fp32 cannot underflow.</p><h2 id="the-computational-graph-and-why-reverse-mode-wins-169">The computational graph and why reverse mode wins</h2><p>A forward pass is a directed acyclic graph whose nodes are intermediate values and whose edges are primitive operations, each with a known local derivative. Building the graph is what makes automatic differentiation mechanical: differentiate each primitive once, then apply the chain rule along the graph.</p><p>145</p></section><section id="page-146"><small>Page 146</small><p>Chapter 5. Neural Network Fundamentals</p><p>X batch B by 784 W1 1024 by 784 b1 length 1024 Z1 equals X times W1t plus b1</p><p>H1 equals phi of Z1 W2 10 by 1024 b2 length 10 Z2 equals H1 times W2t plus b2 Y labels length B</p><p>Loss scalar softmax cross entropy</p><p>. Every Figure 5.1 — The computational graph and why reverse mode wins Treat the network as a function with Jacobian , decomposed into primitive steps so that . Matrix products are associative, and the association order is the entire difference between the two modes. Forward mode evaluates for a chosen direction by multiplying right to left: intermediate is a vector, cost is a small constant times one forward evaluation, and no intermediate values need storing. But recovering all of needs such passes, one per input coordinate. Reverse mode evaluates for a chosen output direction . Again every intermediate is a vector, but recovering all of coordinate — and it must retain the forward intermediates, because each by multiplying left to right: passes, one per output needs depends on them. Property Forward mode Reverse mode Natural product Jacobian times vector vector times Jacobian Passes for full Jacobian one per input one per output Time for a scalar loss with P parameters proportional to P forward passes about two to four forward passes Extra memory negligible stores forward intermediates Best when few inputs, many outputs many inputs, one scalar output Training a network is the extreme case of the second column: is millions to billions, because the loss is a scalar. One reverse pass with yields the entire gradient at a cost of a small multiple of the forward pass, whereas forward mode would need one pass per parameter. Reverse mode buys that time with memory, which is precisely the activation-memory budget computed above, and which is why activation checkpointing exists as a lever.</p><p>146</p></section><section id="page-147"><small>Page 147</small><p>Chapter 5. Neural Network Fundamentals</p><p>Interview probe. When would you actually reach for forward-mode differentiation in a machine learning system? Strong answer. When the number of inputs being differentiated is small relative to outputs: directional derivatives for a Jacobian-vector product in a Hessian-vector calculation, sensitivity of many outputs to a handful of hyper‐ parameters, or per-example Jacobians of a small physics parameterisation. Hessian-vector products are the clean example, computed as forward-over-reverse, which costs a constant number of passes rather than one per para‐ meter. Red flag. Candidate says forward mode is simply obsolete, or cannot state that the choice depends on the ratio of input to output dimension.</p><h2 id="a-two-layer-forward-pass-in-numpy-170">A two-layer forward pass in NumPy</h2><p>Everything above, in code, with shapes asserted at every step. This is the object the next part differentiates.</p><pre class="fde-code"><code>import numpy as np
+
 def relu(z: np.ndarray) -&gt; np.ndarray:
-return np.maximum(z, 0.0)
+    return np.maximum(z, 0.0)
+
 def log_softmax(logits: np.ndarray) -&gt; np.ndarray:
-&quot;&quot;&quot;Stable log-softmax over the last axis. logits: (B, K) -&gt; (B, K).&quot;&quot;&quot;
-shift = logits- logits.max(axis=1, keepdims=True) return shift- np.log(np.exp(shift).sum(axis=1, keepdims=True))
-# (B, K), max entry 0
+    &quot;&quot;&quot;Stable log-softmax over the last axis. logits: (B, K) -&gt; (B, K).&quot;&quot;&quot;</code></pre><p>shift = logits- logits.max(axis=1, keepdims=True) return shift- np.log(np.exp(shift).sum(axis=1, keepdims=True))</p><pre class="fde-code"><code>                                                                # (B, K), max entry 0
+
 class TwoLayerMLP:
-def __init__(self, d_in: int, d_hidden: int, d_out: int, seed: int = 0) -&gt; None:
-rng = np.random.default_rng(seed)
-# He-style scaling; part b of this chapter derives why the fan-in factor matters.
-self.W1 = rng.normal(0.0, np.sqrt(2.0 / d_in), size=(d_hidden, d_in))
-self.b1 = np.zeros(d_hidden)
-self.W2 = rng.normal(0.0, np.sqrt(2.0 / d_hidden), size=(d_out, d_hidden))
-self.b2 = np.zeros(d_out)
-def forward(self, X: np.ndarray) -&gt; dict[str, np.ndarray]:
-B, d_in= X.shape
-assert d_in== self.W1.shape[1]
-Z1 = X @ self.W1.T + self.b1 H1 = relu(Z1) Z2 = H1 @ self.W2.T + self.b2 return {&quot;X&quot;: X, &quot;Z1&quot;: Z1, &quot;H1&quot;: H1, &quot;Z2&quot;: Z2}
-# (B, d_in) x (d_in, d_hidden) -&gt; (B, d_hidden)
-# (B, d_hidden)
-# (B, d_hidden) x (d_hidden, d_out) -&gt; (B, d_out)
-def loss(self, cache: dict[str, np.ndarray], y: np.ndarray) -&gt; float:
-&quot;&quot;&quot;Mean softmax cross-entropy. y: (B,) integer class ids.&quot;&quot;&quot;
-logp= log_softmax(cache[&quot;Z2&quot;]) # (B, K)
-return float(-logp[np.arange(y.shape[0]), y].mean())
-def n_params(self) -&gt; int:
-return sum(p.size for p in (self.W1, self.b1, self.W2, self.b2))
+    def __init__(self, d_in: int, d_hidden: int, d_out: int, seed: int = 0) -&gt; None:
+        rng = np.random.default_rng(seed)
+        # He-style scaling; part b of this chapter derives why the fan-in factor matters.
+        self.W1 = rng.normal(0.0, np.sqrt(2.0 / d_in), size=(d_hidden, d_in))
+        self.b1 = np.zeros(d_hidden)
+        self.W2 = rng.normal(0.0, np.sqrt(2.0 / d_hidden), size=(d_out, d_hidden))
+        self.b2 = np.zeros(d_out)
+
+    def forward(self, X: np.ndarray) -&gt; dict[str, np.ndarray]:
+        B, d_in= X.shape
+        assert d_in== self.W1.shape[1]</code></pre><p>Z1 = X @ self.W1.T + self.b1 H1 = relu(Z1) Z2 = H1 @ self.W2.T + self.b2 return {&quot;X&quot;: X, &quot;Z1&quot;: Z1, &quot;H1&quot;: H1, &quot;Z2&quot;: Z2}</p><pre class="fde-code"><code>                                                     # (B, d_in) x (d_in, d_hidden) -&gt; (B, d_hidden)
+                                                     # (B, d_hidden)
+                                                     # (B, d_hidden) x (d_hidden, d_out) -&gt; (B, d_out)
+
+    def loss(self, cache: dict[str, np.ndarray], y: np.ndarray) -&gt; float:
+        &quot;&quot;&quot;Mean softmax cross-entropy. y: (B,) integer class ids.&quot;&quot;&quot;
+        logp= log_softmax(cache[&quot;Z2&quot;]) # (B, K)
+        return float(-logp[np.arange(y.shape[0]), y].mean())
+
+    def n_params(self) -&gt; int:
+        return sum(p.size for p in (self.W1, self.b1, self.W2, self.b2))
+
 if __name__ == &quot;__main__&quot;:
-B, d_in, d_hidden, d_out= 256, 784, 1024, 10
-net = TwoLayerMLP(d_in, d_hidden, d_out)
-X = np.random.default_rng(1).normal(size=(B, d_in))
-y = np.random.default_rng(2).integers(0, d_out, size=B)
-cache = net.forward(X)
-for name in (&quot;X&quot;, &quot;Z1&quot;, &quot;H1&quot;, &quot;Z2&quot;):
-print(name, cache[name].shape)
-print(&quot;params&quot;, net.n_params())
-147</p></section><section id="page-148"><small>Page 148</small><p>Chapter 5. Neural Network Fundamentals
-print(&quot;loss&quot;, round(net.loss(cache, y), 4), &quot;chance&quot;, round(float(np.log(d_out)), 4))
-# Stability check: the fused path survives logits that would overflow a naive softmax.
-huge= np.array([[1000.0, 999.0,
--1000.0]])
-print(&quot;stable log-softmax&quot;, log_softmax(huge))
-print(&quot;naive path&quot;, np.log(np.exp(huge) / np.exp(huge).sum()))
-Two things to notice when you run it. The initial loss is close to for ten classes, which is the sanity
-check to demand of any classifier before debugging anything else: an untrained model must sit at chance, and
-a loss far from at step zero means the initialisation, the label encoding or the loss reduction is wrong.
-And the final two lines print a finite vector from the fused path and NaNs from the naive one, on logits that
-are entirely plausible late in training. The next part attaches the backward pass to this same cache.
-</p><h3 id="backpropagation-derived-for-a-two-layer-network-171">Backpropagation derived for a two-layer network</h3><p>
-Backpropagation is reverse-mode automatic differentiation applied to a computational graph whose output is a
-scalar. The reason it is reverse-mode and not forward-mode is arithmetic: forward mode costs one sweep per
-input variable, reverse mode costs one sweep per output variable, and a loss has one output and hundreds of
-millions of inputs. Everything below is a mechanical application of the chain rule with that ordering.
-</p><h3 id="notation-and-forward-pass-172">Notation and forward pass</h3><p>
-Take a batch of as rows by columns:
-examples with features each, •
-is •
-•
-•
-is , the input batch. Rows are examples.
-is , is a length- row vector broadcast over rows.
-is , is length .
-, one-hot targets, so every row sums to one.
-The forward pass is three lines.
-classes, and one hidden layer of width . Shapes, written
-Here is an elementwise activation, so and are both , and is . The output is a row-wise
-softmax, , and the loss is mean cross-entropy:
-The gradient of a scalar with respect to a tensor has the same shape as that tensor. That single rule catches
-most whiteboard transpose errors before you make them.
-148</p></section><section id="page-149"><small>Page 149</small><p>Chapter 5. Neural Network Fundamentals
-</p><h3 id="through-the-softmax-and-cross-entropy-173">Through the softmax and cross-entropy</h3><p>
-Work one example at a time and drop the index . Differentiate the softmax first. For , the quotient rule
-on with gives ; for only the denominator depends on and you get .
-Both cases collapse into
-with the Kronecker delta. This is a full it with , whose derivative with respect to is :
-Jacobian — the messy object candidates dread. Now compose
-The cancels — that is the whole trick, and it happens because cross-entropy contains a logarithm whose
-derivative is exactly the reciprocal the softmax Jacobian supplies. What remains is
-using . Averaged over the batch, the gradient at the logits is
-shape . Note the cancellation needs the targets to be a probability distribution: it holds for one-hot labels,
-for label-smoothed labels, and for distillation soft targets, and it fails if you feed unnormalised weights.
-Interview probe. Why is the gradient of softmax cross-entropy just , and what breaks if you implement soft‐
-max and cross-entropy as two separate library calls? Strong answer. The from the log derivative cancels the
-factor in the softmax Jacobian, so the Jacobian collapses to a vector. Splitting them is numerically bad in
-the forward direction — of a large logit overflows and of an underflowed probability gives minus infinity
-— which is why frameworks fuse them into a single log-sum-exp-based op that subtracts the row max and never
-materialises the probabilities. It also wastes the analytic simplification and forces the framework to build the full
-Jacobian-vector product. Red flag. Candidate writes the Jacobian and then cannot say why it disappears,
-or claims the result is for mean squared error too.
-</p><h3 id="through-the-affine-layer-174">Through the affine layer</h3><p>
-Write and let . Then influences the loss through every row :
-which is exactly the entry of . So for the second layer:
-shape , matching . The bias has , so its gradient is the column sum of , length — a
-broadcast forward becomes a sum backward, always. The gradient with respect to the layer input is
-149</p></section><section id="page-150"><small>Page 150</small><p>Chapter 5. Neural Network Fundamentals
-shape . The transpose is forced by shapes: only conforms.
-</p><h3 id="through-the-activation-175">Through the activation</h3><p>
-Because product:
-is elementwise, its Jacobian is diagonal per element and the chain rule degenerates to a Hadamard
-where the product is elementwise, shape : of shape , and is the column sum.
-. Then the first layer repeats the affine rule with in place of
-150</p></section><section id="page-151"><small>Page 151</small><p>Chapter 5. Neural Network Fundamentals
-Input X shape B by d0
-Z1 equals X W1 plus b1
-H equals phi of Z1
-Z2 equals H W2 plus b2
-Yhat equals softmax of
-Z2
-Scalar cross entropy
-loss
-Delta2 equals Yhat minus
-Y divided by B
-grad W2 equals H
-transpose times Delta2
-grad H equals Delta2
-times W2 transpose
-Delta1 equals grad H
-times phi prime of Z1
-grad W1 equals X
-transpose times Delta1
-Figure 5.2 — Through the activation
-</p><h3 id="the-layer-recursion-176">The -layer recursion</h3><p>
-Nothing above used the fact that there were two layers. For a stack with pre-activations and activations
-, with , the backward pass is a two-line recursion initialised at the top by :
-151</p></section><section id="page-152"><small>Page 152</small><p>Chapter 5. Neural Network Fundamentals
-again with the first product elementwise. Two facts fall out. First, never depends on , so parameter
-gradients are local given the incoming — that locality is what makes autograd a graph traversal rather than
-a symbolic exercise. Second, the recursion is a product of Jacobians, which is the entire story of vanishing and
-exploding gradients below.
-</p><h3 id="the-cost-of-backpropagation-177">The cost of backpropagation</h3><p>
-Count multiply-accumulates. A forward affine layer computes with of shape and of shape
-, costing FLOPs counting a multiply and an add. The backward pass computes two matrix
-products of the same shape class: for the weight gradient and for the input gradient, each also
-. Hence the standard rule: backward is about twice forward, and a training step is about three
-times an inference forward pass, which is where the familiar FLOPs per parameter per token for training
-versus for inference comes from.
-Memory is the binding constraint, not FLOPs. The weight gradient needs the layer&#x27;s input activa‐
-tion, and needs the pre-activation, so every layer must keep tensors alive from its forward call until its
-backward call. Activation memory scales with batch size; parameter and optimiser memory does not.
-Concretely, one activation tensor of shape with and in bfloat16 costs
-bytes, about 2 MB. Save four such tensors per block across 48 blocks and you are at
-roughly 400 MB — for a single microbatch, before gradients, master weights or optimiser state. Double the
-batch and that number doubles, which is precisely why &quot;out of memory&quot; arrives when you raise batch size and
-not when you raise learning rate.
-Gradient checkpointing trades this back. Store activations only at segment boundaries and recompute the
-interior forward during the backward pass. Splitting layers into roughly segments of layers gives
-stored activations instead of , at the price of one extra forward pass: compute goes from $3$ units
-to about $4$, roughly a 33 percent slowdown for a large constant-factor memory saving.
-Interview probe. Your model trains at batch size 32 but OOMs at 64, while GPU utilisation is only 45 percent.
-What is happening and what do you change? Strong answer. Memory is dominated by stored activations, which
-are linear in batch size, while parameters, gradients and optimiser state are not — so batch size is capped by
-activation memory, and the low utilisation says you are latency-bound on small matrices, not compute-bound.
-Enable gradient checkpointing to trade about 33 percent compute for a large activation saving, then raise the
-microbatch, and use gradient accumulation to keep the effective batch size fixed so the optimisation dynamics do
-not change. Red flag. Candidate proposes lowering the learning rate, or claims the backward pass costs the
-same as the forward pass because &quot;it is the same graph&quot;.
-</p><h3 id="implementation-and-gradient-checking-178">Implementation and gradient checking</h3><p>
-The reference implementation below is what to write when asked to &quot;code backprop without a framework&quot;. It
-uses tanh so the function is smooth everywhere, which matters for the check.
-import numpy as np
-def softmax(z: np.ndarray) -&gt; np.ndarray:
-z = z- z.max(axis=1, keepdims=True) e = np.exp(z)
-return e / e.sum(axis=1, keepdims=True)
-# numerical stability
+    B, d_in, d_hidden, d_out= 256, 784, 1024, 10
+    net = TwoLayerMLP(d_in, d_hidden, d_out)
+    X = np.random.default_rng(1).normal(size=(B, d_in))
+    y = np.random.default_rng(2).integers(0, d_out, size=B)
+
+    cache = net.forward(X)
+    for name in (&quot;X&quot;, &quot;Z1&quot;, &quot;H1&quot;, &quot;Z2&quot;):
+        print(name, cache[name].shape)
+
+    print(&quot;params&quot;, net.n_params())</code></pre><p>147</p></section><section id="page-148"><small>Page 148</small><p>Chapter 5. Neural Network Fundamentals</p><pre class="fde-code"><code>    print(&quot;loss&quot;, round(net.loss(cache, y), 4), &quot;chance&quot;, round(float(np.log(d_out)), 4))
+
+    # Stability check: the fused path survives logits that would overflow a naive softmax.
+    huge= np.array([[1000.0, 999.0,
+                                     -1000.0]])
+    print(&quot;stable log-softmax&quot;, log_softmax(huge))
+    print(&quot;naive path&quot;, np.log(np.exp(huge) / np.exp(huge).sum()))</code></pre><p>Two things to notice when you run it. The initial loss is close to for ten classes, which is the sanity check to demand of any classifier before debugging anything else: an untrained model must sit at chance, and a loss far from at step zero means the initialisation, the label encoding or the loss reduction is wrong. And the final two lines print a finite vector from the fused path and NaNs from the naive one, on logits that are entirely plausible late in training. The next part attaches the backward pass to this same cache.</p><h2 id="backpropagation-derived-for-a-two-layer-network-171">Backpropagation derived for a two-layer network</h2><p>Backpropagation is reverse-mode automatic differentiation applied to a computational graph whose output is a scalar. The reason it is reverse-mode and not forward-mode is arithmetic: forward mode costs one sweep per input variable, reverse mode costs one sweep per output variable, and a loss has one output and hundreds of millions of inputs. Everything below is a mechanical application of the chain rule with that ordering.</p><h3 id="notation-and-forward-pass-172">Notation and forward pass</h3><p>Take a batch of as rows by columns: examples with features each, • is • • • is , the input batch. Rows are examples. is , is a length- row vector broadcast over rows. is , is length . , one-hot targets, so every row sums to one.</p><p>The forward pass is three lines. classes, and one hidden layer of width . Shapes, written Here is an elementwise activation, so and are both , and is . The output is a row-wise softmax, , and the loss is mean cross-entropy: The gradient of a scalar with respect to a tensor has the same shape as that tensor. That single rule catches most whiteboard transpose errors before you make them.</p><p>148</p></section><section id="page-149"><small>Page 149</small><p>Chapter 5. Neural Network Fundamentals</p><h3 id="through-the-softmax-and-cross-entropy-173">Through the softmax and cross-entropy</h3><p>Work one example at a time and drop the index . Differentiate the softmax first. For , the quotient rule on with gives ; for only the denominator depends on and you get .</p><p>Both cases collapse into with the Kronecker delta. This is a full it with , whose derivative with respect to is : Jacobian — the messy object candidates dread. Now compose The cancels — that is the whole trick, and it happens because cross-entropy contains a logarithm whose derivative is exactly the reciprocal the softmax Jacobian supplies. What remains is using . Averaged over the batch, the gradient at the logits is shape . Note the cancellation needs the targets to be a probability distribution: it holds for one-hot labels, for label-smoothed labels, and for distillation soft targets, and it fails if you feed unnormalised weights. Interview probe. Why is the gradient of softmax cross-entropy just , and what breaks if you implement soft‐ max and cross-entropy as two separate library calls? Strong answer. The from the log derivative cancels the factor in the softmax Jacobian, so the Jacobian collapses to a vector. Splitting them is numerically bad in the forward direction — of a large logit overflows and of an underflowed probability gives minus infinity — which is why frameworks fuse them into a single log-sum-exp-based op that subtracts the row max and never materialises the probabilities. It also wastes the analytic simplification and forces the framework to build the full Jacobian-vector product. Red flag. Candidate writes the Jacobian and then cannot say why it disappears, or claims the result is for mean squared error too.</p><h3 id="through-the-affine-layer-174">Through the affine layer</h3><p>Write and let . Then influences the loss through every row : which is exactly the entry of . So for the second layer: shape , matching . The bias has , so its gradient is the column sum of , length — a broadcast forward becomes a sum backward, always. The gradient with respect to the layer input is</p><p>149</p></section><section id="page-150"><small>Page 150</small><p>Chapter 5. Neural Network Fundamentals shape . The transpose is forced by shapes: only conforms.</p><h3 id="through-the-activation-175">Through the activation</h3><p>Because product: is elementwise, its Jacobian is diagonal per element and the chain rule degenerates to a Hadamard where the product is elementwise, shape : of shape , and is the column sum. . Then the first layer repeats the affine rule with in place of 150</p></section><section id="page-151"><small>Page 151</small><p>Chapter 5. Neural Network Fundamentals</p><p>Input X shape B by d0</p><p>Z1 equals X W1 plus b1</p><p>H equals phi of Z1</p><p>Z2 equals H W2 plus b2</p><p>Yhat equals softmax of Z2</p><p>Scalar cross entropy loss</p><p>Delta2 equals Yhat minus Y divided by B</p><p>grad W2 equals H transpose times Delta2 grad H equals Delta2 times W2 transpose</p><p>Delta1 equals grad H times phi prime of Z1</p><p>grad W1 equals X transpose times Delta1</p><p>Figure 5.2 — Through the activation</p><h3 id="the-layer-recursion-176">The -layer recursion</h3><p>Nothing above used the fact that there were two layers. For a stack with pre-activations and activations , with , the backward pass is a two-line recursion initialised at the top by : 151</p></section><section id="page-152"><small>Page 152</small><p>Chapter 5. Neural Network Fundamentals again with the first product elementwise. Two facts fall out. First, never depends on , so parameter gradients are local given the incoming — that locality is what makes autograd a graph traversal rather than a symbolic exercise. Second, the recursion is a product of Jacobians, which is the entire story of vanishing and exploding gradients below.</p><h2 id="the-cost-of-backpropagation-177">The cost of backpropagation</h2><p>Count multiply-accumulates. A forward affine layer computes with of shape and of shape , costing FLOPs counting a multiply and an add. The backward pass computes two matrix products of the same shape class: for the weight gradient and for the input gradient, each also . Hence the standard rule: backward is about twice forward, and a training step is about three times an inference forward pass, which is where the familiar FLOPs per parameter per token for training versus for inference comes from. Memory is the binding constraint, not FLOPs. The weight gradient needs the layer&#x27;s input activa‐ tion, and needs the pre-activation, so every layer must keep tensors alive from its forward call until its backward call. Activation memory scales with batch size; parameter and optimiser memory does not. Concretely, one activation tensor of shape with and in bfloat16 costs bytes, about 2 MB. Save four such tensors per block across 48 blocks and you are at roughly 400 MB — for a single microbatch, before gradients, master weights or optimiser state. Double the batch and that number doubles, which is precisely why &quot;out of memory&quot; arrives when you raise batch size and not when you raise learning rate.</p><p>Gradient checkpointing trades this back. Store activations only at segment boundaries and recompute the interior forward during the backward pass. Splitting layers into roughly segments of layers gives stored activations instead of , at the price of one extra forward pass: compute goes from $3$ units to about $4$, roughly a 33 percent slowdown for a large constant-factor memory saving.</p><p>Interview probe. Your model trains at batch size 32 but OOMs at 64, while GPU utilisation is only 45 percent. What is happening and what do you change? Strong answer. Memory is dominated by stored activations, which are linear in batch size, while parameters, gradients and optimiser state are not — so batch size is capped by activation memory, and the low utilisation says you are latency-bound on small matrices, not compute-bound. Enable gradient checkpointing to trade about 33 percent compute for a large activation saving, then raise the microbatch, and use gradient accumulation to keep the effective batch size fixed so the optimisation dynamics do not change. Red flag. Candidate proposes lowering the learning rate, or claims the backward pass costs the same as the forward pass because &quot;it is the same graph&quot;.</p><h2 id="implementation-and-gradient-checking-178">Implementation and gradient checking</h2><p>The reference implementation below is what to write when asked to &quot;code backprop without a framework&quot;. It uses tanh so the function is smooth everywhere, which matters for the check.</p><pre class="fde-code"><code>import numpy as np
+
+def softmax(z: np.ndarray) -&gt; np.ndarray:</code></pre><p>z = z- z.max(axis=1, keepdims=True) e = np.exp(z)</p><pre class="fde-code"><code>    return e / e.sum(axis=1, keepdims=True)
+                                                  # numerical stability
+
 class TwoLayerNet:
-def __init__(self, d_in: int, d_hidden: int, n_classes: int, rng):
-152</p></section><section id="page-153"><small>Page 153</small><p>Chapter 5. Neural Network Fundamentals
-self.params = {
-&quot;W1&quot;: rng.normal(0.0, np.sqrt(1.0 / d_in), (d_in, d_hidden)),
-&quot;b1&quot;: np.zeros(d_hidden),
-&quot;W2&quot;: rng.normal(0.0, np.sqrt(1.0 / d_hidden), (d_hidden, n_classes)),
-&quot;b2&quot;: np.zeros(n_classes),
-}
-def loss_and_grads(self, X: np.ndarray, Y: np.ndarray):
-W1, b1 = self.params[&quot;W1&quot;], self.params[&quot;b1&quot;]
-W2, b2 = self.params[&quot;W2&quot;], self.params[&quot;b2&quot;]
-B = X.shape[0]
-Z1 = X @ W1 + b1 H = np.tanh(Z1) Z2 = H @ W2 + b2 P = softmax(Z2) # B x d1
-# B x d1
-# B x C
-# B x C
-loss = -np.sum(Y * np.log(P + 1e-12)) / B
-dZ2 = (P- Y) / B # B x C
-dW2 = H.T @ dZ2 # d1 x C
-db2 = dZ2.sum(axis=0) # C
-dH = dZ2 @ W2.T # B x d1
-dZ1 = dH * (1.0 - H ** 2) # tanh&#x27; = 1 - tanh^2
-dW1 = X.T @ dZ1 # d0 x d1
-db1 = dZ1.sum(axis=0) # d1
-return loss, {&quot;W1&quot;: dW1, &quot;b1&quot;: db1, &quot;W2&quot;: dW2, &quot;b2&quot;: db2}
-Verify with the central difference, whose truncation error is rather than the of the one-sided ver‐
-sion:
-def numerical_grad(f, theta: np.ndarray, eps: float = 1e-5) -&gt; np.ndarray:
-g = np.zeros_like(theta)
-it = np.nditer(theta, flags=[&quot;multi_index&quot;])
-while not it.finished:
-i = it.multi_index
-old = theta[i]
-theta[i] = old + eps; f_plus= f()
-theta[i] = old- eps; f_minus= f()
-theta[i] = old
-g[i] = (f_plus- f_minus) / (2.0 * eps)
-it.iternext()
-return g
+    def __init__(self, d_in: int, d_hidden: int, n_classes: int, rng):</code></pre><p>152</p></section><section id="page-153"><small>Page 153</small><p>Chapter 5. Neural Network Fundamentals</p><pre class="fde-code"><code>        self.params = {
+            &quot;W1&quot;: rng.normal(0.0, np.sqrt(1.0 / d_in), (d_in, d_hidden)),
+            &quot;b1&quot;: np.zeros(d_hidden),
+            &quot;W2&quot;: rng.normal(0.0, np.sqrt(1.0 / d_hidden), (d_hidden, n_classes)),
+            &quot;b2&quot;: np.zeros(n_classes),
+        }
+
+    def loss_and_grads(self, X: np.ndarray, Y: np.ndarray):
+        W1, b1 = self.params[&quot;W1&quot;], self.params[&quot;b1&quot;]
+        W2, b2 = self.params[&quot;W2&quot;], self.params[&quot;b2&quot;]
+        B = X.shape[0]</code></pre><p>Z1 = X @ W1 + b1 H = np.tanh(Z1) Z2 = H @ W2 + b2 P = softmax(Z2) # B x d1</p><pre class="fde-code"><code>                                         # B x d1
+
+                                         # B x C
+                                         # B x C
+        loss = -np.sum(Y * np.log(P + 1e-12)) / B</code></pre><p>dZ2 = (P- Y) / B # B x C dW2 = H.T @ dZ2 # d1 x C</p><pre class="fde-code"><code>        db2 = dZ2.sum(axis=0) # C</code></pre><p>dH = dZ2 @ W2.T # B x d1 dZ1 = dH * (1.0 - H ** 2) # tanh&#x27; = 1 - tanh^2 dW1 = X.T @ dZ1 # d0 x d1</p><pre class="fde-code"><code>        db1 = dZ1.sum(axis=0) # d1
+        return loss, {&quot;W1&quot;: dW1, &quot;b1&quot;: db1, &quot;W2&quot;: dW2, &quot;b2&quot;: db2}</code></pre><p>Verify with the central difference, whose truncation error is rather than the of the one-sided ver‐ sion:</p><pre class="fde-code"><code>def numerical_grad(f, theta: np.ndarray, eps: float = 1e-5) -&gt; np.ndarray:
+    g = np.zeros_like(theta)
+    it = np.nditer(theta, flags=[&quot;multi_index&quot;])
+    while not it.finished:
+        i = it.multi_index
+        old = theta[i]
+        theta[i] = old + eps; f_plus= f()
+        theta[i] = old- eps; f_minus= f()
+        theta[i] = old
+        g[i] = (f_plus- f_minus) / (2.0 * eps)
+        it.iternext()
+    return g
+
 def rel_error(a: np.ndarray, b: np.ndarray) -&gt; float:
-return float(np.max(np.abs(a- b) / np.maximum(1e-8, np.abs(a) + np.abs(b))))
+    return float(np.max(np.abs(a- b) / np.maximum(1e-8, np.abs(a) + np.abs(b))))
+
 rng = np.random.default_rng(0)
 net = TwoLayerNet(d_in=5, d_hidden=11, n_classes=4, rng=rng)
 X = rng.normal(size=(7, 5))
@@ -483,509 +89,57 @@ Y = np.eye(4)[rng.integers(0, 4, size=7)]
 loss, grads= net.loss_and_grads(X, Y)
 print(f&quot;loss {loss:.4f} vs random-guess baseline {np.log(4):.4f}&quot;)
 for name, theta in net.params.items():
-num = numerical_grad(lambda: net.loss_and_grads(X, Y)[0], theta)
-print(name, f&quot;{rel_error(grads[name], num):.2e}&quot;)
-and on every parameter. Interpretation rules an inter‐
-Running this gives relative errors between viewer expects you to state: in float64 with , below is correct, to is suspicious and usu‐
-ally means a kink or a numerically awkward op, and anything above is a bug. Three practical caveats.
-Check in float64, never float32 — float32 round-off swamps the difference. Do not gradient-check ReLU near
-153</p></section><section id="page-154"><small>Page 154</small><p>Chapter 5. Neural Network Fundamentals
-zero: the finite difference straddles the kink and reports a legitimate mismatch. Turn off dropout and any other
-stochastic op, or fix the random seed inside , so both evaluations see the same graph. Note also the printed
-loss of about at initialisation, which is the sanity check to run on every new classifier.
-</p><h3 id="vanishing-and-exploding-gradients-179">Vanishing and exploding gradients</h3><p>
-Unroll the recursion. Writing for the diagonal matrix of reaches layer 1 is the top-layer signal multiplied by a product of Taking norms and using submultiplicativity:
-values at layer , the gradient signal that
-Jacobians, each of the form .
-If each factor has spectral norm approximately , the product is — geometric in depth, so the outcome is
-decided by whether sits above or below one. With and , : early layers receive 0.5
-percent of the signal and effectively stop learning. With , : gradients blow up, the loss goes to
-NaN, and gradient clipping becomes mandatory rather than optional.
-Saturating activations push down hard. For the logistic sigmoid, , maximised at
-where it equals $0.25$. Even in the best case every layer multiplies the signal by at most a quarter, so ten
-sigmoid layers attenuate by at most from the activations alone, and once units saturate the deriv‐
-ative is far below $0.25$. Tanh is better — its derivative is with maximum $1$ at the origin — but
-it still saturates and its derivative decays as fast once grows past about 2.
-The three families of fixes are: activation choice, so the derivative does not shrink the signal (ReLU and
-friends have derivative 1 on the active side); initialisation, so starts near the critical scale; and architec‐
-ture — normalisation layers that rescale activations at every step, and residual connections that supply a
-Jacobian with an identity term. Chapter 5 part c covers normalisation and optimisers; initialisation and
-residuals are below.
-</p><h3 id="activations-derivatives-and-failure-modes-180">Activations, derivatives and failure modes</h3><p>
-ReLU, , has derivative 1 for and 0 for — it neither shrinks nor amplifies the gradient
-on the active path, it is one comparison to compute, and it makes the network piecewise linear, which is why it
-displaced sigmoid. Its failure mode is the dead unit: if a large gradient step drives a unit&#x27;s bias so that its pre-
-activation is negative for every input in the data distribution, its gradient is identically zero forever and it
-never recovers. Leaky ReLU, with a fixed small such as 0.01, and PReLU, which learns per chan‐
-nel, remove the zero-derivative region entirely.
-The smooth gated activations dominate modern transformer feed-forward blocks. GELU multiplies the input by
-the standard normal CDF, , so it is a soft, stochastic-looking gate; SiLU (also called Swish) uses the
-sigmoid as the gate, . Both are smooth everywhere, both are non-monotonic with a small negative dip
-around that lets a unit contribute a bounded negative response instead of being clipped to zero, and
-both have derivatives that are continuous, which interacts better with adaptive optimisers and with the very
-large batch sizes used in pretraining. The gain over ReLU is small but consistent, and they cost more than a
-comparison — a tanh-based or sigmoid-based approximation — which is a real inference consideration on
-constrained hardware.
-154</p></section><section id="page-155"><small>Page 155</small><p>Chapter 5. Neural Network Fundamentals
-Softmax is an output transform, not a hidden activation. It couples every unit in the layer through the
-normaliser, so using it internally destroys the elementwise structure that makes the backward pass a
-Hadamard product, adds a Jacobian, and forces the layer&#x27;s outputs onto a simplex where they compete
-rather than compose.
-Activation Derivative Output range Main failure mode Use it when
-Sigmoid s times one minus s 0 to 1 Saturates; derivative at most 0.25;
-output not zero-centred
-Binary or multi-label
-output only
-Tanh one minus tanh squared -1 to 1 Saturates for large magnitude in‐
-puts
-Small recurrent nets;
-legacy gates
-ReLU 1 if positive else 0 0 to infinity Dead units; not differentiable at
-zero
-Convolutional nets;
-strong default
-Leaky
-ReLU
-1 if positive else alpha -infinity to infinity Extra hyperparameter; small gain Deep nets showing
-dead units
-PReLU 1 if positive else learned alpha -infinity to infinity Adds parameters; can overfit
-small data
-Vision nets with ample
-data
-ELU 1 if positive else output plus
-alpha
--alpha to infinity Exponential is costly When negative satura‐
-tion is wanted
-GELU involves the normal CDF and
-density
-slightly below
-zero to infinity
-Costlier than a comparison Transformer feed-for‐
-ward default
-SiLU or
-Swish
-sigmoid times one plus z
-times one minus sigmoid
-slightly below
-zero to infinity
-Costlier than a comparison Transformer and mod‐
-ern vision blocks
-Interview probe. How would you detect dead ReLU units in a trained network, and what would you do about
-them? Strong answer. Instrument a validation pass and record, per unit, the fraction of examples with positive
-pre-activation; a unit at exactly zero across the whole set is dead, and the corresponding rows of the weight
-gradient will be identically zero. Typical causes are a learning rate large enough that one step pushed the bias
-strongly negative, or a badly scaled initialisation. Fixes in order of cost: lower the learning rate or add warmup,
-initialise biases to a small positive value, switch to leaky ReLU or GELU, and add normalisation so the pre-
-activation distribution stays centred. Red flag. Candidate says dead units are impossible because &quot;ReLU has a
-subgradient at zero&quot;, confusing non-differentiability at a point with a permanently zero gradient region.
-</p><h3 id="initialisation-from-variance-propagation-181">Initialisation from variance propagation</h3><p>
-The requirement is that activation variance neither grows nor shrinks as you go up the stack, because either
-drift compounds geometrically over depth exactly like the Jacobian product above. Consider one pre-activation
-unit, , with weights drawn independently with zero mean and variance , and inputs independent
-of the weights with zero mean and variance variances add:
-. Independence and zero mean make the cross terms vanish, so
-Setting sion gives the forward condition . Running the same argument on the backward recur‐
-— where the fan-in of the transposed multiply is — gives the backward condition
-155</p></section><section id="page-156"><small>Page 156</small><p>Chapter 5. Neural Network Fundamentals
-. Both cannot hold unless the layer is square, so Xavier (Glorot) initialisation takes the harmonic
-compromise:
-For the uniform variant on $[-a, a]$, variance is , so proximately the identity near zero, which is true for tanh and false for ReLU.
-. That derivation assumed is ap‐
-He initialisation repairs it. For the activation is halved: the weights:
-symmetric about zero, ReLU zeroes half the mass, so the second moment of
-. To keep variance constant you must put the factor of two back into
-That is the entire &quot;factor of two&quot; answer, and it is the expected one-sentence justification. Two failure cases
-complete the picture. All-zero weights break symmetry: every hidden unit computes the same function, re‐
-ceives the same gradient, and stays identical forever, so a width-1024 layer has the capacity of a width-1 layer.
-Zero biases are fine and standard. Too-large weights saturate tanh or sigmoid immediately, and with ReLU in‐
-flate activations geometrically until the logits are huge and the initial loss vastly exceeds — which is why
-checking that the first loss equals catches both a broken initialisation and a broken loss.
-Interview probe. Your 30-layer ReLU network trains fine at depth 10 but the loss is flat at depth 30. Where do you
-look first? Strong answer. Log the per-layer activation standard deviation and gradient norm on the first batch. A
-geometric decay down the stack means the initialisation scale is below the critical value — check whether the
-code used Xavier where He was needed, which loses a factor of per layer and compounds to about
-over 30 layers. If the scales are healthy but the loss is still flat, add residual connections and normalisation so the
-depth stops mattering. Red flag. Candidate jumps straight to &quot;try Adam and a smaller learning rate&quot; without
-measuring anything.
-</p><h3 id="residual-connections-as-a-gradient-path-182">Residual connections as a gradient path</h3><p>
-A residual block computes where is the block&#x27;s transformation. Differentiate:
-The Jacobian now has an identity term. Chaining across blocks and expanding the product gives
-plus a sum over every subset of blocks, so there is always one path from the loss to layer that passes through
-no weight matrices at all and therefore suffers no attenuation. Vanishing gradients now require every additive
-path to vanish simultaneously, rather than one product to shrink — a far weaker failure mode, and the reason
-networks went from tens of layers to hundreds.
-Two consequences worth stating. Optimisation, not representational capacity, was the barrier: a deep plain
-network can represent anything a shallow one can by learning identity maps, but gradient descent cannot find
-those identity maps, whereas a residual block gets the identity for free and only has to learn the residual. And
-the standard trick of initialising the final layer inside each block to zero makes the whole block exactly the
-identity at step zero, so a 100-block network starts as a well-conditioned shallow function and deepens itself
-as training proceeds.
-156</p></section><section id="page-157"><small>Page 157</small><p>Chapter 5. Neural Network Fundamentals
-</p><h3 id="optimisers-in-practice-183">Optimisers in practice</h3><p>
-Chapter 1 derives the update rules. This section is about which one to reach for and what to type into the con‐
-fig.
-SGD with momentum still wins where the loss surface is well conditioned and the architecture is
-convolutional. The update, with the parameters, the minibatch gradient, the learning rate and the
-momentum coefficient:
-Defaults that work: , Nesterov on, found by range test, weight decay to . On image clas‐
-sification with a good schedule, SGD+momentum typically reaches equal or slightly better test accuracy than
-Adam. The reason usually given is that its isotropic noise acts as a regulariser, while adaptive methods shrink
-the effective step in low-curvature directions and so settle into sharper solutions. Treat that as a plausible
-mechanism, not a theorem.
-Adam and AdamW dominate transformers because the gradient scale varies by orders of magnitude across
-parameter groups — embeddings for rare tokens, attention projections, LayerNorm gains — and a single glob‐
-al cannot serve all of them. Adam&#x27;s per-coordinate normalisation by gives each coordinate its own ef‐
-fective step size. Language-model gradients are also heavy-tailed and sparse in the embedding matrix; a per-
-coordinate second moment handles that automatically.
-Practical values for a transformer: , for large language models (0.999 for most other work),
-, peak between and scaling inversely with model width, weight decay $0.1$. The
-choice shortens the second-moment window to roughly steps, which makes the optimiser recov‐
-er faster from a loss spike instead of carrying a stale, too-small for a thousand steps.
-The distinction that gets asked about: AdamW decouples weight decay from the gradient. Classic larisation adds to the gradient, so it passes through the moment estimates and the update becomes
-regu‐
-with built from . The shrinkage a coordinate receives is therefore divided by : coordinates
-with large historical gradients get almost no decay, coordinates with tiny gradients get enormous decay. That is
-the opposite of what you want. AdamW instead applies
-so every coordinate shrinks by the same multiplicative factor LayerNorm gains and (usually) embeddings from decay.
-import torch
+    num = numerical_grad(lambda: net.loss_and_grads(X, Y)[0], theta)
+    print(name, f&quot;{rel_error(grads[name], num):.2e}&quot;)</code></pre><p>and on every parameter. Interpretation rules an inter‐ Running this gives relative errors between viewer expects you to state: in float64 with , below is correct, to is suspicious and usu‐ ally means a kink or a numerically awkward op, and anything above is a bug. Three practical caveats. Check in float64, never float32 — float32 round-off swamps the difference. Do not gradient-check ReLU near</p><p>153</p></section><section id="page-154"><small>Page 154</small><p>Chapter 5. Neural Network Fundamentals</p><p>zero: the finite difference straddles the kink and reports a legitimate mismatch. Turn off dropout and any other stochastic op, or fix the random seed inside , so both evaluations see the same graph. Note also the printed loss of about at initialisation, which is the sanity check to run on every new classifier.</p><h2 id="vanishing-and-exploding-gradients-179">Vanishing and exploding gradients</h2><p>Unroll the recursion. Writing for the diagonal matrix of reaches layer 1 is the top-layer signal multiplied by a product of Taking norms and using submultiplicativity: values at layer , the gradient signal that Jacobians, each of the form . If each factor has spectral norm approximately , the product is — geometric in depth, so the outcome is decided by whether sits above or below one. With and , : early layers receive 0.5 percent of the signal and effectively stop learning. With , : gradients blow up, the loss goes to NaN, and gradient clipping becomes mandatory rather than optional. Saturating activations push down hard. For the logistic sigmoid, , maximised at where it equals $0.25$. Even in the best case every layer multiplies the signal by at most a quarter, so ten sigmoid layers attenuate by at most from the activations alone, and once units saturate the deriv‐ ative is far below $0.25$. Tanh is better — its derivative is with maximum $1$ at the origin — but it still saturates and its derivative decays as fast once grows past about 2. The three families of fixes are: activation choice, so the derivative does not shrink the signal (ReLU and friends have derivative 1 on the active side); initialisation, so starts near the critical scale; and architec‐ ture — normalisation layers that rescale activations at every step, and residual connections that supply a Jacobian with an identity term. Chapter 5 part c covers normalisation and optimisers; initialisation and residuals are below.</p><h2 id="activations-derivatives-and-failure-modes-180">Activations, derivatives and failure modes</h2><p>ReLU, , has derivative 1 for and 0 for — it neither shrinks nor amplifies the gradient on the active path, it is one comparison to compute, and it makes the network piecewise linear, which is why it displaced sigmoid. Its failure mode is the dead unit: if a large gradient step drives a unit&#x27;s bias so that its pre- activation is negative for every input in the data distribution, its gradient is identically zero forever and it never recovers. Leaky ReLU, with a fixed small such as 0.01, and PReLU, which learns per chan‐ nel, remove the zero-derivative region entirely.</p><p>The smooth gated activations dominate modern transformer feed-forward blocks. GELU multiplies the input by the standard normal CDF, , so it is a soft, stochastic-looking gate; SiLU (also called Swish) uses the sigmoid as the gate, . Both are smooth everywhere, both are non-monotonic with a small negative dip around that lets a unit contribute a bounded negative response instead of being clipped to zero, and both have derivatives that are continuous, which interacts better with adaptive optimisers and with the very large batch sizes used in pretraining. The gain over ReLU is small but consistent, and they cost more than a comparison — a tanh-based or sigmoid-based approximation — which is a real inference consideration on constrained hardware.</p><p>154</p></section><section id="page-155"><small>Page 155</small><p>Chapter 5. Neural Network Fundamentals</p><p>Softmax is an output transform, not a hidden activation. It couples every unit in the layer through the normaliser, so using it internally destroys the elementwise structure that makes the backward pass a Hadamard product, adds a Jacobian, and forces the layer&#x27;s outputs onto a simplex where they compete rather than compose. Activation Derivative Output range Main failure mode Use it when Sigmoid s times one minus s 0 to 1 Saturates; derivative at most 0.25; output not zero-centred Binary or multi-label output only Tanh one minus tanh squared -1 to 1 Saturates for large magnitude in‐ puts Small recurrent nets; legacy gates ReLU 1 if positive else 0 0 to infinity Dead units; not differentiable at zero Convolutional nets; strong default</p><p>Leaky ReLU 1 if positive else alpha -infinity to infinity Extra hyperparameter; small gain Deep nets showing dead units PReLU 1 if positive else learned alpha -infinity to infinity Adds parameters; can overfit small data Vision nets with ample data ELU 1 if positive else output plus alpha -alpha to infinity Exponential is costly When negative satura‐ tion is wanted GELU involves the normal CDF and density slightly below zero to infinity Costlier than a comparison Transformer feed-for‐ ward default</p><p>SiLU or Swish sigmoid times one plus z times one minus sigmoid slightly below zero to infinity Costlier than a comparison Transformer and mod‐ ern vision blocks</p><p>Interview probe. How would you detect dead ReLU units in a trained network, and what would you do about them? Strong answer. Instrument a validation pass and record, per unit, the fraction of examples with positive pre-activation; a unit at exactly zero across the whole set is dead, and the corresponding rows of the weight gradient will be identically zero. Typical causes are a learning rate large enough that one step pushed the bias strongly negative, or a badly scaled initialisation. Fixes in order of cost: lower the learning rate or add warmup, initialise biases to a small positive value, switch to leaky ReLU or GELU, and add normalisation so the pre- activation distribution stays centred. Red flag. Candidate says dead units are impossible because &quot;ReLU has a subgradient at zero&quot;, confusing non-differentiability at a point with a permanently zero gradient region.</p><h2 id="initialisation-from-variance-propagation-181">Initialisation from variance propagation</h2><p>The requirement is that activation variance neither grows nor shrinks as you go up the stack, because either drift compounds geometrically over depth exactly like the Jacobian product above. Consider one pre-activation unit, , with weights drawn independently with zero mean and variance , and inputs independent of the weights with zero mean and variance variances add: . Independence and zero mean make the cross terms vanish, so Setting sion gives the forward condition . Running the same argument on the backward recur‐ — where the fan-in of the transposed multiply is — gives the backward condition 155</p></section><section id="page-156"><small>Page 156</small><p>Chapter 5. Neural Network Fundamentals</p><p>. Both cannot hold unless the layer is square, so Xavier (Glorot) initialisation takes the harmonic compromise: For the uniform variant on $[-a, a]$, variance is , so proximately the identity near zero, which is true for tanh and false for ReLU. . That derivation assumed is ap‐ He initialisation repairs it. For the activation is halved: the weights: symmetric about zero, ReLU zeroes half the mass, so the second moment of . To keep variance constant you must put the factor of two back into</p><p>That is the entire &quot;factor of two&quot; answer, and it is the expected one-sentence justification. Two failure cases complete the picture. All-zero weights break symmetry: every hidden unit computes the same function, re‐ ceives the same gradient, and stays identical forever, so a width-1024 layer has the capacity of a width-1 layer. Zero biases are fine and standard. Too-large weights saturate tanh or sigmoid immediately, and with ReLU in‐ flate activations geometrically until the logits are huge and the initial loss vastly exceeds — which is why checking that the first loss equals catches both a broken initialisation and a broken loss. Interview probe. Your 30-layer ReLU network trains fine at depth 10 but the loss is flat at depth 30. Where do you look first? Strong answer. Log the per-layer activation standard deviation and gradient norm on the first batch. A geometric decay down the stack means the initialisation scale is below the critical value — check whether the code used Xavier where He was needed, which loses a factor of per layer and compounds to about over 30 layers. If the scales are healthy but the loss is still flat, add residual connections and normalisation so the depth stops mattering. Red flag. Candidate jumps straight to &quot;try Adam and a smaller learning rate&quot; without measuring anything.</p><h2 id="residual-connections-as-a-gradient-path-182">Residual connections as a gradient path</h2><p>A residual block computes where is the block&#x27;s transformation. Differentiate: The Jacobian now has an identity term. Chaining across blocks and expanding the product gives plus a sum over every subset of blocks, so there is always one path from the loss to layer that passes through no weight matrices at all and therefore suffers no attenuation. Vanishing gradients now require every additive path to vanish simultaneously, rather than one product to shrink — a far weaker failure mode, and the reason networks went from tens of layers to hundreds.</p><p>Two consequences worth stating. Optimisation, not representational capacity, was the barrier: a deep plain network can represent anything a shallow one can by learning identity maps, but gradient descent cannot find those identity maps, whereas a residual block gets the identity for free and only has to learn the residual. And the standard trick of initialising the final layer inside each block to zero makes the whole block exactly the identity at step zero, so a 100-block network starts as a well-conditioned shallow function and deepens itself as training proceeds.</p><p>156</p></section><section id="page-157"><small>Page 157</small><p>Chapter 5. Neural Network Fundamentals</p><h2 id="optimisers-in-practice-183">Optimisers in practice</h2><p>Chapter 1 derives the update rules. This section is about which one to reach for and what to type into the con‐ fig.</p><p>SGD with momentum still wins where the loss surface is well conditioned and the architecture is convolutional. The update, with the parameters, the minibatch gradient, the learning rate and the momentum coefficient:</p><p>Defaults that work: , Nesterov on, found by range test, weight decay to . On image clas‐ sification with a good schedule, SGD+momentum typically reaches equal or slightly better test accuracy than Adam. The reason usually given is that its isotropic noise acts as a regulariser, while adaptive methods shrink the effective step in low-curvature directions and so settle into sharper solutions. Treat that as a plausible mechanism, not a theorem.</p><p>Adam and AdamW dominate transformers because the gradient scale varies by orders of magnitude across parameter groups — embeddings for rare tokens, attention projections, LayerNorm gains — and a single glob‐ al cannot serve all of them. Adam&#x27;s per-coordinate normalisation by gives each coordinate its own ef‐ fective step size. Language-model gradients are also heavy-tailed and sparse in the embedding matrix; a per- coordinate second moment handles that automatically. Practical values for a transformer: , for large language models (0.999 for most other work), , peak between and scaling inversely with model width, weight decay $0.1$. The choice shortens the second-moment window to roughly steps, which makes the optimiser recov‐ er faster from a loss spike instead of carrying a stale, too-small for a thousand steps. The distinction that gets asked about: AdamW decouples weight decay from the gradient. Classic larisation adds to the gradient, so it passes through the moment estimates and the update becomes regu‐ with built from . The shrinkage a coordinate receives is therefore divided by : coordinates with large historical gradients get almost no decay, coordinates with tiny gradients get enormous decay. That is the opposite of what you want. AdamW instead applies so every coordinate shrinks by the same multiplicative factor LayerNorm gains and (usually) embeddings from decay.</p><pre class="fde-code"><code>import torch
 from torch import nn
+
 def adamw_param_groups(model: nn.Module, weight_decay: float = 0.1):
-decay, no_decay= [], []
-for name, p in model.named_parameters():
-if not p.requires_grad:
-continue
-if p.ndim &lt; 2 or name.endswith(&quot;.bias&quot;) or &quot;norm&quot; in name.lower():
-per step. Use AdamW, and exclude biases,
-157</p></section><section id="page-158"><small>Page 158</small><p>Chapter 5. Neural Network Fundamentals
-return [
-no_decay.append(p) # gains, biases, 1-D params
-else:
-decay.append(p) # weight matrices
-{&quot;params&quot;: decay, &quot;weight_decay&quot;: weight_decay},
-{&quot;params&quot;: no_decay, &quot;weight_decay&quot;: 0.0},
-]
-opt= torch.optim.AdamW(adamw_param_groups(model), lr=3e-4, betas=(0.9, 0.95), eps=1e-8)
-The honest summary: across most tasks, the gap between a well-tuned SGD+momentum and a well-tuned
-AdamW is a fraction of a point, while the gap between a good and a bad learning rate is the difference
-between converging and diverging. Optimiser choice is a second-order decision. Memory is a real differentiat‐
-or though: Adam stores two extra fp32 states per parameter, so 8 bytes per parameter beyond the weights and
-gradients — for a 7-billion-parameter model that is 56 GB of optimiser state alone.
-</p><h3 id="the-learning-rate-184">The learning rate</h3><p>
-Too high and the loss diverges or plateaus at a high value, because the step overshoots the curvature: for a
-quadratic with maximum Hessian eigenvalue , gradient descent diverges when . Too low and you
-crawl, and in a fixed step budget you underfit and also lose the implicit regularisation that gradient noise
-provides. The failure modes look different: divergence gives NaNs or a loss that rockets; too-low gives a
-smooth, boring curve that flattens well above what the model can do.
-</p><h3 id="learning-rate-range-test-185">Learning-rate range test</h3><p>
-Run a few hundred steps with the learning rate increasing geometrically, record the loss, and read off the
-value.
-import math, torch
+    decay, no_decay= [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim &lt; 2 or name.endswith(&quot;.bias&quot;) or &quot;norm&quot; in name.lower():</code></pre><p>per step. Use AdamW, and exclude biases,</p><p>157</p></section><section id="page-158"><small>Page 158</small><p>Chapter 5. Neural Network Fundamentals</p><pre class="fde-code"><code>    return [</code></pre><p>no_decay.append(p) # gains, biases, 1-D params</p><pre class="fde-code"><code>        else:
+            decay.append(p) # weight matrices
+
+        {&quot;params&quot;: decay, &quot;weight_decay&quot;: weight_decay},
+        {&quot;params&quot;: no_decay, &quot;weight_decay&quot;: 0.0},
+    ]
+
+opt= torch.optim.AdamW(adamw_param_groups(model), lr=3e-4, betas=(0.9, 0.95), eps=1e-8)</code></pre><p>The honest summary: across most tasks, the gap between a well-tuned SGD+momentum and a well-tuned AdamW is a fraction of a point, while the gap between a good and a bad learning rate is the difference between converging and diverging. Optimiser choice is a second-order decision. Memory is a real differentiat‐ or though: Adam stores two extra fp32 states per parameter, so 8 bytes per parameter beyond the weights and gradients — for a 7-billion-parameter model that is 56 GB of optimiser state alone.</p><h2 id="the-learning-rate-184">The learning rate</h2><p>Too high and the loss diverges or plateaus at a high value, because the step overshoots the curvature: for a quadratic with maximum Hessian eigenvalue , gradient descent diverges when . Too low and you crawl, and in a fixed step budget you underfit and also lose the implicit regularisation that gradient noise provides. The failure modes look different: divergence gives NaNs or a loss that rockets; too-low gives a smooth, boring curve that flattens well above what the model can do.</p><h3 id="learning-rate-range-test-185">Learning-rate range test</h3><p>Run a few hundred steps with the learning rate increasing geometrically, record the loss, and read off the value.</p><pre class="fde-code"><code>import math, torch
+
 def lr_range_test(model, loader, loss_fn, lr_min=1e-7, lr_max=1.0, num_steps=200):
-opt= torch.optim.AdamW(model.parameters(), lr=lr_min)
-gamma = (lr_max / lr_min) ** (1.0 / num_steps)
-lrs, losses, it = [], [], iter(loader)
-for step in range(num_steps):
-try:
-x, y = next(it)
-except StopIteration:
-it = iter(loader); x, y = next(it)
-lr = lr_min * gamma ** step
-for g in opt.param_groups:
-g[&quot;lr&quot;] = lr
-opt.zero_grad(set_to_none=True)
-loss = loss_fn(model(x), y)
-loss.backward()
-opt.step()
-lrs.append(lr); losses.append(loss.item())
-if step &gt; 10 and loss.item() &gt; 4 * min(losses):
-break
-return lrs, losses
-Plot loss against . Pick roughly one order of magnitude below the value where the loss is falling fastest, or
-where the curve turns upward — whichever is smaller. Reset the model afterwards; the test has trained it on a
-strange schedule.
-</p><h3 id="schedules-186">Schedules</h3><p>
-158</p></section><section id="page-159"><small>Page 159</small><p>Step zero lr near zero Linear warmup over 2000
-steps Peak lr 3e-4
-Figure 5.3 — Schedules
-159
-Cosine decay to ten
-percent of peak
-Linear decay to zero
-Step decay times 0.1
-every 30 epochs
-Cosine with warm
-restarts
-One cycle up then down
-End of training</p></section><section id="page-160"><small>Page 160</small><p>Chapter 5. Neural Network Fundamentals
-Cosine decay over the full run, from a peak is the default recommendation for transformers. With to a floor of about ten per cent of peak, after a linear warmup,
-the step and the total:
-Step decay is fine for vision and easy to reason about. Warm restarts help when you want good intermediate
-checkpoints or a cheap ensemble of snapshots, but they make the loss curve hard to read. One-cycle — warm
-up to a high peak, decay to near zero, with momentum moving inversely — is the strongest choice when the
-compute budget is fixed and short. Linear decay to zero is common for fine-tuning and behaves almost identic‐
-ally to cosine. The critical property all of them share: the learning rate must be small at the end. A schedule
-that stops at the peak leaves visible loss on the table.
-</p><h3 id="warmup-187">Warmup</h3><p>
-At step 1 Adam has seen exactly one gradient. The bias-corrected second moment nitude is
-, so the update mag‐
-for every coordinate, regardless of whether that coordinate&#x27;s gradient is meaningful or pure minibatch noise.
-Early on the variance of across minibatches is huge, so the effective per-coordinate step is wildly unreliable,
-and a few large bad steps push the network into a region it never recovers from. Warmup keeps tiny while
-the second-moment estimates accumulate enough samples to be stable. For transformers, warmup interacts
-with the residual stream too: at initialisation, post-norm blocks have large gradients at the output layer, and
-warmup buys time for LayerNorm gains and attention logits to settle. Typical: 1 to 5 per cent of total steps, or
-a flat 2,000 steps for a large pretraining run. Removing warmup from a transformer run is one of the most
-reliable ways to produce divergence.
-Interview probe. Your transformer diverges at step 300 with a loss spike to NaN. Walk me through the diagnosis.
-Strong answer. Check in this order: is there warmup and is the peak learning rate sane for the width; is gradient
-clipping on; inspect the gradient norm history for a spike preceding the NaN; check for a bad batch, for instance a
-sequence of repeated tokens or an all-padding batch; check numerics in the attention softmax and in any fp16
-accumulation. If gradient norm spikes first, clip harder and lower to 0.95 so the second moment recovers
-faster. If the NaN appears with no gradient-norm precursor, suspect an overflow inside the forward pass rather
-than the optimiser. Red flag. Candidate immediately says &quot;lower the learning rate&quot; and stops, without a way to
-distinguish an optimiser problem from a data or numerics problem.
-</p><h3 id="batch-size-188">Batch size</h3><p>
-Two scaling rules, and both are derivable. Take SGD steps with batch barely changes over those steps, the total displacement is approximately and learning rate where . If the gradient
-is the average gradi‐
-ent. One step with batch at learning rate displaces . Matching gives : the linear scaling rule,
-learning rate proportional to batch size.
-Now match noise instead. The per-step parameter noise has covariance , where is the per-example
-gradient covariance. Holding that constant across batch sizes gives : the square-root rule. Linear scal‐
-ing matches the deterministic drift; square-root matches the stochastic diffusion. In practice linear works well
-for SGD up to a few thousand examples per batch and then breaks down; square-root is the better default for
-Adam, whose update is already normalised by a gradient scale.
-160</p></section><section id="page-161"><small>Page 161</small><p>Chapter 5. Neural Network Fundamentals
-The generalisation-gap debate: large batches were observed to reach worse test accuracy, and the sharp-
-minima story was offered as the explanation. Later work showed most of the gap closes with the right learning
-rate scaling, warmup, and an equal number of epochs rather than steps. The residual effect, if any, is small. Do
-not claim large batches inherently generalise worse; say the gap is largely an optimisation and tuning artefact
-and that it is still argued about.
-Gradient accumulation simulates a large batch on small hardware: run micro-batches, sum the gradients,
-step once. The only subtleties are dividing the loss by so the gradient magnitude matches, and that batch
-normalisation statistics are computed per micro-batch, so accumulation is not equivalent to a true large batch
-for a BatchNorm network. It is exactly equivalent for LayerNorm networks.
-accum_steps= 8
+    opt= torch.optim.AdamW(model.parameters(), lr=lr_min)
+    gamma = (lr_max / lr_min) ** (1.0 / num_steps)
+    lrs, losses, it = [], [], iter(loader)
+    for step in range(num_steps):
+        try:
+            x, y = next(it)
+        except StopIteration:
+            it = iter(loader); x, y = next(it)
+        lr = lr_min * gamma ** step
+        for g in opt.param_groups:
+            g[&quot;lr&quot;] = lr
+        opt.zero_grad(set_to_none=True)
+        loss = loss_fn(model(x), y)
+        loss.backward()
+        opt.step()
+        lrs.append(lr); losses.append(loss.item())
+        if step &gt; 10 and loss.item() &gt; 4 * min(losses):
+            break
+    return lrs, losses</code></pre><p>Plot loss against . Pick roughly one order of magnitude below the value where the loss is falling fastest, or where the curve turns upward — whichever is smaller. Reset the model afterwards; the test has trained it on a strange schedule.</p><h3 id="schedules-186">Schedules</h3><p>158</p></section><section id="page-159"><small>Page 159</small><p>Step zero lr near zero Linear warmup over 2000 steps Peak lr 3e-4 Figure 5.3 — Schedules</p><p>159 Cosine decay to ten percent of peak</p><p>Linear decay to zero</p><p>Step decay times 0.1 every 30 epochs</p><p>Cosine with warm restarts</p><p>One cycle up then down End of training</p></section><section id="page-160"><small>Page 160</small><p>Chapter 5. Neural Network Fundamentals Cosine decay over the full run, from a peak is the default recommendation for transformers. With to a floor of about ten per cent of peak, after a linear warmup, the step and the total: Step decay is fine for vision and easy to reason about. Warm restarts help when you want good intermediate checkpoints or a cheap ensemble of snapshots, but they make the loss curve hard to read. One-cycle — warm up to a high peak, decay to near zero, with momentum moving inversely — is the strongest choice when the compute budget is fixed and short. Linear decay to zero is common for fine-tuning and behaves almost identic‐ ally to cosine. The critical property all of them share: the learning rate must be small at the end. A schedule that stops at the peak leaves visible loss on the table.</p><h3 id="warmup-187">Warmup</h3><p>At step 1 Adam has seen exactly one gradient. The bias-corrected second moment nitude is , so the update mag‐</p><p>for every coordinate, regardless of whether that coordinate&#x27;s gradient is meaningful or pure minibatch noise. Early on the variance of across minibatches is huge, so the effective per-coordinate step is wildly unreliable, and a few large bad steps push the network into a region it never recovers from. Warmup keeps tiny while the second-moment estimates accumulate enough samples to be stable. For transformers, warmup interacts with the residual stream too: at initialisation, post-norm blocks have large gradients at the output layer, and warmup buys time for LayerNorm gains and attention logits to settle. Typical: 1 to 5 per cent of total steps, or a flat 2,000 steps for a large pretraining run. Removing warmup from a transformer run is one of the most reliable ways to produce divergence.</p><p>Interview probe. Your transformer diverges at step 300 with a loss spike to NaN. Walk me through the diagnosis. Strong answer. Check in this order: is there warmup and is the peak learning rate sane for the width; is gradient clipping on; inspect the gradient norm history for a spike preceding the NaN; check for a bad batch, for instance a sequence of repeated tokens or an all-padding batch; check numerics in the attention softmax and in any fp16 accumulation. If gradient norm spikes first, clip harder and lower to 0.95 so the second moment recovers faster. If the NaN appears with no gradient-norm precursor, suspect an overflow inside the forward pass rather than the optimiser. Red flag. Candidate immediately says &quot;lower the learning rate&quot; and stops, without a way to distinguish an optimiser problem from a data or numerics problem.</p><h2 id="batch-size-188">Batch size</h2><p>Two scaling rules, and both are derivable. Take SGD steps with batch barely changes over those steps, the total displacement is approximately and learning rate where . If the gradient is the average gradi‐ ent. One step with batch at learning rate displaces . Matching gives : the linear scaling rule, learning rate proportional to batch size. Now match noise instead. The per-step parameter noise has covariance , where is the per-example gradient covariance. Holding that constant across batch sizes gives : the square-root rule. Linear scal‐ ing matches the deterministic drift; square-root matches the stochastic diffusion. In practice linear works well for SGD up to a few thousand examples per batch and then breaks down; square-root is the better default for Adam, whose update is already normalised by a gradient scale.</p><p>160</p></section><section id="page-161"><small>Page 161</small><p>Chapter 5. Neural Network Fundamentals</p><p>The generalisation-gap debate: large batches were observed to reach worse test accuracy, and the sharp- minima story was offered as the explanation. Later work showed most of the gap closes with the right learning rate scaling, warmup, and an equal number of epochs rather than steps. The residual effect, if any, is small. Do not claim large batches inherently generalise worse; say the gap is largely an optimisation and tuning artefact and that it is still argued about. Gradient accumulation simulates a large batch on small hardware: run micro-batches, sum the gradients, step once. The only subtleties are dividing the loss by so the gradient magnitude matches, and that batch normalisation statistics are computed per micro-batch, so accumulation is not equivalent to a true large batch for a BatchNorm network. It is exactly equivalent for LayerNorm networks.</p><pre class="fde-code"><code>accum_steps= 8
 opt.zero_grad(set_to_none=True)
 for i, (x, y) in enumerate(loader):
-loss = loss_fn(model(x), y) / accum_steps
-loss.backward()
-if (i + 1) % accum_steps== 0:
-torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-opt.step()
-opt.zero_grad(set_to_none=True)
-What usually decides batch size is hardware. Pick the largest batch that fits and keeps the matrix multiplica‐
-tions at good arithmetic intensity, with per-device dimensions that are multiples of the tensor-core tile — 8 or
-64 depending on precision — then tune the learning rate for it. Above the critical batch size for the task, doub‐
-ling the batch stops halving the number of steps needed and you are buying nothing.
-</p><h3 id="normalisation-189">Normalisation</h3><p>
-Batch normalisation normalises each feature across the batch. For activation in a batch of size :
-and with learnable . At inference there is no batch, so BatchNorm uses running estimates accumulated
-during training, and likewise for the variance, with typically 0.1. This train/inference
-asymmetry is the source of most BatchNorm bugs: forgetting model.eval(), fine-tuning with a batch size of 2
-so the running stats get poisoned, or a distribution shift between train and serve that makes the frozen
-statistics wrong.
-BatchNorm&#x27;s dependence on the batch is its weakness. With the estimates of and are noisy enough
-to hurt; with variable-length sequences the per-timestep statistics are computed over different numbers of
-valid positions; and any cross-device synchronisation of statistics costs communication.
-Layer normalisation removes the dependency by normalising across the feature dimension of each token
-independently. For a vector the mean and variance are taken over the features of that one example.
-Identical behaviour at train and inference, no running statistics, no batch coupling, works with sequence
-lengths that vary per example. That is why transformers use it.
-161</p></section><section id="page-162"><small>Page 162</small><p>Chapter 5. Neural Network Fundamentals
-RMSNorm drops the mean subtraction:
-It removes one pass over the features and the parameter, and matches LayerNorm quality on language mod‐
-els, which suggests the re-centring was never the important part — the re-scaling was. It is now standard in
-large open-weight models.
-Group normalisation splits channels into normalisation is the should be removed.
-groups and normalises within each group per example; instance
-case, per channel per example, used for style transfer where per-image contrast
-Normalisa‐
-tion
-Statistics over Batch depend‐
-ent
-Train equals infer‐
-ence
-Typical use
-BatchNorm batch and spatial dims, per
-channel
-yes no, uses running
-stats
-CNNs with large batches
-LayerNorm all features of one example no yes transformers, RNNs
-RMSNorm all features, no mean removal no yes modern LLMs
-GroupNorm channel group and spatial dims no yes detection, segmentation, small
-batches
-InstanceNorm spatial dims per channel per ex‐
-ample
-no yes style transfer, generative vision
-class RMSNorm(nn.Module):
-def __init__(self, dim: int, eps: float = 1e-6):
-super().__init__()
-self.eps = eps
-self.gain= nn.Parameter(torch.ones(dim))
-def forward(self, x: torch.Tensor) -&gt; torch.Tensor:
-rms = x.float().pow(2).mean(dim=-1, keepdim=True).add(self.eps).rsqrt()
-return (x.float() * rms).type_as(x) * self.gain
-Note the cast to fp32 for the reduction; computing the mean of squares in fp16 over a wide hidden dimension
-is a classic overflow.
-</p><h3 id="why-normalisation-helps-190">Why normalisation helps</h3><p>
-The original story was internal covariate shift: layers must keep re-adapting to the changing distribution of
-their inputs. That explanation has not held up well — networks trained with deliberately injected distribution
-shift after BatchNorm still train fine. The better-supported account is that normalisation improves the
-conditioning of the loss surface: it bounds the effective Lipschitz constant of the loss and of the gradient, so
-the local quadratic approximation is trustworthy over a longer step, which permits a larger learning rate. A
-second effect is scale invariance — since for , the gradient with respect to the weight is
-orthogonal to the weight itself, and the effective learning rate becomes , giving an automatic decay as
-weights grow. A third, for BatchNorm specifically, is regularisation from the noise in the minibatch statistics.
-Be honest in an interview: the mechanism is still debated, and you should present conditioning as the leading
-explanation rather than as settled fact.
-162</p></section><section id="page-163"><small>Page 163</small><p>Chapter 5. Neural Network Fundamentals
-</p><h3 id="pre-norm-versus-post-norm-191">Pre-norm versus post-norm</h3><p>
-Post-norm puts the normalisation after the residual addition: . Pre-norm puts it inside the
-branch: . In pre-norm the residual path from input to output is an unbroken sum of terms with
-no normalisation on it, so the gradient reaching layer 1 contains an exact identity component and the gradient
-norm stays roughly constant with depth. In post-norm every residual addition is followed by a rescaling, and
-the product of those Jacobians shrinks or grows with depth, which is why deep post-norm transformers need
-careful warmup and often will not train at all past a few dozen layers. Pre-norm is what made 100-layer-plus
-transformers routine. The cost is that the residual stream&#x27;s magnitude grows across layers, so a final
-normalisation before the output head is required, and pre-norm models are often a touch worse at equal depth
-when both do train.
-Interview probe. Why can you not simply swap LayerNorm for BatchNorm in a transformer encoder? Strong an‐
-swer. BatchNorm would normalise each hidden feature across all tokens in the batch, mixing statistics across
-sequences of different lengths and across padding positions, and would make each token&#x27;s representation de‐
-pend on the other sequences in the batch — which breaks the per-example independence needed for autore‐
-gressive decoding and for reproducible inference. It also requires running statistics that will not match the token-
-length distribution at serve time. LayerNorm is per-token and batch-independent, so training and inference are
-identical. Red flag. Candidate says LayerNorm is used because it is faster. It is not the reason, and BatchNorm is
-often cheaper.
-</p><h3 id="regularisation-192">Regularisation</h3><p>
-Weight decay is the workhorse. Under AdamW it is decoupled, as derived above; under SGD, and weight
-decay coincide up to a factor of . In modern LLM pretraining, decay of $0.1$ on matrices only is standard,
-and its role is closer to keeping the parameter norm and hence the effective learning rate in a good range than
-to classical capacity control.
-Dropout zeroes each activation independently with probability during training and rescales the survivors
-by (inverted dropout) so that the expected activation is unchanged and inference is a plain forward pass. It
-is used far less in modern transformers: pretraining on a corpus larger than the model can memorise is already
-the regulariser, and dropout costs throughput and adds gradient noise you do not need. It reappears during
-fine-tuning on small datasets, typically at 0.05 to 0.1.
-Stochastic depth drops entire residual branches with probability that increases linearly with depth, so
-. It regularises and speeds up training by skipping computation, and it is
-with standard in deep vision transformers.
-Label smoothing replaces the one-hot target with on the true class and elsewhere for classes.
-Cross-entropy is minimised when the predicted distribution equals the target, so the optimal logit gap becomes
-finite:
-Without smoothing the optimum is at infinite logit gap, which is why unsmoothed networks are systematically
-overconfident. Smoothing caps the confidence and improves calibration, at the cost of collapsing within-class
-logit structure — which is why it can hurt distillation and retrieval, where those relative logits carry the signal.
-Data augmentation is the most reliable regulariser when you have an exact invariance to encode: flips and
-crops for natural images, mixup and cutmix as label-mixing regularisers, SpecAugment for audio. For text,
-augmentation is weak and usually not worth it. Early stopping on a held-out metric with patience is free and
-163</p></section><section id="page-164"><small>Page 164</small><p>Chapter 5. Neural Network Fundamentals
-should always be on, but note that with a decaying schedule the best checkpoint is almost always near the
-end, so patience mostly protects you from divergence.
-</p><h3 id="gradient-clipping-193">Gradient clipping</h3><p>
-Clipping by global norm rescales the whole gradient vector when it is too long, preserving direction:
-Clipping by value clamps each coordinate independently to $[-c, c]$, which changes the update direction and
-is generally worse. Use norm clipping with as a default. It is effectively mandatory for RNNs, where the
-exploding-gradient regime is intrinsic, and for large transformer pretraining, where a single pathological batch
-can otherwise destroy the run. Log the pre-clip gradient norm as a first-class metric: a rising trend predicts
-instability before the loss shows it.
-</p><h3 id="hyperparameter-search-194">Hyperparameter search</h3><p>
-Manual search is a real method and often the best one, because you learn the shape of the problem. Grid
-search is the wrong default. If you grid hyperparameters with values each you spend probe distinct values of the single dimension that matters. Random search with trials probes trials but only ever
-distinct val‐
-ues of every dimension for the same budget — that is the whole argument, and it wins because
-hyperparameter importance is highly unequal.
-Bayesian optimisation fits a surrogate — a Gaussian process or a tree-structured Parzen estimator — over the
-objective and picks the next point by maximising expected improvement. Worth it when a single trial is
-expensive and the budget is tens of trials, not thousands. Successive halving trains many configurations for a
-small budget, keeps the top fraction, multiplies the budget, and repeats; Hyperband runs successive halving at
-several starting bracket sizes to hedge against configurations that are slow starters. Combining a TPE sampler
-with a Hyperband pruner is the standard practical setup.
-Tune in this order: learning rate and schedule first, then batch size subject to hardware, then weight decay,
-then warmup length, then architecture width and depth, then everything else. Search on a log scale for
-learning rate and weight decay, linear for dropout and label smoothing.
-Interview probe. You have 40 GPU-hours and eight hyperparameters. How do you spend it? Strong answer. Do
-not search eight. Fix six at known-good defaults, run a learning-rate range test for a few minutes to bracket ,
-then spend the bulk on random search over log-uniform learning rate and log-uniform weight decay with a Hyper‐
-band pruner at one-tenth of full training length, and reserve about a quarter of the budget for a single full-length
-run of the best configuration. Report the variance across two seeds so the winner is not noise. Red flag. Candid‐
-ate proposes a full grid over all eight and cannot estimate how many trials that is.
-</p><h3 id="ten-fundamentals-questions-195">Ten fundamentals questions</h3><p>
-Q. Why is AdamW preferred over Adam with regularisation?
-Adding to the gradient sends the penalty through the moment estimates, so each coordinate&#x27;s shrinkage is
-divided by — parameters with large gradient history barely decay and quiet ones decay hard. AdamW
-applies the multiplicative shrink directly to the parameter, so decay is uniform and its strength is decoupled
-from the learning-rate adaptation.
-164</p></section><section id="page-165"><small>Page 165</small><p>Chapter 5. Neural Network Fundamentals
-Q. Why is warmup needed for Adam but rarely for SGD?
-Adam divides by an estimate of the gradient&#x27;s second moment. With one or two samples that estimate has
-enormous variance, so the effective step size per coordinate is unreliable and can be near the full learning rate
-for pure-noise coordinates. SGD has no such estimate; its early steps are just small in proportion to the gradi‐
-ent.
-Q. Give the two batch-size scaling rules and their derivations in one line each.
-Linear: small steps approximate one root: the per-step noise covariance is -times-bigger step if the gradient is locally constant, so , so holding noise fixed gives .
-. Square-
-Q. What breaks if you use BatchNorm with a batch size of 2?
-The batch statistics are estimated from two samples, so both the normalisation applied during training and the
-running averages accumulated for inference are very noisy. Training becomes unstable and the train/inference
-mismatch grows. Use GroupNorm or LayerNorm instead.
-Q. Why is RMSNorm cheaper than LayerNorm, and why does it work?
-It skips the mean subtraction and the bias term, so one reduction instead of two and fewer parameters. It
-works because the useful effect of normalisation appears to be controlling the scale of the activation vector,
-not its centre.
-Q. Explain the difference between pre-norm and post-norm in one sentence, and its consequence.
-Pre-norm normalises inside the residual branch, leaving a clean identity path so gradient magnitude is depth-
-stable; post-norm normalises after the addition, so gradients are rescaled at every layer and very deep models
-become hard to train without heavy warmup.
-Q. Why does label smoothing improve calibration?
-Unsmoothed cross-entropy is minimised only as the correct logit runs to infinity, so networks push confidence
-towards 1 regardless of true uncertainty. Smoothing makes the optimum a finite logit gap, capping the
-maximum predicted probability and bringing confidence closer to accuracy.
-Q. Does dropout help a large pretrained transformer?
-Usually not during pretraining, where data volume exceeds memorisation capacity and dropout costs
-throughput. It helps when fine-tuning on a small dataset, at low rates.
-Q. When would you clip by value rather than by norm?
-Almost never. Value clipping distorts the update direction, which matters most exactly when the gradient is
-large. It is occasionally used for reinforcement learning objectives where individual coordinates are known to
-blow up, or as a crude last resort in mixed precision.
-Q. Why does random search beat grid search?
-For the same trial count, random search evaluates a distinct value of every hyperparameter in every trial,
-whereas grid search repeats the same few values of the important dimension across many trials that differ only
-in unimportant dimensions. Since importance is very unequal, random covers the dimension that matters far
-more densely.
-</p><h3 id="chapter-5-checklist-196">Chapter 5 checklist</h3><p>
-•
-Universal approximation says a wide enough network can represent a function; it says nothing about
-whether SGD will find it.
-165</p></section><section id="page-166"><small>Page 166</small><p>•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Chapter 5. Neural Network Fundamentals
-Choose ReLU or GELU by default, and check for dead units by monitoring the fraction of zero activations,
-not by intuition.
-Initialise with He for ReLU-family and Xavier for tanh; the goal is unit activation variance through depth.
-AdamW with , decay 0.1 on matrices only, is the transformer default; SGD with momentum
-remains competitive for convolutional nets.
-Learning rate dominates every other hyperparameter; find it with a range test and decay it with cosine
-after linear warmup.
-Warmup is mandatory with adaptive optimisers because early second-moment estimates are noise.
-Scale the learning rate roughly with the square root of batch size for Adam; gradient accumulation
-reproduces a large batch exactly, except for BatchNorm.
-BatchNorm couples examples and differs at inference; LayerNorm and RMSNorm are per-example and
-identical at train and serve.
-Normalisation helps mainly by conditioning the loss surface, not by fixing internal covariate shift, and the
-mechanism is still argued about.
-Pre-norm keeps an unbroken identity path and is what made very deep transformers trainable.
-Clip the global gradient norm at 1.0 and log the pre-clip norm as an early warning signal.
-Tune learning rate, then batch size, then weight decay and warmup; use random search with a Hyperband
-pruner, never a full grid.
-166</p></section><footer><a href="../chapter-4-feature-engineering-and-data-preparation/">← Previous chapter</a><a href="../chapter-6-training-deep-models-in-practice/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    loss = loss_fn(model(x), y) / accum_steps
+    loss.backward()
+    if (i + 1) % accum_steps== 0:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        opt.zero_grad(set_to_none=True)</code></pre><p>What usually decides batch size is hardware. Pick the largest batch that fits and keeps the matrix multiplica‐ tions at good arithmetic intensity, with per-device dimensions that are multiples of the tensor-core tile — 8 or 64 depending on precision — then tune the learning rate for it. Above the critical batch size for the task, doub‐ ling the batch stops halving the number of steps needed and you are buying nothing.</p><h2 id="normalisation-189">Normalisation</h2><p>Batch normalisation normalises each feature across the batch. For activation in a batch of size : and with learnable . At inference there is no batch, so BatchNorm uses running estimates accumulated during training, and likewise for the variance, with typically 0.1. This train/inference asymmetry is the source of most BatchNorm bugs: forgetting model.eval(), fine-tuning with a batch size of 2 so the running stats get poisoned, or a distribution shift between train and serve that makes the frozen statistics wrong. BatchNorm&#x27;s dependence on the batch is its weakness. With the estimates of and are noisy enough to hurt; with variable-length sequences the per-timestep statistics are computed over different numbers of valid positions; and any cross-device synchronisation of statistics costs communication.</p><p>Layer normalisation removes the dependency by normalising across the feature dimension of each token independently. For a vector the mean and variance are taken over the features of that one example. Identical behaviour at train and inference, no running statistics, no batch coupling, works with sequence lengths that vary per example. That is why transformers use it.</p><p>161</p></section><section id="page-162"><small>Page 162</small><p>Chapter 5. Neural Network Fundamentals</p><p>RMSNorm drops the mean subtraction: It removes one pass over the features and the parameter, and matches LayerNorm quality on language mod‐ els, which suggests the re-centring was never the important part — the re-scaling was. It is now standard in large open-weight models. Group normalisation splits channels into normalisation is the should be removed. groups and normalises within each group per example; instance case, per channel per example, used for style transfer where per-image contrast</p><p>Normalisa‐ tion Statistics over Batch depend‐ ent Train equals infer‐ ence Typical use BatchNorm batch and spatial dims, per channel yes no, uses running stats CNNs with large batches LayerNorm all features of one example no yes transformers, RNNs RMSNorm all features, no mean removal no yes modern LLMs GroupNorm channel group and spatial dims no yes detection, segmentation, small batches InstanceNorm spatial dims per channel per ex‐ ample no yes style transfer, generative vision</p><pre class="fde-code"><code>class RMSNorm(nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-6):
+        super().__init__()
+        self.eps = eps
+        self.gain= nn.Parameter(torch.ones(dim))
+
+    def forward(self, x: torch.Tensor) -&gt; torch.Tensor:
+        rms = x.float().pow(2).mean(dim=-1, keepdim=True).add(self.eps).rsqrt()
+        return (x.float() * rms).type_as(x) * self.gain</code></pre><p>Note the cast to fp32 for the reduction; computing the mean of squares in fp16 over a wide hidden dimension is a classic overflow.</p><h3 id="why-normalisation-helps-190">Why normalisation helps</h3><p>The original story was internal covariate shift: layers must keep re-adapting to the changing distribution of their inputs. That explanation has not held up well — networks trained with deliberately injected distribution shift after BatchNorm still train fine. The better-supported account is that normalisation improves the conditioning of the loss surface: it bounds the effective Lipschitz constant of the loss and of the gradient, so the local quadratic approximation is trustworthy over a longer step, which permits a larger learning rate. A second effect is scale invariance — since for , the gradient with respect to the weight is orthogonal to the weight itself, and the effective learning rate becomes , giving an automatic decay as weights grow. A third, for BatchNorm specifically, is regularisation from the noise in the minibatch statistics. Be honest in an interview: the mechanism is still debated, and you should present conditioning as the leading explanation rather than as settled fact.</p><p>162</p></section><section id="page-163"><small>Page 163</small><p>Chapter 5. Neural Network Fundamentals</p><h3 id="pre-norm-versus-post-norm-191">Pre-norm versus post-norm</h3><p>Post-norm puts the normalisation after the residual addition: . Pre-norm puts it inside the branch: . In pre-norm the residual path from input to output is an unbroken sum of terms with no normalisation on it, so the gradient reaching layer 1 contains an exact identity component and the gradient norm stays roughly constant with depth. In post-norm every residual addition is followed by a rescaling, and the product of those Jacobians shrinks or grows with depth, which is why deep post-norm transformers need careful warmup and often will not train at all past a few dozen layers. Pre-norm is what made 100-layer-plus transformers routine. The cost is that the residual stream&#x27;s magnitude grows across layers, so a final normalisation before the output head is required, and pre-norm models are often a touch worse at equal depth when both do train.</p><p>Interview probe. Why can you not simply swap LayerNorm for BatchNorm in a transformer encoder? Strong an‐ swer. BatchNorm would normalise each hidden feature across all tokens in the batch, mixing statistics across sequences of different lengths and across padding positions, and would make each token&#x27;s representation de‐ pend on the other sequences in the batch — which breaks the per-example independence needed for autore‐ gressive decoding and for reproducible inference. It also requires running statistics that will not match the token- length distribution at serve time. LayerNorm is per-token and batch-independent, so training and inference are identical. Red flag. Candidate says LayerNorm is used because it is faster. It is not the reason, and BatchNorm is often cheaper.</p><h2 id="regularisation-192">Regularisation</h2><p>Weight decay is the workhorse. Under AdamW it is decoupled, as derived above; under SGD, and weight decay coincide up to a factor of . In modern LLM pretraining, decay of $0.1$ on matrices only is standard, and its role is closer to keeping the parameter norm and hence the effective learning rate in a good range than to classical capacity control. Dropout zeroes each activation independently with probability during training and rescales the survivors by (inverted dropout) so that the expected activation is unchanged and inference is a plain forward pass. It is used far less in modern transformers: pretraining on a corpus larger than the model can memorise is already the regulariser, and dropout costs throughput and adds gradient noise you do not need. It reappears during fine-tuning on small datasets, typically at 0.05 to 0.1. Stochastic depth drops entire residual branches with probability that increases linearly with depth, so . It regularises and speeds up training by skipping computation, and it is with standard in deep vision transformers. Label smoothing replaces the one-hot target with on the true class and elsewhere for classes. Cross-entropy is minimised when the predicted distribution equals the target, so the optimal logit gap becomes finite:</p><p>Without smoothing the optimum is at infinite logit gap, which is why unsmoothed networks are systematically overconfident. Smoothing caps the confidence and improves calibration, at the cost of collapsing within-class logit structure — which is why it can hurt distillation and retrieval, where those relative logits carry the signal.</p><p>Data augmentation is the most reliable regulariser when you have an exact invariance to encode: flips and crops for natural images, mixup and cutmix as label-mixing regularisers, SpecAugment for audio. For text, augmentation is weak and usually not worth it. Early stopping on a held-out metric with patience is free and</p><p>163</p></section><section id="page-164"><small>Page 164</small><p>Chapter 5. Neural Network Fundamentals</p><p>should always be on, but note that with a decaying schedule the best checkpoint is almost always near the end, so patience mostly protects you from divergence.</p><h2 id="gradient-clipping-193">Gradient clipping</h2><p>Clipping by global norm rescales the whole gradient vector when it is too long, preserving direction:</p><p>Clipping by value clamps each coordinate independently to $[-c, c]$, which changes the update direction and is generally worse. Use norm clipping with as a default. It is effectively mandatory for RNNs, where the exploding-gradient regime is intrinsic, and for large transformer pretraining, where a single pathological batch can otherwise destroy the run. Log the pre-clip gradient norm as a first-class metric: a rising trend predicts instability before the loss shows it.</p><h2 id="hyperparameter-search-194">Hyperparameter search</h2><p>Manual search is a real method and often the best one, because you learn the shape of the problem. Grid search is the wrong default. If you grid hyperparameters with values each you spend probe distinct values of the single dimension that matters. Random search with trials probes trials but only ever distinct val‐ ues of every dimension for the same budget — that is the whole argument, and it wins because hyperparameter importance is highly unequal.</p><p>Bayesian optimisation fits a surrogate — a Gaussian process or a tree-structured Parzen estimator — over the objective and picks the next point by maximising expected improvement. Worth it when a single trial is expensive and the budget is tens of trials, not thousands. Successive halving trains many configurations for a small budget, keeps the top fraction, multiplies the budget, and repeats; Hyperband runs successive halving at several starting bracket sizes to hedge against configurations that are slow starters. Combining a TPE sampler with a Hyperband pruner is the standard practical setup.</p><p>Tune in this order: learning rate and schedule first, then batch size subject to hardware, then weight decay, then warmup length, then architecture width and depth, then everything else. Search on a log scale for learning rate and weight decay, linear for dropout and label smoothing.</p><p>Interview probe. You have 40 GPU-hours and eight hyperparameters. How do you spend it? Strong answer. Do not search eight. Fix six at known-good defaults, run a learning-rate range test for a few minutes to bracket , then spend the bulk on random search over log-uniform learning rate and log-uniform weight decay with a Hyper‐ band pruner at one-tenth of full training length, and reserve about a quarter of the budget for a single full-length run of the best configuration. Report the variance across two seeds so the winner is not noise. Red flag. Candid‐ ate proposes a full grid over all eight and cannot estimate how many trials that is.</p><h2 id="ten-fundamentals-questions-195">Ten fundamentals questions</h2><p>Q. Why is AdamW preferred over Adam with regularisation? Adding to the gradient sends the penalty through the moment estimates, so each coordinate&#x27;s shrinkage is divided by — parameters with large gradient history barely decay and quiet ones decay hard. AdamW applies the multiplicative shrink directly to the parameter, so decay is uniform and its strength is decoupled from the learning-rate adaptation.</p><p>164</p></section><section id="page-165"><small>Page 165</small><p>Chapter 5. Neural Network Fundamentals</p><p>Q. Why is warmup needed for Adam but rarely for SGD?</p><p>Adam divides by an estimate of the gradient&#x27;s second moment. With one or two samples that estimate has enormous variance, so the effective step size per coordinate is unreliable and can be near the full learning rate for pure-noise coordinates. SGD has no such estimate; its early steps are just small in proportion to the gradi‐ ent.</p><p>Q. Give the two batch-size scaling rules and their derivations in one line each. Linear: small steps approximate one root: the per-step noise covariance is -times-bigger step if the gradient is locally constant, so , so holding noise fixed gives . . Square-</p><p>Q. What breaks if you use BatchNorm with a batch size of 2?</p><p>The batch statistics are estimated from two samples, so both the normalisation applied during training and the running averages accumulated for inference are very noisy. Training becomes unstable and the train/inference mismatch grows. Use GroupNorm or LayerNorm instead.</p><p>Q. Why is RMSNorm cheaper than LayerNorm, and why does it work?</p><p>It skips the mean subtraction and the bias term, so one reduction instead of two and fewer parameters. It works because the useful effect of normalisation appears to be controlling the scale of the activation vector, not its centre.</p><p>Q. Explain the difference between pre-norm and post-norm in one sentence, and its consequence.</p><p>Pre-norm normalises inside the residual branch, leaving a clean identity path so gradient magnitude is depth- stable; post-norm normalises after the addition, so gradients are rescaled at every layer and very deep models become hard to train without heavy warmup.</p><p>Q. Why does label smoothing improve calibration?</p><p>Unsmoothed cross-entropy is minimised only as the correct logit runs to infinity, so networks push confidence towards 1 regardless of true uncertainty. Smoothing makes the optimum a finite logit gap, capping the maximum predicted probability and bringing confidence closer to accuracy.</p><p>Q. Does dropout help a large pretrained transformer?</p><p>Usually not during pretraining, where data volume exceeds memorisation capacity and dropout costs throughput. It helps when fine-tuning on a small dataset, at low rates.</p><p>Q. When would you clip by value rather than by norm?</p><p>Almost never. Value clipping distorts the update direction, which matters most exactly when the gradient is large. It is occasionally used for reinforcement learning objectives where individual coordinates are known to blow up, or as a crude last resort in mixed precision.</p><p>Q. Why does random search beat grid search?</p><p>For the same trial count, random search evaluates a distinct value of every hyperparameter in every trial, whereas grid search repeats the same few values of the important dimension across many trials that differ only in unimportant dimensions. Since importance is very unequal, random covers the dimension that matters far more densely.</p><h2 id="chapter-5-checklist-196">Chapter 5 checklist</h2><p>• Universal approximation says a wide enough network can represent a function; it says nothing about whether SGD will find it.</p><p>165</p></section><section id="page-166"><small>Page 166</small><p>•</p><p>• •</p><p>•</p><p>• •</p><p>•</p><p>•</p><p>• • • Chapter 5. Neural Network Fundamentals</p><p>Choose ReLU or GELU by default, and check for dead units by monitoring the fraction of zero activations, not by intuition. Initialise with He for ReLU-family and Xavier for tanh; the goal is unit activation variance through depth. AdamW with , decay 0.1 on matrices only, is the transformer default; SGD with momentum remains competitive for convolutional nets. Learning rate dominates every other hyperparameter; find it with a range test and decay it with cosine after linear warmup. Warmup is mandatory with adaptive optimisers because early second-moment estimates are noise. Scale the learning rate roughly with the square root of batch size for Adam; gradient accumulation reproduces a large batch exactly, except for BatchNorm. BatchNorm couples examples and differs at inference; LayerNorm and RMSNorm are per-example and identical at train and serve. Normalisation helps mainly by conditioning the loss surface, not by fixing internal covariate shift, and the mechanism is still argued about. Pre-norm keeps an unbroken identity path and is what made very deep transformers trainable. Clip the global gradient norm at 1.0 and log the pre-clip norm as an early warning signal. Tune learning rate, then batch size, then weight decay and warmup; use random search with a Hyperband pruner, never a full grid.</p><p>166</p></section><footer><a href="../chapter-4-feature-engineering-and-data-preparation/">← Previous chapter</a><a href="../chapter-6-training-deep-models-in-practice/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

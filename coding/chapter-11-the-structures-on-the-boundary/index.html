@@ -1,493 +1,169 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 11. The Structures on the Boundary</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 11. The Structures on the Boundary</h1><a href="../../The-Coding-Interview-Guide.pdf#page=333">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#who-should-actually-read-this-502">Who should actually read this</a><a href="#the-ladder-of-cheaper-answers-503">The ladder of cheaper answers</a><a href="#the-fenwick-tree-504">The Fenwick tree</a><a href="#the-segment-tree-505">The segment tree</a><a href="#choosing-between-them-506">Choosing between them</a><a href="#coordinate-compression-507">Coordinate compression</a><a href="#what-to-skip-plainly-508">What to skip, plainly</a><a href="#problems-509">Problems</a><a href="#p1-range-sum-with-point-updates-easy-510">P1. Range Sum With Point Updates — Easy</a><a href="#p2-range-minimum-with-point-updates-medium-511">P2. Range Minimum With Point Updates — Medium</a><a href="#p3-count-inversions-in-an-array-medium-512">P3. Count Inversions in an Array — Medium</a><a href="#p4-count-of-smaller-numbers-after-self-hard-513">P4. Count of Smaller Numbers After Self — Hard</a><a href="#p5-number-of-range-sums-within-a-bound-hard-514">P5. Number of Range Sums Within a Bound — Hard</a><a href="#p6-rectangle-area-covered-by-overlapping-rectangles-hard-515">P6. Rectangle Area Covered by Overlapping Rectangles — Hard</a><a href="#questions-interviewers-ask-516">Questions interviewers ask</a><a href="#chapter-11-checklist-517">Chapter 11 checklist</a></nav></details></aside><article><section id="page-333"><small>Page 333</small><p>Chapter 11. The Structures on the Boundary
-Chapter 11. The Structures on the Boundary
-This chapter covers Fenwick trees and segment trees: two structures that sit right on the boundary of what a
-coding interview will ask. They deliver O(log n) updates interleaved with O(log n) range queries, and they
-are the correct answer to a narrow band of problems and the wrong answer to a much wider band that a
-prefix-sum array already solves. In frequency terms this is the least-asked chapter in the book — most
-candidates will never be asked to write either structure. Deliberately excluded: balanced binary search tree
-rotations, lazy propagation, persistent segment trees, heavy-light decomposition and link-cut trees, none of
-which are asked in a coding round.
-</p><h3 id="who-should-actually-read-this-502">Who should actually read this</h3><p>
-Read the implementations if you are interviewing at a company with a competitive-programming influence —
-quantitative trading firms, some infrastructure and database teams, and companies that recruit heavily from
-programming-contest pipelines — or if you have ever been handed a range-query problem in a real loop. If
-that is not you, read the next two sections for the recognition signals, skim the problem statements so the
-phrase &quot;range sum with updates&quot; does not surprise you, and skip the code. That is a defensible allocation of
-preparation time, and this chapter would rather say so than pretend a segment tree is a general-purpose
-interview skill.
-The recognition signal is narrow and precise: the input contains both queries over a contiguous range and
-modifications to individual elements, interleaved, and both are frequent. Every word matters. Drop
-&quot;modifications&quot; and you want a prefix sum. Drop &quot;interleaved&quot; and you can batch. Drop &quot;frequent&quot; and a linear
-scan per query is fine.
-</p><h3 id="the-ladder-of-cheaper-answers-503">The ladder of cheaper answers</h3><p>
-Before you write a segment tree, you must be seen to climb this ladder and fail at every rung. Reaching for a
-segment tree when a prefix sum suffices is the single most common way this topic loses points, because it
-reads as pattern-matching on vocabulary rather than judgement.
-Situation Right answer Build Query Update
-Static array, range sum Prefix-sum array O(n) O(1) not supported
-Static 2D grid, rectangle sum 2D prefix sum O(mn) O(1) not supported
-Range increments, queries only at the end Difference array O(n) O(1) after one pass O(1)
-Static array, range minimum, many queries Sparse table O(n log n) O(1) not supported
-Updates and range sum interleaved Fenwick tree O(n log n) O(log n) O(log n)
-Updates and any associative range query Segment tree O(n) O(log n) O(log n)
-Few queries, any shape Plain loop none O(n) O(1)
-The sparse table row is worth one sentence and no more: it precomputes the minimum of every power-of-two-
-length window and answers a static range minimum in O(1) by overlapping two windows. It is real, it is
-333</p></section><section id="page-334"><small>Page 334</small><p>Chapter 11. The Structures on the Boundary
-short, and it is almost never what an interviewer wants — if they wanted static range minimum they would
-have asked something else. Name it and move on.
-Interview probe. The array never changes and I only ask for range sums. What do you build? Strong answer. A
-prefix-sum array. One pass to build, O(1) per query, O(n) extra space. A Fenwick tree would also work but it
-makes queries O(log n) instead of O(1) and costs me twenty lines for nothing. Red flag. Candidate writes a
-segment tree anyway because the word &quot;range&quot; appeared, and cannot say what it bought over the prefix sum.
-</p><h3 id="the-fenwick-tree-504">The Fenwick tree</h3><p>
-The Fenwick tree, also called a binary indexed tree, is an implicit tree stored in a flat array of length n + 1. It
-is taught first here purely because it is shorter to write: fifteen lines against forty, and under interview time
-pressure that matters.
-The idea. Index i in the tree array is responsible for a block of the original array ending at i, whose length is
-i &amp; (-i) — the value of the lowest set bit of i. So index 12, binary 1100, has low bit 4 and covers the four
-original elements ending at position 12. Index 8, binary 1000, has low bit 8 and covers eight elements. Every
-prefix decomposes into at most log n such blocks, and you walk that decomposition by repeatedly stripping
-the low bit.
-Two directions, and this is the entire mental model:
-•
-•
-To query the prefix ending at i, add tree[i] and then remove the low bit: i -= i &amp; (-i). You are peel‐
-ing blocks off the right end of the prefix.
-To update position i, add the delta to tree[i] and then add the low bit: i += i &amp; (-i). You are walk‐
-ing to the next larger block that contains i.
-The tree is one-indexed internally; the public interface below is zero-indexed, which is what an interviewer
-will assume.
-class FenwickTree:
-&quot;&quot;&quot;Point update, prefix query, over an invertible aggregation.&quot;&quot;&quot;
-def __init__(self, size: int) -&gt; None:
-self.size = size
-self.tree: list[int] = [0] * (size + 1)
-def update(self, index: int, delta: int) -&gt; None:
-&quot;&quot;&quot;Add delta to position index, zero-indexed.&quot;&quot;&quot;
-i = index + 1
-while i &lt;= self.size:
-self.tree[i] += delta
-i += i &amp; (-i)
-def prefix_sum(self, count: int) -&gt; int:
-&quot;&quot;&quot;Sum of the first count elements, positions 0 through count - 1.&quot;&quot;&quot;
-total = 0
-i = min(count, self.size)
-while i &gt; 0:
-total += self.tree[i]
-i -= i &amp; (-i)
-return total
-def range_sum(self, left: int, right: int) -&gt; int:
-&quot;&quot;&quot;Inclusive sum over positions left through right.&quot;&quot;&quot;
-if self.size == 0 or left &gt; right:
-334</p></section><section id="page-335"><small>Page 335</small><p>Chapter 11. The Structures on the Boundary
-return 0
-return self.prefix_sum(right + 1) - self.prefix_sum(max(left, 0))
-Range queries come from the difference of two prefixes, and that is exactly the limitation. Subtraction requires
-an invertible aggregation: sum, count, and XOR work; minimum does not, because knowing min over [0, r]
-and min over [0, l-1] tells you nothing about min over [l, r]. If the question says minimum or maximum,
-you need a segment tree.
-Building from an existing array by calling update n times is O(n log n), which is fine. An O(n) build exists
-and nobody will ask for it.
-</p><h3 id="the-segment-tree-505">The segment tree</h3><p>
-A segment tree stores an explicit binary tree over ranges: the root covers the whole array, each internal node
-splits its range in half, and each leaf is one element. Every node caches the aggregate of its range. The array-
-backed layout puts the root at index 1 and gives node v children 2v and 2v + 1, so no pointers are needed; a
-size of 4n is always enough.
-node 4 sum 2 covers 0 to
-0
-node 2 sum 7 covers 0 to
-1
-node 5 sum 5 covers 1 to
-1
-node 1 sum 12 covers 0
-to 3
-node 3 sum 5 covers 2 to
-3
-node 6 sum 1 covers 2 to
-2
-node 7 sum 4 covers 3 to
-3
-Figure 11.1 — The segment tree
-That is the tree for the array [2, 5, 1, 4]. A query for range [1, 3] visits node 5 and node 3 and combines
-5 + 5 = 10. The key property: any range decomposes into O(log n) nodes, at most two per level.
-The advantage over a Fenwick tree is that the aggregation only has to be associative, not invertible. Sum,
-minimum, maximum, greatest common divisor, bitwise AND and OR all work by swapping the combine
-function and its identity element.
-from collections.abc import Callable
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 11. The Structures on the Boundary</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 11. The Structures on the Boundary</h1><a href="../../The-Coding-Interview-Guide.pdf#page=333">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#who-should-actually-read-this-502">Who should actually read this</a><a data-depth="1" href="#the-ladder-of-cheaper-answers-503">The ladder of cheaper answers</a><a data-depth="1" href="#the-fenwick-tree-504">The Fenwick tree</a><a data-depth="1" href="#the-segment-tree-505">The segment tree</a><a data-depth="1" href="#choosing-between-them-506">Choosing between them</a><a data-depth="1" href="#coordinate-compression-507">Coordinate compression</a><a data-depth="1" href="#what-to-skip-plainly-508">What to skip, plainly</a><a data-depth="1" href="#problems-509">Problems</a><a data-depth="2" href="#p1-range-sum-with-point-updates-easy-510">P1. Range Sum With Point Updates — Easy</a><a data-depth="2" href="#p2-range-minimum-with-point-updates-medium-511">P2. Range Minimum With Point Updates — Medium</a><a data-depth="2" href="#p3-count-inversions-in-an-array-medium-512">P3. Count Inversions in an Array — Medium</a><a data-depth="2" href="#p4-count-of-smaller-numbers-after-self-hard-513">P4. Count of Smaller Numbers After Self — Hard</a><a data-depth="2" href="#p5-number-of-range-sums-within-a-bound-hard-514">P5. Number of Range Sums Within a Bound — Hard</a><a data-depth="2" href="#p6-rectangle-area-covered-by-overlapping-rectangles-hard-515">P6. Rectangle Area Covered by Overlapping Rectangles — Hard</a><a data-depth="1" href="#questions-interviewers-ask-516">Questions interviewers ask</a><a data-depth="1" href="#chapter-11-checklist-517">Chapter 11 checklist</a></nav></details></aside><article><section id="page-333"><small>Page 333</small><p>Chapter 11. The Structures on the Boundary</p><p>Chapter 11. The Structures on the Boundary</p><p>This chapter covers Fenwick trees and segment trees: two structures that sit right on the boundary of what a coding interview will ask. They deliver O(log n) updates interleaved with O(log n) range queries, and they are the correct answer to a narrow band of problems and the wrong answer to a much wider band that a prefix-sum array already solves. In frequency terms this is the least-asked chapter in the book — most candidates will never be asked to write either structure. Deliberately excluded: balanced binary search tree rotations, lazy propagation, persistent segment trees, heavy-light decomposition and link-cut trees, none of which are asked in a coding round.</p><h2 id="who-should-actually-read-this-502">Who should actually read this</h2><p>Read the implementations if you are interviewing at a company with a competitive-programming influence — quantitative trading firms, some infrastructure and database teams, and companies that recruit heavily from programming-contest pipelines — or if you have ever been handed a range-query problem in a real loop. If that is not you, read the next two sections for the recognition signals, skim the problem statements so the phrase &quot;range sum with updates&quot; does not surprise you, and skip the code. That is a defensible allocation of preparation time, and this chapter would rather say so than pretend a segment tree is a general-purpose interview skill.</p><p>The recognition signal is narrow and precise: the input contains both queries over a contiguous range and modifications to individual elements, interleaved, and both are frequent. Every word matters. Drop &quot;modifications&quot; and you want a prefix sum. Drop &quot;interleaved&quot; and you can batch. Drop &quot;frequent&quot; and a linear scan per query is fine.</p><h2 id="the-ladder-of-cheaper-answers-503">The ladder of cheaper answers</h2><p>Before you write a segment tree, you must be seen to climb this ladder and fail at every rung. Reaching for a segment tree when a prefix sum suffices is the single most common way this topic loses points, because it reads as pattern-matching on vocabulary rather than judgement. Situation Right answer Build Query Update Static array, range sum Prefix-sum array O(n) O(1) not supported Static 2D grid, rectangle sum 2D prefix sum O(mn) O(1) not supported Range increments, queries only at the end Difference array O(n) O(1) after one pass O(1) Static array, range minimum, many queries Sparse table O(n log n) O(1) not supported Updates and range sum interleaved Fenwick tree O(n log n) O(log n) O(log n) Updates and any associative range query Segment tree O(n) O(log n) O(log n) Few queries, any shape Plain loop none O(n) O(1) The sparse table row is worth one sentence and no more: it precomputes the minimum of every power-of-two- length window and answers a static range minimum in O(1) by overlapping two windows. It is real, it is</p><p>333</p></section><section id="page-334"><small>Page 334</small><p>Chapter 11. The Structures on the Boundary</p><p>short, and it is almost never what an interviewer wants — if they wanted static range minimum they would have asked something else. Name it and move on.</p><p>Interview probe. The array never changes and I only ask for range sums. What do you build? Strong answer. A prefix-sum array. One pass to build, O(1) per query, O(n) extra space. A Fenwick tree would also work but it makes queries O(log n) instead of O(1) and costs me twenty lines for nothing. Red flag. Candidate writes a segment tree anyway because the word &quot;range&quot; appeared, and cannot say what it bought over the prefix sum.</p><h2 id="the-fenwick-tree-504">The Fenwick tree</h2><p>The Fenwick tree, also called a binary indexed tree, is an implicit tree stored in a flat array of length n + 1. It is taught first here purely because it is shorter to write: fifteen lines against forty, and under interview time pressure that matters.</p><p>The idea. Index i in the tree array is responsible for a block of the original array ending at i, whose length is i &amp; (-i) — the value of the lowest set bit of i. So index 12, binary 1100, has low bit 4 and covers the four original elements ending at position 12. Index 8, binary 1000, has low bit 8 and covers eight elements. Every prefix decomposes into at most log n such blocks, and you walk that decomposition by repeatedly stripping the low bit.</p><p>Two directions, and this is the entire mental model:</p><p>•</p><p>• To query the prefix ending at i, add tree[i] and then remove the low bit: i -= i &amp; (-i). You are peel‐ ing blocks off the right end of the prefix. To update position i, add the delta to tree[i] and then add the low bit: i += i &amp; (-i). You are walk‐ ing to the next larger block that contains i.</p><p>The tree is one-indexed internally; the public interface below is zero-indexed, which is what an interviewer will assume.</p><pre class="fde-code"><code>class FenwickTree:
+    &quot;&quot;&quot;Point update, prefix query, over an invertible aggregation.&quot;&quot;&quot;
+
+    def __init__(self, size: int) -&gt; None:
+        self.size = size
+        self.tree: list[int] = [0] * (size + 1)
+
+    def update(self, index: int, delta: int) -&gt; None:
+        &quot;&quot;&quot;Add delta to position index, zero-indexed.&quot;&quot;&quot;
+        i = index + 1
+        while i &lt;= self.size:
+            self.tree[i] += delta
+            i += i &amp; (-i)
+
+    def prefix_sum(self, count: int) -&gt; int:
+        &quot;&quot;&quot;Sum of the first count elements, positions 0 through count - 1.&quot;&quot;&quot;
+        total = 0
+        i = min(count, self.size)
+        while i &gt; 0:
+            total += self.tree[i]
+            i -= i &amp; (-i)
+        return total
+
+    def range_sum(self, left: int, right: int) -&gt; int:
+        &quot;&quot;&quot;Inclusive sum over positions left through right.&quot;&quot;&quot;
+        if self.size == 0 or left &gt; right:</code></pre><p>334</p></section><section id="page-335"><small>Page 335</small><p>Chapter 11. The Structures on the Boundary</p><pre class="fde-code"><code>            return 0
+        return self.prefix_sum(right + 1) - self.prefix_sum(max(left, 0))</code></pre><p>Range queries come from the difference of two prefixes, and that is exactly the limitation. Subtraction requires an invertible aggregation: sum, count, and XOR work; minimum does not, because knowing min over [0, r] and min over [0, l-1] tells you nothing about min over [l, r]. If the question says minimum or maximum, you need a segment tree.</p><p>Building from an existing array by calling update n times is O(n log n), which is fine. An O(n) build exists and nobody will ask for it.</p><h2 id="the-segment-tree-505">The segment tree</h2><p>A segment tree stores an explicit binary tree over ranges: the root covers the whole array, each internal node splits its range in half, and each leaf is one element. Every node caches the aggregate of its range. The array- backed layout puts the root at index 1 and gives node v children 2v and 2v + 1, so no pointers are needed; a size of 4n is always enough.</p><p>node 4 sum 2 covers 0 to 0</p><p>node 2 sum 7 covers 0 to 1 node 5 sum 5 covers 1 to 1</p><p>node 1 sum 12 covers 0 to 3</p><p>node 3 sum 5 covers 2 to 3 node 6 sum 1 covers 2 to 2</p><p>node 7 sum 4 covers 3 to 3</p><p>Figure 11.1 — The segment tree</p><p>That is the tree for the array [2, 5, 1, 4]. A query for range [1, 3] visits node 5 and node 3 and combines 5 + 5 = 10. The key property: any range decomposes into O(log n) nodes, at most two per level.</p><p>The advantage over a Fenwick tree is that the aggregation only has to be associative, not invertible. Sum, minimum, maximum, greatest common divisor, bitwise AND and OR all work by swapping the combine function and its identity element.</p><pre class="fde-code"><code>from collections.abc import Callable
+
 class SegmentTree:
-&quot;&quot;&quot;Point update, range query, over any associative combine.&quot;&quot;&quot;
-def __init__(
-self,
-values: list[int],
-combine: Callable[[int, int], int],
-335</p></section><section id="page-336"><small>Page 336</small><p>Chapter 11. The Structures on the Boundary
-identity: int,
-) -&gt; None:
-self.n = len(values)
-self.combine = combine
-self.identity= identity
-self.tree: list[int] = [identity] * (4 * max(self.n, 1))
-if self.n &gt; 0:
-self._build(1, 0, self.n- 1, values)
-def _build(self, node: int, lo: int, hi: int, values: list[int]) -&gt; None:
-if lo == hi:
-self.tree[node] = values[lo]
-return
-mid = (lo + hi) // 2
-self._build(2 * node, lo, mid, values)
-self._build(2 * node + 1, mid + 1, hi, values)
-self.tree[node] = self.combine(self.tree[2 * node], self.tree[2 * node + 1])
-def update(self, index: int, value: int) -&gt; None:
-if 0 &lt;= index &lt; self.n:
-self._update(1, 0, self.n- 1, index, value)
-def _update(self, node: int, lo: int, hi: int, index: int, value: int) -&gt; None:
-if lo == hi:
-self.tree[node] = value
-return
-mid = (lo + hi) // 2
-if index &lt;= mid:
-self._update(2 * node, lo, mid, index, value)
-else:
-self._update(2 * node + 1, mid + 1, hi, index, value)
-self.tree[node] = self.combine(self.tree[2 * node], self.tree[2 * node + 1])
-def query(self, left: int, right: int) -&gt; int:
-if self.n == 0 or left &gt; right:
-return self.identity
-return self._query(1, 0, self.n- 1, max(left, 0), min(right, self.n- 1))
-def _query(self, node: int, lo: int, hi: int, left: int, right: int) -&gt; int:
-if right &lt; lo or hi &lt; left:
-return self.identity
-if left &lt;= lo and hi &lt;= right:
-return self.tree[node]
-mid = (lo + hi) // 2
-return self.combine(
-self._query(2 * node, lo, mid, left, right),
-self._query(2 * node + 1, mid + 1, hi, left, right),
-)
-Build is O(n) because each node is written once. Update and query are O(log n). Space is O(n), with the 4n
-array being the constant.
-Range updates — add a value to every element in a range — need lazy propagation, where a node records a
-pending change for its whole subtree and pushes it down only when a query descends. It is real and it is
-standard in contests. It is essentially never asked in an interview, so know the name and the one-line
-description and do not memorise it.
-Interview probe. Why 4n and not 2n for the array? Strong answer. The recursive halving builds a tree that is
-complete only when n is a power of two. For other n the last level is ragged and node indices can exceed 2n.
-4n is the safe bound; if I rounded n up to a power of two first, 2n would be enough. Red flag. Candidate sizes
-the array 2n, gets an index error on n = 5, and patches it by growing the array until the test passes.
-336</p></section><section id="page-337"><small>Page 337</small><p>Chapter 11. The Structures on the Boundary
-</p><h3 id="choosing-between-them-506">Choosing between them</h3><p>
-Fenwick tree Segment tree
-Lines of code about 15 about 40
-Aggregations invertible only: sum, count, XOR any associative: also min, max, gcd
-Memory n + 1 ints 4n ints
-Constant factor smaller larger
-Range update needs a second tree and a trick needs lazy propagation
-Rule: if the aggregation is a sum or a count, write the Fenwick tree. Otherwise write the segment tree. Say that
-sentence out loud in the interview — the choice is part of what is being assessed.
-</p><h3 id="coordinate-compression-507">Coordinate compression</h3><p>
-These structures index by position, but most problems that need them ask about values: how many earlier ele‐
-ments were smaller than this one, how many intervals cover this point. Values can be arbitrary integers, so you
-cannot allocate a tree over the value range. Coordinate compression fixes this: collect every value the prob‐
-lem will ever query, sort the distinct ones, and replace each value by its rank in that sorted list. A tree of size n
-then covers a value space of any magnitude, and order is preserved, which is all these queries need. It costs
-one sort, O(n log n), which the algorithm was already paying. In Python it is three lines: values = sor‐
-ted(set(xs)), rank = {v: i for i, v in enumerate(values)}, then bisect for half-open lookups of val‐
-ues that are not themselves in the list.
-</p><h3 id="what-to-skip-plainly-508">What to skip, plainly</h3><p>
-Balanced binary search tree rotations — AVL, red-black, splay — are not asked; you will be told to use the
-language&#x27;s ordered container or a heap. Lazy propagation is not asked. Persistent segment trees are not asked.
-Heavy-light decomposition and link-cut trees are not asked. Merge-sort trees, wavelet trees and treaps are not
-asked. If a problem seems to need one of these, you have misread the problem.
-</p><h3 id="problems-509">Problems</h3><p>
-</p><h3 id="p1-range-sum-with-point-updates-easy-510">P1. Range Sum With Point Updates — Easy</h3><p>
-Pattern. Fenwick tree, point update and prefix query
-Frequency. Common · trading firms, infrastructure teams, database companies
-Problem. Build a structure over an integer array supporting set(index, value) and range_sum(left,
-right) inclusive, with both operations called up to 10^5 times.
-Brute force. Store the array; set is O(1), range_sum is O(n). Total O(qn), which is 10^10 at the stated lim‐
-its. The alternative brute force — rebuild a prefix-sum array after each set — flips the costs to O(1) query and
-O(n) update and is equally bad.
-337</p></section><section id="page-338"><small>Page 338</small><p>Chapter 11. The Structures on the Boundary
-Insight. The two brute forces fail in opposite directions, so balance them: a structure where both operations
-are O(log n). Because the aggregation is a sum, which is invertible, a Fenwick tree suffices and a segment
-tree is overkill.
-Solution.
-class NumArray:
-def __init__(self, nums: list[int]) -&gt; None:
-self.nums = list(nums)
-self.fenwick = FenwickTree(len(nums))
-for i, value in enumerate(nums):
-self.fenwick.update(i, value)
-def set(self, index: int, value: int) -&gt; None:
-delta = value- self.nums[index]
-self.nums[index] = value
-self.fenwick.update(index, delta)
-def range_sum(self, left: int, right: int) -&gt; int:
-return self.fenwick.range_sum(left, right)
-Complexity. Time O(n log n) to build and O(log n) per operation, space O(n). The q log n term domin‐
-ates for large query counts.
-Edge cases. Empty array; left == right; setting a value to what it already is, where the delta is zero;
-negative values.
-Follow-ups.
-•
-•
-•
-Range increment instead of point set. Answer: a Fenwick tree over a difference array, or two Fenwick trees
-for the full range-update range-query version.
-Two dimensions. Answer: a Fenwick tree of Fenwick trees, O(log m log n) per operation.
-Concurrent readers and writers. That is a Chapter 25 discussion.
-</p><h3 id="p2-range-minimum-with-point-updates-medium-511">P2. Range Minimum With Point Updates — Medium</h3><p>
-Pattern. Segment tree, associative combine
-Frequency. Occasional · quantitative firms, systems teams
-Problem. Same interface as P1 but the query is the minimum over [left, right].
-Brute force. Scan the range, O(n) per query.
-Insight. Minimum is associative but not invertible, so the prefix-difference trick a Fenwick tree relies on is
-unavailable. A segment tree caches the minimum of each node&#x27;s range and any query range splits into O(log
-n) cached nodes.
-Solution. The SegmentTree above, instantiated with the right combine and identity. This is the whole point of
-parameterising it.
-import math
+    &quot;&quot;&quot;Point update, range query, over any associative combine.&quot;&quot;&quot;
+
+    def __init__(
+        self,
+        values: list[int],
+        combine: Callable[[int, int], int],</code></pre><p>335</p></section><section id="page-336"><small>Page 336</small><p>Chapter 11. The Structures on the Boundary</p><pre class="fde-code"><code>        identity: int,
+    ) -&gt; None:
+        self.n = len(values)
+        self.combine = combine
+        self.identity= identity
+        self.tree: list[int] = [identity] * (4 * max(self.n, 1))
+        if self.n &gt; 0:
+            self._build(1, 0, self.n- 1, values)
+
+    def _build(self, node: int, lo: int, hi: int, values: list[int]) -&gt; None:
+        if lo == hi:
+            self.tree[node] = values[lo]
+            return
+        mid = (lo + hi) // 2
+        self._build(2 * node, lo, mid, values)
+        self._build(2 * node + 1, mid + 1, hi, values)
+        self.tree[node] = self.combine(self.tree[2 * node], self.tree[2 * node + 1])
+
+    def update(self, index: int, value: int) -&gt; None:
+        if 0 &lt;= index &lt; self.n:
+            self._update(1, 0, self.n- 1, index, value)
+
+    def _update(self, node: int, lo: int, hi: int, index: int, value: int) -&gt; None:
+        if lo == hi:
+            self.tree[node] = value
+            return
+        mid = (lo + hi) // 2
+        if index &lt;= mid:
+            self._update(2 * node, lo, mid, index, value)
+        else:
+            self._update(2 * node + 1, mid + 1, hi, index, value)
+        self.tree[node] = self.combine(self.tree[2 * node], self.tree[2 * node + 1])
+
+    def query(self, left: int, right: int) -&gt; int:
+        if self.n == 0 or left &gt; right:
+            return self.identity
+        return self._query(1, 0, self.n- 1, max(left, 0), min(right, self.n- 1))
+
+    def _query(self, node: int, lo: int, hi: int, left: int, right: int) -&gt; int:
+        if right &lt; lo or hi &lt; left:
+            return self.identity
+        if left &lt;= lo and hi &lt;= right:
+            return self.tree[node]
+        mid = (lo + hi) // 2
+        return self.combine(
+            self._query(2 * node, lo, mid, left, right),
+            self._query(2 * node + 1, mid + 1, hi, left, right),
+        )</code></pre><p>Build is O(n) because each node is written once. Update and query are O(log n). Space is O(n), with the 4n array being the constant.</p><p>Range updates — add a value to every element in a range — need lazy propagation, where a node records a pending change for its whole subtree and pushes it down only when a query descends. It is real and it is standard in contests. It is essentially never asked in an interview, so know the name and the one-line description and do not memorise it.</p><p>Interview probe. Why 4n and not 2n for the array? Strong answer. The recursive halving builds a tree that is complete only when n is a power of two. For other n the last level is ragged and node indices can exceed 2n. 4n is the safe bound; if I rounded n up to a power of two first, 2n would be enough. Red flag. Candidate sizes the array 2n, gets an index error on n = 5, and patches it by growing the array until the test passes.</p><p>336</p></section><section id="page-337"><small>Page 337</small><p>Chapter 11. The Structures on the Boundary</p><h2 id="choosing-between-them-506">Choosing between them</h2><p>Fenwick tree Segment tree Lines of code about 15 about 40 Aggregations invertible only: sum, count, XOR any associative: also min, max, gcd Memory n + 1 ints 4n ints Constant factor smaller larger Range update needs a second tree and a trick needs lazy propagation Rule: if the aggregation is a sum or a count, write the Fenwick tree. Otherwise write the segment tree. Say that sentence out loud in the interview — the choice is part of what is being assessed.</p><h2 id="coordinate-compression-507">Coordinate compression</h2><p>These structures index by position, but most problems that need them ask about values: how many earlier ele‐ ments were smaller than this one, how many intervals cover this point. Values can be arbitrary integers, so you cannot allocate a tree over the value range. Coordinate compression fixes this: collect every value the prob‐ lem will ever query, sort the distinct ones, and replace each value by its rank in that sorted list. A tree of size n then covers a value space of any magnitude, and order is preserved, which is all these queries need. It costs one sort, O(n log n), which the algorithm was already paying. In Python it is three lines: values = sor‐ ted(set(xs)), rank = {v: i for i, v in enumerate(values)}, then bisect for half-open lookups of val‐ ues that are not themselves in the list.</p><h2 id="what-to-skip-plainly-508">What to skip, plainly</h2><p>Balanced binary search tree rotations — AVL, red-black, splay — are not asked; you will be told to use the language&#x27;s ordered container or a heap. Lazy propagation is not asked. Persistent segment trees are not asked. Heavy-light decomposition and link-cut trees are not asked. Merge-sort trees, wavelet trees and treaps are not asked. If a problem seems to need one of these, you have misread the problem.</p><h2 id="problems-509">Problems</h2><h3 id="p1-range-sum-with-point-updates-easy-510">P1. Range Sum With Point Updates — Easy</h3><p>Pattern. Fenwick tree, point update and prefix query</p><p>Frequency. Common · trading firms, infrastructure teams, database companies</p><p>Problem. Build a structure over an integer array supporting set(index, value) and range_sum(left, right) inclusive, with both operations called up to 10^5 times.</p><p>Brute force. Store the array; set is O(1), range_sum is O(n). Total O(qn), which is 10^10 at the stated lim‐ its. The alternative brute force — rebuild a prefix-sum array after each set — flips the costs to O(1) query and O(n) update and is equally bad.</p><p>337</p></section><section id="page-338"><small>Page 338</small><p>Chapter 11. The Structures on the Boundary</p><p>Insight. The two brute forces fail in opposite directions, so balance them: a structure where both operations are O(log n). Because the aggregation is a sum, which is invertible, a Fenwick tree suffices and a segment tree is overkill.</p><p>Solution.</p><pre class="fde-code"><code>class NumArray:
+    def __init__(self, nums: list[int]) -&gt; None:
+        self.nums = list(nums)
+        self.fenwick = FenwickTree(len(nums))
+        for i, value in enumerate(nums):
+            self.fenwick.update(i, value)
+
+    def set(self, index: int, value: int) -&gt; None:
+        delta = value- self.nums[index]
+        self.nums[index] = value
+        self.fenwick.update(index, delta)
+
+    def range_sum(self, left: int, right: int) -&gt; int:
+        return self.fenwick.range_sum(left, right)</code></pre><p>Complexity. Time O(n log n) to build and O(log n) per operation, space O(n). The q log n term domin‐ ates for large query counts.</p><p>Edge cases. Empty array; left == right; setting a value to what it already is, where the delta is zero; negative values.</p><p>Follow-ups.</p><p>•</p><p>• • Range increment instead of point set. Answer: a Fenwick tree over a difference array, or two Fenwick trees for the full range-update range-query version. Two dimensions. Answer: a Fenwick tree of Fenwick trees, O(log m log n) per operation. Concurrent readers and writers. That is a Chapter 25 discussion.</p><h3 id="p2-range-minimum-with-point-updates-medium-511">P2. Range Minimum With Point Updates — Medium</h3><p>Pattern. Segment tree, associative combine</p><p>Frequency. Occasional · quantitative firms, systems teams</p><p>Problem. Same interface as P1 but the query is the minimum over [left, right].</p><p>Brute force. Scan the range, O(n) per query.</p><p>Insight. Minimum is associative but not invertible, so the prefix-difference trick a Fenwick tree relies on is unavailable. A segment tree caches the minimum of each node&#x27;s range and any query range splits into O(log n) cached nodes.</p><p>Solution. The SegmentTree above, instantiated with the right combine and identity. This is the whole point of parameterising it.</p><pre class="fde-code"><code>import math
+
 class RangeMinQuery:
-def __init__(self, nums: list[int]) -&gt; None:
-self.tree = SegmentTree(nums, min, math.inf) # type: ignore[arg-type]
-def set(self, index: int, value: int) -&gt; None:
-self.tree.update(index, value)
-338</p></section><section id="page-339"><small>Page 339</small><p>Chapter 11. The Structures on the Boundary
-def range_min(self, left: int, right: int) -&gt; float:
-return self.tree.query(left, right)
-Complexity. Time O(n) build, O(log n) per operation; space O(n). The 4n array dominates memory.
-Edge cases. Empty array returns the identity; a single element; all elements equal; the identity must be larger
-than any real value, so use math.inf rather than a magic large integer.
-Follow-ups.
-•
-•
-•
-Return the index of the minimum. Store value, index tuples and combine with min on the pair.
-Greatest common divisor instead of minimum. Same tree, combine=math.gcd, identity=0.
-No updates at all. Say sparse table, then say a prefix scan is usually enough.
-</p><h3 id="p3-count-inversions-in-an-array-medium-512">P3. Count Inversions in an Array — Medium</h3><p>
-Pattern. Fenwick over compressed values, scan and count
-Frequency. Common · large consumer internet, trading firms, quant research
-Problem. Count pairs i &lt; j with nums[i] &gt; nums[j]. Values are arbitrary integers, n up to 10^5.
-Brute force. Two nested loops, O(n^2). At 10^5 that is 10^10 comparisons.
-Insight. Scan left to right and, at each element, ask how many already-seen elements are greater than it. That
-is a range-count query over the value space with a point insertion after it — exactly a Fenwick tree of counts,
-over compressed values.
-Solution. This is the counting template, and P4 reuses it unchanged apart from what it records.
-def count_inversions(nums: list[int]) -&gt; int:
-if len(nums) &lt; 2:
-return 0
-order = sorted(set(nums))
-rank = {value: i for i, value in enumerate(order)}
-fenwick = FenwickTree(len(order))
-inversions = 0
-for value in nums:
-r = rank[value]
-inversions += fenwick.range_sum(r + 1, len(order) - 1)
-fenwick.update(r, 1)
-return inversions
-Complexity. Time O(n log n), space O(n). The sort for compression and the n tree operations are both O(n
-log n).
-Edge cases. Empty and single-element arrays return 0; all-equal arrays return 0; duplicates must not count as
-inversions, which the strict r + 1 lower bound handles; already-sorted and reverse-sorted inputs.
-Follow-ups.
-•
-•
-Do it with merge sort instead. Many interviewers prefer this: count mid - i + 1 inversions each time an
-element from the right half is taken during the merge, same O(n log n), no auxiliary structure. Chapter
-23 covers the divide-and-conquer version. If the interviewer has not signalled a preference, offer both and
-let them pick.
-Count pairs with nums[i] &gt; 2 * nums[j]. Same scan, query the range above 2 * value using bisect on
-the compressed list.
-339</p></section><section id="page-340"><small>Page 340</small><p>Chapter 11. The Structures on the Boundary
-</p><h3 id="p4-count-of-smaller-numbers-after-self-hard-513">P4. Count of Smaller Numbers After Self — Hard</h3><p>
-Pattern. Fenwick over compressed values, scan and count
-Frequency. Common · large consumer internet, trading firms
-Problem. For each index i, return how many indices j &gt; i satisfy nums[j] &lt; nums[i]. Output an array of
-the same length.
-Brute force. Nested loops, O(n^2).
-Insight. Identical to P3 with the scan reversed. Walk right to left so that everything already inserted lies to the
-right of the current element, then query the count of strictly smaller values, which is a prefix query.
-Solution. Same template, so only the loop differs.
-def count_smaller_after_self(nums: list[int]) -&gt; list[int]:
-n = len(nums)
-if n == 0:
-return []
-order = sorted(set(nums))
-rank = {value: i for i, value in enumerate(order)}
-fenwick = FenwickTree(len(order))
-result = [0] * n
-for i in range(n- 1,
--1,
--1):
-r = rank[nums[i]]
-result[i] = fenwick.prefix_sum(r)
-fenwick.update(r, 1)
-return result
-prefix_sum(r) counts ranks 0 through r - 1, which is exactly &quot;strictly smaller&quot;. Getting that off by one
-wrong is the usual failure and duplicates are what expose it.
-Complexity. Time O(n log n), space O(n).
-Edge cases. Empty input; a single element gives [0]; heavy duplicates; strictly decreasing input gives [n-1,
-n-2, ..., 0].
-Follow-ups.
-•
-•
-Count of greater elements after self. Query the suffix instead.
-Merge sort with index tracking also solves this in O(n log n); it is fiddlier here than for P3 because you
-must carry original indices through the merge. State that you know it and that the Fenwick version is
-cleaner.
-Interview probe. Why compress the coordinates instead of indexing the tree by value? Strong answer. Values
-can be up to 10^9 in magnitude, so a tree indexed by value needs 10^9 slots. Only n distinct values ever appear,
-so ranking them into 0..n-1 preserves every comparison the algorithm makes and shrinks the tree to O(n). The
-sort costs O(n log n), which the rest of the algorithm already costs. Red flag. Candidate offsets by a constant to
-handle negatives and allocates an array sized by the value range.
-</p><h3 id="p5-number-of-range-sums-within-a-bound-hard-514">P5. Number of Range Sums Within a Bound — Hard</h3><p>
-Pattern. Prefix sums plus Fenwick range count
-Frequency. Occasional · quantitative firms, senior loops at large internet companies
-Problem. Given nums, lower and upper, count contiguous subarrays whose sum lies in [lower, upper] in‐
-clusive. Values may be negative, so no sliding window applies.
-340</p></section><section id="page-341"><small>Page 341</small><p>Chapter 11. The Structures on the Boundary
-Brute force. Every subarray sum, O(n^2) with a running total, O(n^3) naively.
-Insight. With P[k] the sum of the first k elements, the subarray [i, j) has sum P[j] - P[i]. The condi‐
-tion becomes P[j] - upper &lt;= P[i] &lt;= P[j] - lower for i &lt; j. So sweep j upward, and at each step
-count how many earlier prefix sums fall in that value window — a range count over values, which is the P3
-template with a two-sided bound.
-This is hard to derive cold in thirty minutes. Memorise the transformation from &quot;subarray sum in a band&quot; to
-&quot;count earlier prefix sums in a band&quot;.
-Solution.
-from bisect import bisect_left, bisect_right
+    def __init__(self, nums: list[int]) -&gt; None:
+        self.tree = SegmentTree(nums, min, math.inf) # type: ignore[arg-type]
+
+    def set(self, index: int, value: int) -&gt; None:
+        self.tree.update(index, value)</code></pre><p>338</p></section><section id="page-339"><small>Page 339</small><p>Chapter 11. The Structures on the Boundary</p><pre class="fde-code"><code>    def range_min(self, left: int, right: int) -&gt; float:
+        return self.tree.query(left, right)</code></pre><p>Complexity. Time O(n) build, O(log n) per operation; space O(n). The 4n array dominates memory.</p><p>Edge cases. Empty array returns the identity; a single element; all elements equal; the identity must be larger than any real value, so use math.inf rather than a magic large integer.</p><p>Follow-ups.</p><p>• • • Return the index of the minimum. Store value, index tuples and combine with min on the pair. Greatest common divisor instead of minimum. Same tree, combine=math.gcd, identity=0. No updates at all. Say sparse table, then say a prefix scan is usually enough.</p><h3 id="p3-count-inversions-in-an-array-medium-512">P3. Count Inversions in an Array — Medium</h3><p>Pattern. Fenwick over compressed values, scan and count</p><p>Frequency. Common · large consumer internet, trading firms, quant research</p><p>Problem. Count pairs i &lt; j with nums[i] &gt; nums[j]. Values are arbitrary integers, n up to 10^5.</p><p>Brute force. Two nested loops, O(n^2). At 10^5 that is 10^10 comparisons.</p><p>Insight. Scan left to right and, at each element, ask how many already-seen elements are greater than it. That is a range-count query over the value space with a point insertion after it — exactly a Fenwick tree of counts, over compressed values.</p><p>Solution. This is the counting template, and P4 reuses it unchanged apart from what it records.</p><pre class="fde-code"><code>def count_inversions(nums: list[int]) -&gt; int:
+    if len(nums) &lt; 2:
+        return 0
+    order = sorted(set(nums))
+    rank = {value: i for i, value in enumerate(order)}
+    fenwick = FenwickTree(len(order))
+    inversions = 0
+    for value in nums:
+        r = rank[value]
+        inversions += fenwick.range_sum(r + 1, len(order) - 1)
+        fenwick.update(r, 1)
+    return inversions</code></pre><p>Complexity. Time O(n log n), space O(n). The sort for compression and the n tree operations are both O(n log n).</p><p>Edge cases. Empty and single-element arrays return 0; all-equal arrays return 0; duplicates must not count as inversions, which the strict r + 1 lower bound handles; already-sorted and reverse-sorted inputs.</p><p>Follow-ups.</p><p>•</p><p>• Do it with merge sort instead. Many interviewers prefer this: count mid - i + 1 inversions each time an element from the right half is taken during the merge, same O(n log n), no auxiliary structure. Chapter 23 covers the divide-and-conquer version. If the interviewer has not signalled a preference, offer both and let them pick. Count pairs with nums[i] &gt; 2 * nums[j]. Same scan, query the range above 2 * value using bisect on the compressed list.</p><p>339</p></section><section id="page-340"><small>Page 340</small><p>Chapter 11. The Structures on the Boundary</p><h3 id="p4-count-of-smaller-numbers-after-self-hard-513">P4. Count of Smaller Numbers After Self — Hard</h3><p>Pattern. Fenwick over compressed values, scan and count</p><p>Frequency. Common · large consumer internet, trading firms</p><p>Problem. For each index i, return how many indices j &gt; i satisfy nums[j] &lt; nums[i]. Output an array of the same length.</p><p>Brute force. Nested loops, O(n^2).</p><p>Insight. Identical to P3 with the scan reversed. Walk right to left so that everything already inserted lies to the right of the current element, then query the count of strictly smaller values, which is a prefix query.</p><p>Solution. Same template, so only the loop differs.</p><pre class="fde-code"><code>def count_smaller_after_self(nums: list[int]) -&gt; list[int]:
+    n = len(nums)
+    if n == 0:
+        return []
+    order = sorted(set(nums))
+    rank = {value: i for i, value in enumerate(order)}
+    fenwick = FenwickTree(len(order))
+    result = [0] * n
+    for i in range(n- 1,
+                          -1,
+                              -1):
+        r = rank[nums[i]]
+        result[i] = fenwick.prefix_sum(r)
+        fenwick.update(r, 1)
+    return result</code></pre><p>prefix_sum(r) counts ranks 0 through r - 1, which is exactly &quot;strictly smaller&quot;. Getting that off by one wrong is the usual failure and duplicates are what expose it.</p><p>Complexity. Time O(n log n), space O(n).</p><p>Edge cases. Empty input; a single element gives [0]; heavy duplicates; strictly decreasing input gives [n-1, n-2, ..., 0].</p><p>Follow-ups.</p><p>• • Count of greater elements after self. Query the suffix instead. Merge sort with index tracking also solves this in O(n log n); it is fiddlier here than for P3 because you must carry original indices through the merge. State that you know it and that the Fenwick version is cleaner.</p><p>Interview probe. Why compress the coordinates instead of indexing the tree by value? Strong answer. Values can be up to 10^9 in magnitude, so a tree indexed by value needs 10^9 slots. Only n distinct values ever appear, so ranking them into 0..n-1 preserves every comparison the algorithm makes and shrinks the tree to O(n). The sort costs O(n log n), which the rest of the algorithm already costs. Red flag. Candidate offsets by a constant to handle negatives and allocates an array sized by the value range.</p><h3 id="p5-number-of-range-sums-within-a-bound-hard-514">P5. Number of Range Sums Within a Bound — Hard</h3><p>Pattern. Prefix sums plus Fenwick range count</p><p>Frequency. Occasional · quantitative firms, senior loops at large internet companies</p><p>Problem. Given nums, lower and upper, count contiguous subarrays whose sum lies in [lower, upper] in‐ clusive. Values may be negative, so no sliding window applies.</p><p>340</p></section><section id="page-341"><small>Page 341</small><p>Chapter 11. The Structures on the Boundary</p><p>Brute force. Every subarray sum, O(n^2) with a running total, O(n^3) naively.</p><p>Insight. With P[k] the sum of the first k elements, the subarray [i, j) has sum P[j] - P[i]. The condi‐ tion becomes P[j] - upper &lt;= P[i] &lt;= P[j] - lower for i &lt; j. So sweep j upward, and at each step count how many earlier prefix sums fall in that value window — a range count over values, which is the P3 template with a two-sided bound.</p><p>This is hard to derive cold in thirty minutes. Memorise the transformation from &quot;subarray sum in a band&quot; to &quot;count earlier prefix sums in a band&quot;.</p><p>Solution.</p><pre class="fde-code"><code>from bisect import bisect_left, bisect_right
+
 def count_range_sum(nums: list[int], lower: int, upper: int) -&gt; int:
-prefix: list[int] = [0]
-for value in nums:
-prefix.append(prefix[-1] + value)
-order = sorted(set(prefix))
-rank = {value: i for i, value in enumerate(order)}
-fenwick = FenwickTree(len(order))
-total = 0
-for j, current in enumerate(prefix):
-if j &gt; 0:
-low = bisect_left(order, current- upper)
-high= bisect_right(order, current- lower) - 1
-if low &lt;= high:
-total += fenwick.range_sum(low, high)
-fenwick.update(rank[current], 1)
-return total
-The bisect calls are essential: current - upper is generally not itself a prefix sum, so it has no rank and you
-must find where it would sit.
-Complexity. Time O(n log n), space O(n).
-Edge cases. Empty input returns 0; lower == upper; all-negative arrays; a bound window that contains no
-sums; the P[0] = 0 sentinel, without which single-prefix subarrays are missed.
-Follow-ups.
-•
-A merge-sort solution counts the same pairs during the merge with two moving pointers, same complexity.
-•
-Chapter 23 covers it.
-moot.
-Return the subarrays rather than the count. Now the output can be quadratic, so the counting speedup is
-</p><h3 id="p6-rectangle-area-covered-by-overlapping-rectangles-hard-515">P6. Rectangle Area Covered by Overlapping Rectangles — Hard</h3><p>
-Pattern. Coordinate compression plus sweep
-Frequency. Occasional · graphics and geometry teams, otherwise rare
-Problem. Given axis-aligned rectangles as [x1, y1, x2, y2], return the area of their union, modulo 10^9 +
-7.
-Brute force. Rasterise every unit cell. Correct only for tiny coordinates and O(area), which is unbounded.
-341</p></section><section id="page-342"><small>Page 342</small><p>Chapter 11. The Structures on the Boundary
-Insight. Only the rectangle edges matter. Compress the distinct x values and the distinct y values into two
-sorted lists; the plane becomes a grid of at most n-1 by n-1 cells, each entirely inside or entirely outside
-every rectangle. Mark covered cells and sum their real areas.
-Solution outline. The grid version below is what interviewers accept and is the one to write.
-def rectangle_union_area(rectangles: list[list[int]]) -&gt; int:
-if not rectangles:
-return 0
-xs = sorted({x for r in rectangles for x in (r[0], r[2])})
-ys = sorted({y for r in rectangles for y in (r[1], r[3])})
-x_index= {x: i for i, x in enumerate(xs)}
-y_index= {y: i for i, y in enumerate(ys)}
-covered = [[False] * (len(ys) - 1) for
-_
-for x1, y1, x2, y2 in rectangles:
-for i in range(x_index[x1], x_index[x2]):
-for j in range(y_index[y1], y_index[y2]):
-covered[i][j] = True
-in range(len(xs) - 1)]
-total = 0
-for i, row in enumerate(covered):
-width = xs[i + 1] - xs[i]
-for j, is_covered in enumerate(row):
-if is_covered:
-total += width * (ys[j + 1] - ys[j])
-return total % (10**9 + 7)
-Complexity. Time O(n^3) in the worst case because each rectangle can touch O(n^2) cells, space O(n^2).
-Fine for n in the low hundreds, which is the usual constraint.
-The O(n log n) alternative sweeps a horizontal line upward over the y-events and keeps a segment tree over
-compressed x intervals storing, per node, a cover count and the total covered length. Between consecutive
-events, add covered_length * dy. Mention that this exists, state the node contents, and only write it if
-pushed — it is the one place lazy-adjacent bookkeeping shows up in an interview, and it is rare.
-Edge cases. Empty list; a single rectangle; degenerate rectangles with zero width or height; identical
-rectangles; the modulus applied only at the end, since intermediate sums must not be reduced before the
-comparison-free accumulation completes.
-Follow-ups.
-•
-•
-Perimeter of the union instead of area. Same sweep, track boundary transitions.
-Detect whether the rectangles exactly tile a larger rectangle. Corner-counting with a set solves it in O(n)
-and is the expected answer.
-</p><h3 id="questions-interviewers-ask-516">Questions interviewers ask</h3><p>
-Q. When would you refuse to write a segment tree?
-Whenever the array is static, whenever updates are batched so you can rebuild once, or whenever the query
-count is small enough that a linear scan fits the time budget. Also whenever the aggregation is a sum and
-there are no range updates, because then a Fenwick tree does the same job in a third of the code. Saying &quot;a
-prefix sum is enough here&quot; is a stronger signal than producing a correct segment tree nobody needed.
-Q. Fenwick or segment tree, in one sentence?
-342</p></section><section id="page-343"><small>Page 343</small><p>Chapter 11. The Structures on the Boundary
-Fenwick if the aggregation is invertible — sums and counts — because it is shorter and has a smaller constant;
-segment tree otherwise, because minimum, maximum and gcd cannot be recovered by subtracting prefixes.
-Q. Do I need lazy propagation?
-Almost certainly not. It is required only for range updates combined with range queries, and interview
-problems ask for point updates. Name it, describe it in one sentence as deferring a subtree-wide change until a
-query descends into it, and move on.
-Q. Merge sort or Fenwick tree for counting inversions?
-Both are O(n log n). Many interviewers prefer merge sort because it tests divide-and-conquer reasoning and
-needs no auxiliary structure; the Fenwick version is shorter once the template is memorised and generalises
-more directly to two-sided bounds and per-index outputs. Offer both, name the tradeoff, and write whichever
-they pick.
-Q. What is the most common bug in these implementations?
-Off-by-one at the boundary between one-indexed internal storage and zero-indexed public interfaces, followed
-closely by strict-versus-inclusive comparisons when duplicate values exist. Test with an array containing
-repeats before you claim it works.
-</p><h3 id="chapter-11-checklist-517">Chapter 11 checklist</h3><p>
-•
-Climb the ladder out loud: prefix sum, difference array, sparse table, then Fenwick, then segment tree.
-•
-•
-Never skip rungs.
-The recognition signal is interleaved point updates and range queries, both frequent. Anything less needs a
-cheaper structure.
-Fenwick tree memorised: i += i &amp; (-i) to update, i -= i &amp; (-i) to query, range by difference of pre‐
-fixes.
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Fenwick handles invertible aggregations only — sum, count, XOR — never minimum.
-Segment tree memorised: array-backed with root at 1, children 2v and 2v+1, size 4n, build O(n), update
-and query O(log n).
-Segment tree works for any associative combine; swap the combine function and its identity for min, max
-or gcd.
-Coordinate compression is the companion technique: sort the distinct values, replace each by its rank,
-index the tree by rank.
-The counting template — scan in one direction, query the tree, then insert — solves inversions, count-
-smaller-after-self and range-sum-in-a-band.
-Know that merge sort is an equally valid and often preferred answer for inversion counting; say so before
-you are asked.
-Number of range sums within a bound is not derivable cold; memorise the reduction to counting earlier
-prefix sums in a value window.
-Rectangle union by coordinate compression is the only geometry sweep worth knowing here, and it is rare.
-Lazy propagation, persistent segment trees, balanced BST rotations, heavy-light decomposition and link-cut
-trees: not asked, do not study them.
-343</p></section><footer><a href="../chapter-10-graphs/">← Previous chapter</a><a href="../chapter-12-two-pointers/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    prefix: list[int] = [0]
+    for value in nums:
+        prefix.append(prefix[-1] + value)
+
+    order = sorted(set(prefix))
+    rank = {value: i for i, value in enumerate(order)}
+    fenwick = FenwickTree(len(order))
+
+    total = 0
+    for j, current in enumerate(prefix):
+        if j &gt; 0:
+            low = bisect_left(order, current- upper)
+            high= bisect_right(order, current- lower) - 1
+            if low &lt;= high:
+                total += fenwick.range_sum(low, high)
+        fenwick.update(rank[current], 1)
+    return total</code></pre><p>The bisect calls are essential: current - upper is generally not itself a prefix sum, so it has no rank and you must find where it would sit.</p><p>Complexity. Time O(n log n), space O(n).</p><p>Edge cases. Empty input returns 0; lower == upper; all-negative arrays; a bound window that contains no sums; the P[0] = 0 sentinel, without which single-prefix subarrays are missed.</p><p>Follow-ups.</p><p>• A merge-sort solution counts the same pairs during the merge with two moving pointers, same complexity.</p><p>• Chapter 23 covers it.</p><p>moot. Return the subarrays rather than the count. Now the output can be quadratic, so the counting speedup is</p><h3 id="p6-rectangle-area-covered-by-overlapping-rectangles-hard-515">P6. Rectangle Area Covered by Overlapping Rectangles — Hard</h3><p>Pattern. Coordinate compression plus sweep</p><p>Frequency. Occasional · graphics and geometry teams, otherwise rare</p><p>Problem. Given axis-aligned rectangles as [x1, y1, x2, y2], return the area of their union, modulo 10^9 + 7.</p><p>Brute force. Rasterise every unit cell. Correct only for tiny coordinates and O(area), which is unbounded.</p><p>341</p></section><section id="page-342"><small>Page 342</small><p>Chapter 11. The Structures on the Boundary</p><p>Insight. Only the rectangle edges matter. Compress the distinct x values and the distinct y values into two sorted lists; the plane becomes a grid of at most n-1 by n-1 cells, each entirely inside or entirely outside every rectangle. Mark covered cells and sum their real areas.</p><p>Solution outline. The grid version below is what interviewers accept and is the one to write.</p><pre class="fde-code"><code>def rectangle_union_area(rectangles: list[list[int]]) -&gt; int:
+    if not rectangles:
+        return 0
+    xs = sorted({x for r in rectangles for x in (r[0], r[2])})
+    ys = sorted({y for r in rectangles for y in (r[1], r[3])})
+    x_index= {x: i for i, x in enumerate(xs)}
+    y_index= {y: i for i, y in enumerate(ys)}
+
+    covered = [[False] * (len(ys) - 1) for
+                                           _
+    for x1, y1, x2, y2 in rectangles:
+        for i in range(x_index[x1], x_index[x2]):
+            for j in range(y_index[y1], y_index[y2]):
+                covered[i][j] = True
+                                             in range(len(xs) - 1)]
+
+    total = 0
+    for i, row in enumerate(covered):
+        width = xs[i + 1] - xs[i]
+        for j, is_covered in enumerate(row):
+            if is_covered:
+                total += width * (ys[j + 1] - ys[j])
+    return total % (10**9 + 7)</code></pre><p>Complexity. Time O(n^3) in the worst case because each rectangle can touch O(n^2) cells, space O(n^2). Fine for n in the low hundreds, which is the usual constraint.</p><p>The O(n log n) alternative sweeps a horizontal line upward over the y-events and keeps a segment tree over compressed x intervals storing, per node, a cover count and the total covered length. Between consecutive events, add covered_length * dy. Mention that this exists, state the node contents, and only write it if pushed — it is the one place lazy-adjacent bookkeeping shows up in an interview, and it is rare.</p><p>Edge cases. Empty list; a single rectangle; degenerate rectangles with zero width or height; identical rectangles; the modulus applied only at the end, since intermediate sums must not be reduced before the comparison-free accumulation completes.</p><p>Follow-ups.</p><p>• • Perimeter of the union instead of area. Same sweep, track boundary transitions. Detect whether the rectangles exactly tile a larger rectangle. Corner-counting with a set solves it in O(n) and is the expected answer.</p><h2 id="questions-interviewers-ask-516">Questions interviewers ask</h2><p>Q. When would you refuse to write a segment tree?</p><p>Whenever the array is static, whenever updates are batched so you can rebuild once, or whenever the query count is small enough that a linear scan fits the time budget. Also whenever the aggregation is a sum and there are no range updates, because then a Fenwick tree does the same job in a third of the code. Saying &quot;a prefix sum is enough here&quot; is a stronger signal than producing a correct segment tree nobody needed.</p><p>Q. Fenwick or segment tree, in one sentence?</p><p>342</p></section><section id="page-343"><small>Page 343</small><p>Chapter 11. The Structures on the Boundary</p><p>Fenwick if the aggregation is invertible — sums and counts — because it is shorter and has a smaller constant; segment tree otherwise, because minimum, maximum and gcd cannot be recovered by subtracting prefixes.</p><p>Q. Do I need lazy propagation?</p><p>Almost certainly not. It is required only for range updates combined with range queries, and interview problems ask for point updates. Name it, describe it in one sentence as deferring a subtree-wide change until a query descends into it, and move on.</p><p>Q. Merge sort or Fenwick tree for counting inversions?</p><p>Both are O(n log n). Many interviewers prefer merge sort because it tests divide-and-conquer reasoning and needs no auxiliary structure; the Fenwick version is shorter once the template is memorised and generalises more directly to two-sided bounds and per-index outputs. Offer both, name the tradeoff, and write whichever they pick.</p><p>Q. What is the most common bug in these implementations?</p><p>Off-by-one at the boundary between one-indexed internal storage and zero-indexed public interfaces, followed closely by strict-versus-inclusive comparisons when duplicate values exist. Test with an array containing repeats before you claim it works.</p><h2 id="chapter-11-checklist-517">Chapter 11 checklist</h2><p>• Climb the ladder out loud: prefix sum, difference array, sparse table, then Fenwick, then segment tree.</p><p>•</p><p>• Never skip rungs. The recognition signal is interleaved point updates and range queries, both frequent. Anything less needs a cheaper structure. Fenwick tree memorised: i += i &amp; (-i) to update, i -= i &amp; (-i) to query, range by difference of pre‐ fixes. • •</p><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>• • Fenwick handles invertible aggregations only — sum, count, XOR — never minimum. Segment tree memorised: array-backed with root at 1, children 2v and 2v+1, size 4n, build O(n), update and query O(log n). Segment tree works for any associative combine; swap the combine function and its identity for min, max or gcd. Coordinate compression is the companion technique: sort the distinct values, replace each by its rank, index the tree by rank. The counting template — scan in one direction, query the tree, then insert — solves inversions, count- smaller-after-self and range-sum-in-a-band. Know that merge sort is an equally valid and often preferred answer for inversion counting; say so before you are asked. Number of range sums within a bound is not derivable cold; memorise the reduction to counting earlier prefix sums in a value window. Rectangle union by coordinate compression is the only geometry sweep worth knowing here, and it is rare. Lazy propagation, persistent segment trees, balanced BST rotations, heavy-light decomposition and link-cut trees: not asked, do not study them.</p><p>343</p></section><footer><a href="../chapter-10-graphs/">← Previous chapter</a><a href="../chapter-12-two-pointers/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

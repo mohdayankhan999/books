@@ -1,1128 +1,506 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 25. Design Problems in a Coding Round</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 25. Design Problems in a Coding Round</h1><a href="../../The-Coding-Interview-Guide.pdf#page=657">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#what-this-round-is-and-is-not-1033">What this round is and is not</a><a href="#the-method-as-a-procedure-1034">The method as a procedure</a><a href="#the-composition-catalogue-1035">The composition catalogue</a><a href="#the-hash-map-plus-doubly-linked-list-composition-1036">The hash map plus doubly linked list composition</a><a href="#sentinels-are-not-optional-1037">Sentinels are not optional</a><a href="#swap-with-last-derived-1038">Swap-with-last, derived</a><a href="#lazy-deletion-1039">Lazy deletion</a><a href="#amortised-versus-worst-case-stated-honestly-1040">Amortised versus worst case, stated honestly</a><a href="#thread-safety-when-they-ask-1041">Thread safety, when they ask</a><a href="#testing-a-design-by-hand-1042">Testing a design by hand</a><a href="#the-thirteen-that-get-asked-1043">The thirteen that get asked</a><a href="#p1-min-stack-easy-1044">P1. Min stack — Easy</a><a href="#p2-queue-from-two-stacks-easy-1045">P2. Queue from two stacks — Easy</a><a href="#p3-circular-queue-with-fixed-capacity-easy-1046">P3. Circular queue with fixed capacity — Easy</a><a href="#p4-peeking-iterator-easy-1047">P4. Peeking iterator — Easy</a><a href="#p5-insert-delete-and-get-random-in-constant-time-medium-1048">P5. Insert, delete and get random in constant time — Medium</a><a href="#p6-the-same-allowing-duplicates-medium-1049">P6. The same, allowing duplicates — Medium</a><a href="#p7-least-recently-used-cache-medium-1050">P7. Least-recently-used cache — Medium</a><a href="#p8-hit-counter-over-a-rolling-five-minute-window-medium-1051">P8. Hit counter over a rolling five-minute window — Medium</a><a href="#p9-nested-list-iterator-and-zigzag-iterator-medium-1052">P9. Nested list iterator and zigzag iterator — Medium</a><a href="#p10-snapshot-array-medium-1053">P10. Snapshot array — Medium</a><a href="#p11-autocomplete-over-a-fixed-dictionary-medium-1054">P11. Autocomplete over a fixed dictionary — Medium</a><a href="#p12-rate-limiter-hard-1055">P12. Rate limiter — Hard</a><a href="#p13-least-frequently-used-cache-hard-1056">P13. Least-frequently-used cache — Hard</a><a href="#questions-interviewers-actually-ask-about-these-1057">Questions interviewers actually ask about these</a><a href="#chapter-25-checklist-1058">Chapter 25 checklist</a></nav></details></aside><article><section id="page-657"><small>Page 657</small><p>Chapter 25. Design Problems in a Coding Round
-Chapter 25. Design Problems in a Coding
-Round
-This chapter covers the interview where you are handed a class API and a complexity guarantee per method,
-and asked to build it in thirty to forty minutes. It appears in roughly one loop in three at large technology
-companies, usually as the second coding round or the &quot;harder&quot; round, and almost always as one of about a
-dozen recurring compositions. This part teaches the method and the catalogue: how to pick structures from a
-complexity contract, the composition table, and the three techniques — swap-with-last, sentinels, lazy deletion
-— that carry most of the code. The solved problem set is in the next part. Full system design, capacity
-estimation and anything involving a network is a different round entirely and is not covered here.
-</p><h3 id="what-this-round-is-and-is-not-1033">What this round is and is not</h3><p>
-You will be given something like: implement insert, delete and getRandom, all O(1). Or: a cache with get
-and put in O(1). Or: a stream where addNum is O(log n) and findMedian is O(1). The signature is fixed,
-the bounds are stated, and the input sizes are small enough that nothing is distributed.
-There are no servers, no sharding, no availability trade-offs. If you start talking about replication you have
-misread the round. What is being tested is narrow and specific:
-•
-•
-•
-Can you translate a complexity bound into a structure choice mechanically, rather than by recalling a
-problem you have seen.
-Can you compose two or three structures and keep them consistent with each other under every operation.
-Can you notice which single operation your design has made slow.
-That third one is the round. The standard failure is a design in which three of four operations are O(1) and
-the fourth is O(n), presented confidently. Interviewers are watching for whether you find that cell yourself,
-before they point at it.
-Interview probe. You have insert, delete and getRandom all in O(1). Why is a hash set alone not enough?
-Strong answer. A hash set gives O(1) insert and delete but has no positional indexing, so uniform random
-sampling requires materialising the elements, which is O(n). Random access by index needs contiguous storage,
-so I need an array as well, and then the array needs O(1) delete, which needs a map from value to index. Red
-flag. Candidate says &quot;I will pick a random bucket.&quot; Bucket occupancy is not uniform, so the sample is biased,
-and Python&#x27;s set does not expose buckets anyway.
-</p><h3 id="the-method-as-a-procedure-1034">The method as a procedure</h3><p>
-Do this on the whiteboard before writing a line of code. It takes ninety seconds and it is the difference
-between finishing and not.
-1.
-2.
-Write the operation table. One row per API method, columns for the required complexity and for what
-the operation has to find. &quot;Find&quot; is the key word: get(key) must find a node by key; evict() must find
-the least recently used entry; findMedian() must find the middle element by rank.
-Name the access pattern for each row. There are only a handful: find by key, find the minimum or max‐
-imum, find by rank or index, find by prefix, find the oldest or newest, find a uniformly random element,
-find the most frequent.
-657</p></section><section id="page-658"><small>Page 658</small><p>3.
-4.
-5.
-6.
-Chapter 25. Design Problems in a Coding Round
-Pick a structure per access pattern. Each pattern has an obvious answer, listed in the catalogue below.
-Merge. You now have two or three structures. Decide which one owns the data and which ones hold refer‐
-ences into it. Usually exactly one structure owns the payload and the others store pointers or indices.
-Cross-check every operation against every structure. This is a grid. For each operation, walk each struc‐
-ture and ask what it costs to keep that structure correct. The slow cell is almost always &quot;delete an arbitrary
-element from a structure that only supports removal at one end&quot;.
-Fix the slow cell with one of the three techniques in this chapter, or change a structure.
-Here is step 5 done for a spec of insert, delete, getRandom, all O(1).
-Operation Hash set only Array only Array plus hash map of value to index
-insert O(1) O(1) append O(1) append plus map write
-delete O(1) O(n) scan and shift O(1) with swap-with-last
-getRandom O(n) materialise O(1) index O(1) index
-The middle column has one bad cell, the left column has one bad cell, and the composition has none. That
-table, spoken aloud, is most of the signal the interviewer needs.
-</p><h3 id="the-composition-catalogue-1035">The composition catalogue</h3><p>
-This is what actually gets used. Almost every design problem asked in a coding round is one row of this table,
-or two rows stacked.
-Requirement Composition What it buys
-O(1) lookup by key plus an
-ordering you can mutate
-hash map plus doubly linked list find any node in O(1), then unlink and relink it in
-O(1) because you have its neighbours
-O(1) insert, delete and
-uniform random
-hash map plus dynamic array, swap-with-
-last
-index access for sampling, map for locating the
-victim
-running median, or a balanced
-partition of a stream
-two heaps, max-heap of the low half and
-min-heap of the high half
-both middles at the roots, O(log n) insert, O(1)
-query
-priority queue that must re‐
-move arbitrary elements
-heap plus hash map of pending deletions
-or of versions
-keeps O(log n) push and pop without a de‐
-crease-key operation
-frequency ordering, most or
-least frequent in O(1)
-hash map of counts plus buckets keyed by
-count, buckets in a linked list
-increment moves an element one bucket along,
-which is O(1)
-min or max over a sliding win‐
-dow
-monotonic deque each element is pushed and popped once, O(1)
-amortised per step
-prefix queries over strings trie, optionally with a payload at each node prefix match in O(L) independent of the number
-of words
-order statistics, rank and k-th,
-with updates
-Fenwick tree over a value domain, or a
-sorted container
-O(log n) per update and per rank query
-queue from stacks, or minim‐
-um in a stack
-a pair of stacks, in-stack and out-stack, or
-a value stack and a min stack
-O(1) amortised queue operations, O(1) worst-
-case minimum
-time-keyed history, &quot;value at
-time t&quot;
-hash map of key to sorted list of
-timestamped values
-append is O(1), lookup is binary search, O(log
-n)
-658</p></section><section id="page-659"><small>Page 659</small><p>Chapter 25. Design Problems in a Coding Round
-Two notes on selection. Prefer the composition the interviewer expects over the clever one: for a cache, hash
-map plus doubly linked list, not a self-balancing tree keyed by access time, even though the tree also works.
-And a &quot;sorted structure&quot; in Python means either bisect.insort on a list, which is O(n) per insert and fine for
-n up to a few thousand, or sortedcontainers.SortedList, which is not in the standard library. Say which
-you mean and say that in Java or C++ you would use a tree map. Interviewers accept bisect if you name the
-O(n) insert honestly.
-</p><h3 id="the-hash-map-plus-doubly-linked-list-composition-1036">The hash map plus doubly linked list composition</h3><p>
-This is the single most asked composition, so know its shape cold.
-head sentinel
-node key a
-hash map key to node
-node key b
-tail sentinel
-Figure 25.1 — The hash map plus doubly linked list composition
-The hash map answers &quot;where is key a&quot;. The list answers &quot;what is the order&quot; and, crucially, lets you remove a
-node in O(1) given the node, because a doubly linked node knows both neighbours. Neither structure can do
-the other&#x27;s job. Every operation is: look up the node in the map, then do pointer surgery on the list, then
-update the map if a node was created or destroyed. Keep those three steps in that order and the code stays
-consistent.
-</p><h3 id="sentinels-are-not-optional-1037">Sentinels are not optional</h3><p>
-Give the list a permanent head sentinel and a permanent tail sentinel that never hold data and are never
-removed. The invariant becomes: the list is never empty, and every real node has a non-null prev and a non-
-null next.
-Without sentinels, unlink needs four branches — node is head, node is tail, node is both, node is interior —
-and each branch touches a different field. Under time pressure you will get one of them wrong, and the bug
-will surface twenty minutes later as a cache that silently loses its last entry. With sentinels, unlink is two as‐
-signments with no branches at all. This is the highest-value habit in the whole chapter.
-from __future__ import annotations
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 25. Design Problems in a Coding Round</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 25. Design Problems in a Coding Round</h1><a href="../../The-Coding-Interview-Guide.pdf#page=657">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#what-this-round-is-and-is-not-1033">What this round is and is not</a><a data-depth="1" href="#the-method-as-a-procedure-1034">The method as a procedure</a><a data-depth="1" href="#the-composition-catalogue-1035">The composition catalogue</a><a data-depth="1" href="#the-hash-map-plus-doubly-linked-list-composition-1036">The hash map plus doubly linked list composition</a><a data-depth="2" href="#sentinels-are-not-optional-1037">Sentinels are not optional</a><a data-depth="1" href="#swap-with-last-derived-1038">Swap-with-last, derived</a><a data-depth="1" href="#lazy-deletion-1039">Lazy deletion</a><a data-depth="1" href="#amortised-versus-worst-case-stated-honestly-1040">Amortised versus worst case, stated honestly</a><a data-depth="1" href="#thread-safety-when-they-ask-1041">Thread safety, when they ask</a><a data-depth="1" href="#testing-a-design-by-hand-1042">Testing a design by hand</a><a data-depth="1" href="#the-thirteen-that-get-asked-1043">The thirteen that get asked</a><a data-depth="2" href="#p1-min-stack-easy-1044">P1. Min stack — Easy</a><a data-depth="2" href="#p2-queue-from-two-stacks-easy-1045">P2. Queue from two stacks — Easy</a><a data-depth="2" href="#p3-circular-queue-with-fixed-capacity-easy-1046">P3. Circular queue with fixed capacity — Easy</a><a data-depth="2" href="#p4-peeking-iterator-easy-1047">P4. Peeking iterator — Easy</a><a data-depth="2" href="#p5-insert-delete-and-get-random-in-constant-time-medium-1048">P5. Insert, delete and get random in constant time — Medium</a><a data-depth="2" href="#p6-the-same-allowing-duplicates-medium-1049">P6. The same, allowing duplicates — Medium</a><a data-depth="2" href="#p7-least-recently-used-cache-medium-1050">P7. Least-recently-used cache — Medium</a><a data-depth="2" href="#p8-hit-counter-over-a-rolling-five-minute-window-medium-1051">P8. Hit counter over a rolling five-minute window — Medium</a><a data-depth="2" href="#p9-nested-list-iterator-and-zigzag-iterator-medium-1052">P9. Nested list iterator and zigzag iterator — Medium</a><a data-depth="2" href="#p10-snapshot-array-medium-1053">P10. Snapshot array — Medium</a><a data-depth="2" href="#p11-autocomplete-over-a-fixed-dictionary-medium-1054">P11. Autocomplete over a fixed dictionary — Medium</a><a data-depth="2" href="#p12-rate-limiter-hard-1055">P12. Rate limiter — Hard</a><a data-depth="2" href="#p13-least-frequently-used-cache-hard-1056">P13. Least-frequently-used cache — Hard</a><a data-depth="1" href="#questions-interviewers-actually-ask-about-these-1057">Questions interviewers actually ask about these</a><a data-depth="1" href="#chapter-25-checklist-1058">Chapter 25 checklist</a></nav></details></aside><article><section id="page-657"><small>Page 657</small><p>Chapter 25. Design Problems in a Coding Round</p><p>Chapter 25. Design Problems in a Coding</p><p>Round</p><p>This chapter covers the interview where you are handed a class API and a complexity guarantee per method, and asked to build it in thirty to forty minutes. It appears in roughly one loop in three at large technology companies, usually as the second coding round or the &quot;harder&quot; round, and almost always as one of about a dozen recurring compositions. This part teaches the method and the catalogue: how to pick structures from a complexity contract, the composition table, and the three techniques — swap-with-last, sentinels, lazy deletion — that carry most of the code. The solved problem set is in the next part. Full system design, capacity estimation and anything involving a network is a different round entirely and is not covered here.</p><h2 id="what-this-round-is-and-is-not-1033">What this round is and is not</h2><p>You will be given something like: implement insert, delete and getRandom, all O(1). Or: a cache with get and put in O(1). Or: a stream where addNum is O(log n) and findMedian is O(1). The signature is fixed, the bounds are stated, and the input sizes are small enough that nothing is distributed.</p><p>There are no servers, no sharding, no availability trade-offs. If you start talking about replication you have misread the round. What is being tested is narrow and specific:</p><p>•</p><p>• • Can you translate a complexity bound into a structure choice mechanically, rather than by recalling a problem you have seen. Can you compose two or three structures and keep them consistent with each other under every operation. Can you notice which single operation your design has made slow.</p><p>That third one is the round. The standard failure is a design in which three of four operations are O(1) and the fourth is O(n), presented confidently. Interviewers are watching for whether you find that cell yourself, before they point at it.</p><p>Interview probe. You have insert, delete and getRandom all in O(1). Why is a hash set alone not enough? Strong answer. A hash set gives O(1) insert and delete but has no positional indexing, so uniform random sampling requires materialising the elements, which is O(n). Random access by index needs contiguous storage, so I need an array as well, and then the array needs O(1) delete, which needs a map from value to index. Red flag. Candidate says &quot;I will pick a random bucket.&quot; Bucket occupancy is not uniform, so the sample is biased, and Python&#x27;s set does not expose buckets anyway.</p><h2 id="the-method-as-a-procedure-1034">The method as a procedure</h2><p>Do this on the whiteboard before writing a line of code. It takes ninety seconds and it is the difference between finishing and not.</p><p>1.</p><p>2. Write the operation table. One row per API method, columns for the required complexity and for what the operation has to find. &quot;Find&quot; is the key word: get(key) must find a node by key; evict() must find the least recently used entry; findMedian() must find the middle element by rank. Name the access pattern for each row. There are only a handful: find by key, find the minimum or max‐ imum, find by rank or index, find by prefix, find the oldest or newest, find a uniformly random element, find the most frequent.</p><p>657</p></section><section id="page-658"><small>Page 658</small><p>3. 4.</p><p>5.</p><p>6. Chapter 25. Design Problems in a Coding Round</p><p>Pick a structure per access pattern. Each pattern has an obvious answer, listed in the catalogue below. Merge. You now have two or three structures. Decide which one owns the data and which ones hold refer‐ ences into it. Usually exactly one structure owns the payload and the others store pointers or indices. Cross-check every operation against every structure. This is a grid. For each operation, walk each struc‐ ture and ask what it costs to keep that structure correct. The slow cell is almost always &quot;delete an arbitrary element from a structure that only supports removal at one end&quot;. Fix the slow cell with one of the three techniques in this chapter, or change a structure.</p><p>Here is step 5 done for a spec of insert, delete, getRandom, all O(1). Operation Hash set only Array only Array plus hash map of value to index insert O(1) O(1) append O(1) append plus map write delete O(1) O(n) scan and shift O(1) with swap-with-last getRandom O(n) materialise O(1) index O(1) index The middle column has one bad cell, the left column has one bad cell, and the composition has none. That table, spoken aloud, is most of the signal the interviewer needs.</p><h2 id="the-composition-catalogue-1035">The composition catalogue</h2><p>This is what actually gets used. Almost every design problem asked in a coding round is one row of this table, or two rows stacked. Requirement Composition What it buys O(1) lookup by key plus an ordering you can mutate hash map plus doubly linked list find any node in O(1), then unlink and relink it in O(1) because you have its neighbours</p><p>O(1) insert, delete and uniform random hash map plus dynamic array, swap-with- last index access for sampling, map for locating the victim</p><p>running median, or a balanced partition of a stream two heaps, max-heap of the low half and min-heap of the high half both middles at the roots, O(log n) insert, O(1) query</p><p>priority queue that must re‐ move arbitrary elements heap plus hash map of pending deletions or of versions keeps O(log n) push and pop without a de‐ crease-key operation</p><p>frequency ordering, most or least frequent in O(1) hash map of counts plus buckets keyed by count, buckets in a linked list increment moves an element one bucket along, which is O(1)</p><p>min or max over a sliding win‐ dow monotonic deque each element is pushed and popped once, O(1) amortised per step prefix queries over strings trie, optionally with a payload at each node prefix match in O(L) independent of the number of words</p><p>order statistics, rank and k-th, with updates Fenwick tree over a value domain, or a sorted container O(log n) per update and per rank query</p><p>queue from stacks, or minim‐ um in a stack a pair of stacks, in-stack and out-stack, or a value stack and a min stack O(1) amortised queue operations, O(1) worst- case minimum</p><p>time-keyed history, &quot;value at time t&quot; hash map of key to sorted list of timestamped values append is O(1), lookup is binary search, O(log n)</p><p>658</p></section><section id="page-659"><small>Page 659</small><p>Chapter 25. Design Problems in a Coding Round</p><p>Two notes on selection. Prefer the composition the interviewer expects over the clever one: for a cache, hash map plus doubly linked list, not a self-balancing tree keyed by access time, even though the tree also works. And a &quot;sorted structure&quot; in Python means either bisect.insort on a list, which is O(n) per insert and fine for n up to a few thousand, or sortedcontainers.SortedList, which is not in the standard library. Say which you mean and say that in Java or C++ you would use a tree map. Interviewers accept bisect if you name the O(n) insert honestly.</p><h2 id="the-hash-map-plus-doubly-linked-list-composition-1036">The hash map plus doubly linked list composition</h2><p>This is the single most asked composition, so know its shape cold.</p><p>head sentinel node key a</p><p>hash map key to node</p><p>node key b tail sentinel</p><p>Figure 25.1 — The hash map plus doubly linked list composition</p><p>The hash map answers &quot;where is key a&quot;. The list answers &quot;what is the order&quot; and, crucially, lets you remove a node in O(1) given the node, because a doubly linked node knows both neighbours. Neither structure can do the other&#x27;s job. Every operation is: look up the node in the map, then do pointer surgery on the list, then update the map if a node was created or destroyed. Keep those three steps in that order and the code stays consistent.</p><h3 id="sentinels-are-not-optional-1037">Sentinels are not optional</h3><p>Give the list a permanent head sentinel and a permanent tail sentinel that never hold data and are never removed. The invariant becomes: the list is never empty, and every real node has a non-null prev and a non- null next.</p><p>Without sentinels, unlink needs four branches — node is head, node is tail, node is both, node is interior — and each branch touches a different field. Under time pressure you will get one of them wrong, and the bug will surface twenty minutes later as a cache that silently loses its last entry. With sentinels, unlink is two as‐ signments with no branches at all. This is the highest-value habit in the whole chapter.</p><pre class="fde-code"><code>from __future__ import annotations
+
 class Node:
-__slots__= (&quot;key&quot;, &quot;value&quot;, &quot;prev&quot;, &quot;next&quot;)
-def __init__(self, key: int | None = None, value: int | None = None) -&gt; None:
-self.key= key
-self.value = value
-self.prev: Node | None = None
-self.next: Node | None = None
+    __slots__= (&quot;key&quot;, &quot;value&quot;, &quot;prev&quot;, &quot;next&quot;)
+
+    def __init__(self, key: int | None = None, value: int | None = None) -&gt; None:
+        self.key= key
+        self.value = value
+        self.prev: Node | None = None
+        self.next: Node | None = None
+
 class OrderedStore:
-&quot;&quot;&quot;Hash map plus doubly linked list. Most-recent end is just after head.&quot;&quot;&quot;
-659</p></section><section id="page-660"><small>Page 660</small><p>Chapter 25. Design Problems in a Coding Round
-def __init__(self) -&gt; None:
-self.head = Node()
-self.tail = Node()
-self.head.next = self.tail
-self.tail.prev = self.head
-self.index: dict[int, Node] = {}
-# --- pointer surgery, the only code allowed to touch prev and next ---
-def _unlink(self, node: Node) -&gt; None:
-node.prev.next = node.next
-node.next.prev = node.prev
-def _push_front(self, node: Node) -&gt; None:
-node.prev = self.head
-node.next = self.head.next
-self.head.next.prev = node
-self.head.next = node
-def _pop_back(self) -&gt; Node | None:
-if self.tail.prev is self.head:
-return None
-victim = self.tail.prev
-self._unlink(victim)
-return victim
-# --- public API, written only in terms of the helpers ---
-def touch(self, key: int, value: int) -&gt; None:
-node = self.index.get(key)
-if node is None:
-node = Node(key, value)
-self.index[key] = node
-else:
-node.value = value
-self._unlink(node)
-self._push_front(node)
-def evict(self) -&gt; int | None:
-victim = self._pop_back()
-if victim is None:
-return None
-del self.index[victim.key]
-return victim.key
-Note the shape, because it is the shape to reproduce in every design problem: node class first, then two or
-three private helpers that are the only code allowed to assign to prev and next, then public methods that are
-three or four lines each. Candidates who inline the pointer surgery into get and put write forty lines of nes‐
-ted conditionals and do not finish. The helpers cost you ninety seconds and make the public methods trivially
-reviewable.
-</p><h3 id="swap-with-last-derived-1038">Swap-with-last, derived</h3><p>
-Deleting element x from a Python list by value is O(n): you scan for it, then shift everything after it left. Both
-halves are linear.
-Remove the requirement that nobody asked for. Nothing in the spec said the array must preserve insertion
-order — it exists only so that getRandom can index into a contiguous block of live elements. Any permutation
-of the live elements serves that purpose equally well.
-660</p></section><section id="page-661"><small>Page 661</small><p>Chapter 25. Design Problems in a Coding Round
-So: overwrite the hole with the last element and shrink the array by one. The array stays contiguous, the set of
-live elements is correct, and the work is constant. The only bookkeeping is that the moved element&#x27;s recorded
-index is now stale, which is why you keep a map from value to index and repair exactly one entry.
-import random
+    &quot;&quot;&quot;Hash map plus doubly linked list. Most-recent end is just after head.&quot;&quot;&quot;</code></pre><p>659</p></section><section id="page-660"><small>Page 660</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>    def __init__(self) -&gt; None:
+        self.head = Node()
+        self.tail = Node()
+        self.head.next = self.tail
+        self.tail.prev = self.head
+        self.index: dict[int, Node] = {}
+
+    # --- pointer surgery, the only code allowed to touch prev and next ---
+
+    def _unlink(self, node: Node) -&gt; None:
+        node.prev.next = node.next
+        node.next.prev = node.prev
+
+    def _push_front(self, node: Node) -&gt; None:
+        node.prev = self.head
+        node.next = self.head.next
+        self.head.next.prev = node
+        self.head.next = node
+
+    def _pop_back(self) -&gt; Node | None:
+        if self.tail.prev is self.head:
+            return None
+        victim = self.tail.prev
+        self._unlink(victim)
+        return victim
+
+    # --- public API, written only in terms of the helpers ---
+
+    def touch(self, key: int, value: int) -&gt; None:
+        node = self.index.get(key)
+        if node is None:
+            node = Node(key, value)
+            self.index[key] = node
+        else:
+            node.value = value
+            self._unlink(node)
+        self._push_front(node)
+
+    def evict(self) -&gt; int | None:
+        victim = self._pop_back()
+        if victim is None:
+            return None
+        del self.index[victim.key]
+        return victim.key</code></pre><p>Note the shape, because it is the shape to reproduce in every design problem: node class first, then two or three private helpers that are the only code allowed to assign to prev and next, then public methods that are three or four lines each. Candidates who inline the pointer surgery into get and put write forty lines of nes‐ ted conditionals and do not finish. The helpers cost you ninety seconds and make the public methods trivially reviewable.</p><h2 id="swap-with-last-derived-1038">Swap-with-last, derived</h2><p>Deleting element x from a Python list by value is O(n): you scan for it, then shift everything after it left. Both halves are linear.</p><p>Remove the requirement that nobody asked for. Nothing in the spec said the array must preserve insertion order — it exists only so that getRandom can index into a contiguous block of live elements. Any permutation of the live elements serves that purpose equally well.</p><p>660</p></section><section id="page-661"><small>Page 661</small><p>Chapter 25. Design Problems in a Coding Round</p><p>So: overwrite the hole with the last element and shrink the array by one. The array stays contiguous, the set of live elements is correct, and the work is constant. The only bookkeeping is that the moved element&#x27;s recorded index is now stale, which is why you keep a map from value to index and repair exactly one entry.</p><pre class="fde-code"><code>import random
+
 class IndexedSet:
-&quot;&quot;&quot;Insert, discard and uniform sample, all O(1) expected.&quot;&quot;&quot;
-def __init__(self) -&gt; None:
-self._items: list[int] = []
-self._pos: dict[int, int] = {}
-def add(self, value: int) -&gt; bool:
-if value in self._pos:
-return False
-self._pos[value] = len(self._items)
-self._items.append(value)
-return True
-def discard(self, value: int) -&gt; bool:
-i = self._pos.pop(value,
--1)
-if i == -1:
-return False
-last = self._items.pop()
-if i &lt; len(self._items): self._items[i] = last
-self._pos[last] = i
-return True
-# false only when value was the last item
-def sample(self) -&gt; int | None:
-if not self._items:
-return None
-return self._items[random.randrange(len(self._items))]
-The if i &lt; len(self._items) guard is the edge case interviewers check. If value was itself the last element,
-the pop already removed it, and writing self._pos[last] = i would resurrect a dead key. Order matters
-too: pop from the map first, then from the list, then repair.
-</p><h3 id="lazy-deletion-1039">Lazy deletion</h3><p>
-Some structures cannot remove an arbitrary element at all. A binary heap can remove its root in O(log n) but
-has no way to find an interior element, and Python&#x27;s heapq has no decrease-key. When the spec demands re‐
-move(x) on a heap, you do not rebuild the heap and you do not scan it.
-Lazy deletion: record that x is dead in a side map, leave it in the heap, and discard dead entries when they
-surface at the root. Correctness follows because you only ever read the root, and you never return a dead root.
-import heapq
+    &quot;&quot;&quot;Insert, discard and uniform sample, all O(1) expected.&quot;&quot;&quot;
+
+    def __init__(self) -&gt; None:
+        self._items: list[int] = []
+        self._pos: dict[int, int] = {}
+
+    def add(self, value: int) -&gt; bool:
+        if value in self._pos:
+            return False
+        self._pos[value] = len(self._items)
+        self._items.append(value)
+        return True
+
+    def discard(self, value: int) -&gt; bool:
+        i = self._pos.pop(value,
+                                 -1)
+        if i == -1:
+            return False
+        last = self._items.pop()</code></pre><p>if i &lt; len(self._items): self._items[i] = last</p><pre class="fde-code"><code>            self._pos[last] = i
+        return True
+                                          # false only when value was the last item
+
+    def sample(self) -&gt; int | None:
+        if not self._items:
+            return None
+        return self._items[random.randrange(len(self._items))]</code></pre><p>The if i &lt; len(self._items) guard is the edge case interviewers check. If value was itself the last element, the pop already removed it, and writing self._pos[last] = i would resurrect a dead key. Order matters too: pop from the map first, then from the list, then repair.</p><h2 id="lazy-deletion-1039">Lazy deletion</h2><p>Some structures cannot remove an arbitrary element at all. A binary heap can remove its root in O(log n) but has no way to find an interior element, and Python&#x27;s heapq has no decrease-key. When the spec demands re‐ move(x) on a heap, you do not rebuild the heap and you do not scan it.</p><p>Lazy deletion: record that x is dead in a side map, leave it in the heap, and discard dead entries when they surface at the root. Correctness follows because you only ever read the root, and you never return a dead root.</p><pre class="fde-code"><code>import heapq
+
 class DeletablePriorityQueue:
-&quot;&quot;&quot;Min-heap with O(log n) push, pop and remove-by-value.&quot;&quot;&quot;
-def __init__(self) -&gt; None:
-self._heap: list[int] = []
-self._dead: dict[int, int] = {}
-self._live= 0
-661</p></section><section id="page-662"><small>Page 662</small><p>Chapter 25. Design Problems in a Coding Round
-def _prune(self) -&gt; None:
-while self._heap and self._dead.get(self._heap[0], 0) &gt; 0:
-value = heapq.heappop(self._heap)
-self._dead[value] -= 1
-if self._dead[value] == 0:
-del self._dead[value]
-def push(self, value: int) -&gt; None:
-heapq.heappush(self._heap, value)
-self._live += 1
-def remove(self, value: int) -&gt; None:
-self._dead[value] = self._dead.get(value, 0) + 1
-self._live-= 1
-def peek(self) -&gt; int | None:
-self._prune()
-return self._heap[0] if self._heap else None
-def pop(self) -&gt; int | None:
-self._prune()
-if not self._heap:
-return None
-self._live-= 1
-return heapq.heappop(self._heap)
-The amortised argument: every element is pushed once and popped at most once, so the total pruning work
-across the whole run is bounded by the number of pushes. A single peek can prune many entries and cost O(k
-log n), but the sum over m operations is O(m log n), so each operation is O(log n) amortised.
-The caveat, and you should raise it before the interviewer does: the heap holds dead entries, so memory is
-proportional to the number of pushes, not the number of live elements. A workload that pushes and removes a
-million items without ever peeking keeps a million-entry heap. The fix is a threshold — when
-len(self._heap) &gt; 2 * self._live and self._live &gt; 16, rebuild the heap from the live entries in O(n).
-Doubling makes rebuilds amortise to O(1) per operation. Mention the threshold; you rarely need to
-implement it.
-Interview probe. Your lazy heap never shrinks. What is the worst-case memory? Strong answer. O(P) where P
-is total pushes, not O(n) in live size, because removed entries stay resident until they reach the root. I would add
-a compaction that rebuilds when the heap is more than twice the live count, which is O(n) per rebuild and O(1)
-amortised because the live count must double or halve between rebuilds. Red flag. Candidate claims the space is
-O(n) in the number of live elements without noticing the tombstones.
-</p><h3 id="amortised-versus-worst-case-stated-honestly-1040">Amortised versus worst case, stated honestly</h3><p>
-When a spec says O(1), it almost always means amortised, and saying so is a positive signal rather than a
-hedge.
-662</p></section><section id="page-663"><small>Page 663</small><p>Chapter 25. Design Problems in a Coding Round
-Operation Guarantee Why
-dict get and set O(1) expected hashing; adversarial keys can collide, resizing is amort‐
-ised
-list append O(1) amortised geometric growth, occasional O(n) copy
-swap-with-last delete O(1) expected dict operations dominate
-doubly linked list unlink O(1) worst case fixed number of pointer writes
-two-heap median insert O(log n) worst case one push and at most one rebalance
-lazy-deletion heap peek O(log n) amortised a single call can prune many tombstones
-queue from two stacks,
-dequeue
-O(1) amortised, O(n) worst
-case
-each element transfers between stacks at most once
-Say the word out loud: &quot;constant amortised and expected, because the dictionary is a hash table; the linked list
-part is genuinely worst-case constant.&quot; That sentence takes four seconds and separates candidates.
-Interview probe. You said put is O(1). Is that worst case? Strong answer. No. The list surgery is worst-case
-constant, but the dictionary is expected constant and amortised across resizes. If a hard worst-case bound were
-required I would need a different map — perfect hashing for a static key set, or a balanced tree for O(log n)
-worst case — and I would trade the constant for the guarantee. Red flag. Candidate insists hash maps are worst-
-case O(1).
-</p><h3 id="thread-safety-when-they-ask-1041">Thread safety, when they ask</h3><p>
-Interviewers raise this as a follow-up in perhaps one design round in four, and the correct move is to answer
-well and not to implement it unless told to.
-What you would need: every public method becomes a critical section, because the invariant spans two
-structures — a reader that sees the map updated but the list not yet updated observes a corrupt state. A single
-reentrant lock around each public method is correct and is the right first answer. If reads dominate, a read-
-write lock lets concurrent readers proceed, but note that a cache&#x27;s get mutates the recency order, so it is a
-writer despite its name — that observation is what the question is fishing for. Finer-grained options are
-sharding by key hash into independent instances, each with its own lock, which is how production caches are
-actually built, or lock-free structures, which you should name and decline.
-Why not add it unsolicited: locks change every method signature&#x27;s contract, roughly double the code, and
-cannot be tested in the remaining time. Say &quot;single-threaded as specified; here is exactly what I would add for
-concurrency&quot; and move on.
-</p><h3 id="testing-a-design-by-hand-1042">Testing a design by hand</h3><p>
-You will not have time to write tests. You will have time to run one short sequence out loud, and you should,
-because it catches the swap-with-last ordering bug and the sentinel bug immediately.
-Pick a sequence that hits every branch: an insert, an update of an existing key, a delete of the most recent, a
-delete of the oldest, and a query on an empty structure. Then, after each step, state the invariants rather than
-the output. For the ordered store above the invariants are: the map size equals the number of real nodes;
-head.next.prev is head and tail.prev.next is tail; every key in the map points at a node reachable
-from head.
-663</p></section><section id="page-664"><small>Page 664</small><p>Chapter 25. Design Problems in a Coding Round
-Step Operation List from head Map keys Invariant holds
-1 touch 1 1 {1} yes
-2 touch 2 2 1 {1, 2} yes
-3 touch 1 again 1 2 {1, 2} yes, unlink then push front
-4 evict 1 {1} yes, removed 2 from both
-5 evict empty {} yes, head.next is tail
-6 evict empty {} yes, returns None
-Step 3 is the one that fails when you forget to unlink before re-pushing: you get a cycle. Step 6 is the one that
-fails without sentinels or without the empty guard in _pop_back. Two lines of trace, two classes of bug.
-Interview probe. Walk me through what happens when the last element is deleted and then something is inser‐
-ted. Strong answer. After the delete, head.next is tail and tail.prev is head, so the list is empty but well
-formed and no pointer is null. The insert goes through the same _push_front as any other, with no special case,
-which is precisely why the sentinels are there. Red flag. Candidate has to trace four separate branches to answer,
-which means the code has four branches that will not all be right.
-</p><h3 id="the-thirteen-that-get-asked-1043">The thirteen that get asked</h3><p>
-Every design problem below is a composition of two or three structures from Chapters 4 to 11. Learn the
-composition, not the problem. The table is the recognition map: read the required complexity, then read off
-the pairing.
-Problem Composition The hard operation
-Min stack stack of pairs get_min
-Queue from two stacks two stacks pop amortised
-Circular queue array plus head and size wraparound rear
-Peeking iterator iterator plus one-slot buffer peek without consuming
-Randomized set hash map plus dynamic array remove
-Randomized multiset hash map of index sets plus array remove
-LRU cache hash map plus doubly linked list eviction in O(1)
-Hit counter deque or fixed bucket array expiry
-Nested and zigzag iterators stack or deque of cursors laziness
-Snapshot array per-index version log plus binary search get at old snapshot
-Autocomplete trie plus heap ranked suggest
-Rate limiter deque log or two counters or token bucket accuracy against memory
-LFU cache hash map plus frequency buckets of linked lists eviction tie-break
-</p><h3 id="p1-min-stack-easy-1044">P1. Min stack — Easy</h3><p>
-Pattern. Augment each element with a running aggregate
-664</p></section><section id="page-665"><small>Page 665</small><p>Chapter 25. Design Problems in a Coding Round
-Frequency. Very common · large-cap tech phone screens, fintech, everywhere
-Problem. Support push(x), pop(), top() and get_min(), all in O(1) worst case.
-Brute force. Scan the stack on every get_min call: O(n) per query, O(n) space.
-Insight. The minimum of the stack below a given element never changes while that element is alive, so store it
-with the element.
-Solution.
-class MinStack:
-def __init__(self) -&gt; None:
-self._stack: list[tuple[int, int]] = [] # (value, min so far)
-def push(self, x: int) -&gt; None:
-cur_min= x if not self._stack else min(x, self._stack[-1][1])
-self._stack.append((x, cur_min))
-def pop(self) -&gt; None:
-self._stack.pop()
-def top(self) -&gt; int:
-return self._stack[-1][0]
-def get_min(self) -&gt; int:
-return self._stack[-1][1]
-Complexity. Time O(1) for all four, space O(n). Space dominates the critique.
-Edge cases. Empty stack on top/ get_min — say what you raise. Duplicate minima must be kept, which the
-pair encoding handles for free.
-Follow-ups.
-•
-•
-Reduce the space: keep a second stack that only pushes when x &lt;= current_min, and pop it when the
-popped value equals its top. Same worst case, better typical case.
-A min queue needs the monotonic deque from Chapter 7, not this.
-</p><h3 id="p2-queue-from-two-stacks-easy-1045">P2. Queue from two stacks — Easy</h3><p>
-Pattern. Amortised reversal between two buffers
-Frequency. Common · phone screens, hardware and systems teams
-Problem. Implement push, pop, peek, empty using only stack operations. push must be O(1); pop and
-peek must be O(1) amortised.
-Brute force. On every pop, move everything to a helper stack, pop, move it back: O(n) per operation.
-Insight. Do not move the elements back. Once they are reversed in the outbox they are already in queue order,
-so pay the reversal at most once per element.
-Solution.
-class QueueFromStacks:
-def __init__(self) -&gt; None:
-self._inbox: list[int] = []
-self._outbox: list[int] = []
-def push(self, x: int) -&gt; None:
-self._inbox.append(x)
-665</p></section><section id="page-666"><small>Page 666</small><p>Chapter 25. Design Problems in a Coding Round
-def _shift(self) -&gt; None:
-if not self._outbox:
-while self._inbox:
-self._outbox.append(self._inbox.pop())
-def pop(self) -&gt; int:
-self._shift()
-if not self._outbox:
-raise IndexError(&quot;pop from empty queue&quot;)
-return self._outbox.pop()
-def peek(self) -&gt; int:
-self._shift()
-if not self._outbox:
-raise IndexError(&quot;peek at empty queue&quot;)
-return self._outbox[-1]
-def empty(self) -&gt; bool:
-return not self._inbox and not self._outbox
-Complexity. Each element is pushed and popped at most twice, so n operations cost O(n) total: O(1) amort‐
-ised, O(n) worst case for a single pop. Space O(n).
-Edge cases. Popping an empty queue; alternating push and pop, which must not degrade.
-Follow-ups.
-•
-•
-Give the accounting argument explicitly: charge four units per push, spend them on the transfer.
-Where amortised is unacceptable — a real-time system with a latency budget — this design is wrong and
-you say so.
-Interview probe. Is this O(1) per operation? Strong answer. Amortised O(1), not worst case. A single pop can
-cost O(n) when the outbox is empty, but each element is transferred exactly once over its lifetime, so any
-sequence of n operations costs O(n). Red flag. Candidate says &quot; O(1)&quot; flatly, then cannot describe the transfer
-cost when pressed.
-</p><h3 id="p3-circular-queue-with-fixed-capacity-easy-1046">P3. Circular queue with fixed capacity — Easy</h3><p>
-Pattern. Ring buffer over a preallocated array
-Frequency. Common · systems, embedded, streaming teams
-Problem. Fixed capacity k. Support en_queue, de_queue, front, rear, is_empty, is_full, all O(1) worst
-case, O(k) space and no reallocation.
-Brute force. A Python list with pop(0): O(n) per dequeue and unbounded growth.
-Insight. Track head and size rather than head and tail; size disambiguates full from empty without wasting a
-slot or keeping a flag.
-Solution.
-class CircularQueue:
-def __init__(self, k: int) -&gt; None:
-self._cap = k
-self._buf: list[int] = [0] * k
-self._head= 0
-self._size= 0
-def en_queue(self, value: int) -&gt; bool:
-if self._size== self._cap:
-return False
-666</p></section><section id="page-667"><small>Page 667</small><p>Chapter 25. Design Problems in a Coding Round
-self._buf[(self._head + self._size) % self._cap] = value
-self._size += 1
-return True
-def de_queue(self) -&gt; bool:
-if self._size== 0:
-return False
-self._head= (self._head + 1) % self._cap
-self._size-= 1
-return True
-def front(self) -&gt; int:
-return -1 if self._size== 0 else self._buf[self._head]
-def rear(self) -&gt; int:
-if self._size== 0:
-return -1
-return self._buf[(self._head + self._size- 1) % self._cap]
-def is_empty(self) -&gt; bool:
-return self._size== 0
-def is_full(self) -&gt; bool:
-return self._size== self._cap
-Complexity. All operations O(1), space O(k).
-Edge cases. k = 0 — guard the modulo. Full and empty must be distinguishable. rear after wraparound is
-the index that trips most candidates.
-Follow-ups.
-•
-Grow on demand: double the buffer and re-linearise from head.
-•
-Single-producer single-consumer lock-free version using two monotonically increasing counters and one
-modulo at access time.
-</p><h3 id="p4-peeking-iterator-easy-1047">P4. Peeking iterator — Easy</h3><p>
-Pattern. One-slot lookahead buffer
-Frequency. Occasional · compiler, data platform and infrastructure teams
-Problem. Wrap an iterator that exposes only next and has_next, and add peek, which returns the next ele‐
-ment without consuming it.
-Brute force. Materialise the whole underlying iterator into a list. O(n) memory and wrong for infinite or
-expensive streams.
-Insight. You only ever need one element of lookahead, so pull one element eagerly and keep it in a slot; peek
-reads the slot, next returns it and refills.
-Solution.
-from typing import Iterator
+    &quot;&quot;&quot;Min-heap with O(log n) push, pop and remove-by-value.&quot;&quot;&quot;
+
+    def __init__(self) -&gt; None:
+        self._heap: list[int] = []
+        self._dead: dict[int, int] = {}
+        self._live= 0</code></pre><p>661</p></section><section id="page-662"><small>Page 662</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>    def _prune(self) -&gt; None:
+        while self._heap and self._dead.get(self._heap[0], 0) &gt; 0:
+            value = heapq.heappop(self._heap)
+            self._dead[value] -= 1
+            if self._dead[value] == 0:
+                del self._dead[value]
+
+    def push(self, value: int) -&gt; None:
+        heapq.heappush(self._heap, value)
+        self._live += 1
+
+    def remove(self, value: int) -&gt; None:
+        self._dead[value] = self._dead.get(value, 0) + 1
+        self._live-= 1
+
+    def peek(self) -&gt; int | None:
+        self._prune()
+        return self._heap[0] if self._heap else None
+
+    def pop(self) -&gt; int | None:
+        self._prune()
+        if not self._heap:
+            return None
+        self._live-= 1
+        return heapq.heappop(self._heap)</code></pre><p>The amortised argument: every element is pushed once and popped at most once, so the total pruning work across the whole run is bounded by the number of pushes. A single peek can prune many entries and cost O(k log n), but the sum over m operations is O(m log n), so each operation is O(log n) amortised.</p><p>The caveat, and you should raise it before the interviewer does: the heap holds dead entries, so memory is proportional to the number of pushes, not the number of live elements. A workload that pushes and removes a million items without ever peeking keeps a million-entry heap. The fix is a threshold — when len(self._heap) &gt; 2 * self._live and self._live &gt; 16, rebuild the heap from the live entries in O(n). Doubling makes rebuilds amortise to O(1) per operation. Mention the threshold; you rarely need to implement it.</p><p>Interview probe. Your lazy heap never shrinks. What is the worst-case memory? Strong answer. O(P) where P is total pushes, not O(n) in live size, because removed entries stay resident until they reach the root. I would add a compaction that rebuilds when the heap is more than twice the live count, which is O(n) per rebuild and O(1) amortised because the live count must double or halve between rebuilds. Red flag. Candidate claims the space is O(n) in the number of live elements without noticing the tombstones.</p><h2 id="amortised-versus-worst-case-stated-honestly-1040">Amortised versus worst case, stated honestly</h2><p>When a spec says O(1), it almost always means amortised, and saying so is a positive signal rather than a hedge.</p><p>662</p></section><section id="page-663"><small>Page 663</small><p>Chapter 25. Design Problems in a Coding Round Operation Guarantee Why dict get and set O(1) expected hashing; adversarial keys can collide, resizing is amort‐ ised list append O(1) amortised geometric growth, occasional O(n) copy swap-with-last delete O(1) expected dict operations dominate doubly linked list unlink O(1) worst case fixed number of pointer writes two-heap median insert O(log n) worst case one push and at most one rebalance lazy-deletion heap peek O(log n) amortised a single call can prune many tombstones queue from two stacks, dequeue O(1) amortised, O(n) worst case each element transfers between stacks at most once</p><p>Say the word out loud: &quot;constant amortised and expected, because the dictionary is a hash table; the linked list part is genuinely worst-case constant.&quot; That sentence takes four seconds and separates candidates.</p><p>Interview probe. You said put is O(1). Is that worst case? Strong answer. No. The list surgery is worst-case constant, but the dictionary is expected constant and amortised across resizes. If a hard worst-case bound were required I would need a different map — perfect hashing for a static key set, or a balanced tree for O(log n) worst case — and I would trade the constant for the guarantee. Red flag. Candidate insists hash maps are worst- case O(1).</p><h2 id="thread-safety-when-they-ask-1041">Thread safety, when they ask</h2><p>Interviewers raise this as a follow-up in perhaps one design round in four, and the correct move is to answer well and not to implement it unless told to.</p><p>What you would need: every public method becomes a critical section, because the invariant spans two structures — a reader that sees the map updated but the list not yet updated observes a corrupt state. A single reentrant lock around each public method is correct and is the right first answer. If reads dominate, a read- write lock lets concurrent readers proceed, but note that a cache&#x27;s get mutates the recency order, so it is a writer despite its name — that observation is what the question is fishing for. Finer-grained options are sharding by key hash into independent instances, each with its own lock, which is how production caches are actually built, or lock-free structures, which you should name and decline.</p><p>Why not add it unsolicited: locks change every method signature&#x27;s contract, roughly double the code, and cannot be tested in the remaining time. Say &quot;single-threaded as specified; here is exactly what I would add for concurrency&quot; and move on.</p><h2 id="testing-a-design-by-hand-1042">Testing a design by hand</h2><p>You will not have time to write tests. You will have time to run one short sequence out loud, and you should, because it catches the swap-with-last ordering bug and the sentinel bug immediately.</p><p>Pick a sequence that hits every branch: an insert, an update of an existing key, a delete of the most recent, a delete of the oldest, and a query on an empty structure. Then, after each step, state the invariants rather than the output. For the ordered store above the invariants are: the map size equals the number of real nodes; head.next.prev is head and tail.prev.next is tail; every key in the map points at a node reachable from head.</p><p>663</p></section><section id="page-664"><small>Page 664</small><p>Chapter 25. Design Problems in a Coding Round Step Operation List from head Map keys Invariant holds 1 touch 1 1 {1} yes 2 touch 2 2 1 {1, 2} yes 3 touch 1 again 1 2 {1, 2} yes, unlink then push front 4 evict 1 {1} yes, removed 2 from both 5 evict empty {} yes, head.next is tail 6 evict empty {} yes, returns None Step 3 is the one that fails when you forget to unlink before re-pushing: you get a cycle. Step 6 is the one that fails without sentinels or without the empty guard in _pop_back. Two lines of trace, two classes of bug.</p><p>Interview probe. Walk me through what happens when the last element is deleted and then something is inser‐ ted. Strong answer. After the delete, head.next is tail and tail.prev is head, so the list is empty but well formed and no pointer is null. The insert goes through the same _push_front as any other, with no special case, which is precisely why the sentinels are there. Red flag. Candidate has to trace four separate branches to answer, which means the code has four branches that will not all be right.</p><h2 id="the-thirteen-that-get-asked-1043">The thirteen that get asked</h2><p>Every design problem below is a composition of two or three structures from Chapters 4 to 11. Learn the composition, not the problem. The table is the recognition map: read the required complexity, then read off the pairing. Problem Composition The hard operation Min stack stack of pairs get_min Queue from two stacks two stacks pop amortised Circular queue array plus head and size wraparound rear Peeking iterator iterator plus one-slot buffer peek without consuming Randomized set hash map plus dynamic array remove Randomized multiset hash map of index sets plus array remove LRU cache hash map plus doubly linked list eviction in O(1) Hit counter deque or fixed bucket array expiry Nested and zigzag iterators stack or deque of cursors laziness Snapshot array per-index version log plus binary search get at old snapshot Autocomplete trie plus heap ranked suggest Rate limiter deque log or two counters or token bucket accuracy against memory LFU cache hash map plus frequency buckets of linked lists eviction tie-break</p><h3 id="p1-min-stack-easy-1044">P1. Min stack — Easy</h3><p>Pattern. Augment each element with a running aggregate</p><p>664</p></section><section id="page-665"><small>Page 665</small><p>Chapter 25. Design Problems in a Coding Round</p><p>Frequency. Very common · large-cap tech phone screens, fintech, everywhere</p><p>Problem. Support push(x), pop(), top() and get_min(), all in O(1) worst case.</p><p>Brute force. Scan the stack on every get_min call: O(n) per query, O(n) space.</p><p>Insight. The minimum of the stack below a given element never changes while that element is alive, so store it with the element.</p><p>Solution.</p><pre class="fde-code"><code>class MinStack:
+    def __init__(self) -&gt; None:
+        self._stack: list[tuple[int, int]] = [] # (value, min so far)
+
+    def push(self, x: int) -&gt; None:
+        cur_min= x if not self._stack else min(x, self._stack[-1][1])
+        self._stack.append((x, cur_min))
+
+    def pop(self) -&gt; None:
+        self._stack.pop()
+
+    def top(self) -&gt; int:
+        return self._stack[-1][0]
+
+    def get_min(self) -&gt; int:
+        return self._stack[-1][1]</code></pre><p>Complexity. Time O(1) for all four, space O(n). Space dominates the critique.</p><p>Edge cases. Empty stack on top/ get_min — say what you raise. Duplicate minima must be kept, which the pair encoding handles for free.</p><p>Follow-ups.</p><p>•</p><p>• Reduce the space: keep a second stack that only pushes when x &lt;= current_min, and pop it when the popped value equals its top. Same worst case, better typical case. A min queue needs the monotonic deque from Chapter 7, not this.</p><h3 id="p2-queue-from-two-stacks-easy-1045">P2. Queue from two stacks — Easy</h3><p>Pattern. Amortised reversal between two buffers</p><p>Frequency. Common · phone screens, hardware and systems teams</p><p>Problem. Implement push, pop, peek, empty using only stack operations. push must be O(1); pop and peek must be O(1) amortised.</p><p>Brute force. On every pop, move everything to a helper stack, pop, move it back: O(n) per operation.</p><p>Insight. Do not move the elements back. Once they are reversed in the outbox they are already in queue order, so pay the reversal at most once per element.</p><p>Solution.</p><pre class="fde-code"><code>class QueueFromStacks:
+    def __init__(self) -&gt; None:
+        self._inbox: list[int] = []
+        self._outbox: list[int] = []
+
+    def push(self, x: int) -&gt; None:
+        self._inbox.append(x)</code></pre><p>665</p></section><section id="page-666"><small>Page 666</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>    def _shift(self) -&gt; None:
+        if not self._outbox:
+            while self._inbox:
+                self._outbox.append(self._inbox.pop())
+
+    def pop(self) -&gt; int:
+        self._shift()
+        if not self._outbox:
+            raise IndexError(&quot;pop from empty queue&quot;)
+        return self._outbox.pop()
+
+    def peek(self) -&gt; int:
+        self._shift()
+        if not self._outbox:
+            raise IndexError(&quot;peek at empty queue&quot;)
+        return self._outbox[-1]
+
+    def empty(self) -&gt; bool:
+        return not self._inbox and not self._outbox</code></pre><p>Complexity. Each element is pushed and popped at most twice, so n operations cost O(n) total: O(1) amort‐ ised, O(n) worst case for a single pop. Space O(n).</p><p>Edge cases. Popping an empty queue; alternating push and pop, which must not degrade.</p><p>Follow-ups.</p><p>• • Give the accounting argument explicitly: charge four units per push, spend them on the transfer. Where amortised is unacceptable — a real-time system with a latency budget — this design is wrong and you say so.</p><p>Interview probe. Is this O(1) per operation? Strong answer. Amortised O(1), not worst case. A single pop can cost O(n) when the outbox is empty, but each element is transferred exactly once over its lifetime, so any sequence of n operations costs O(n). Red flag. Candidate says &quot; O(1)&quot; flatly, then cannot describe the transfer cost when pressed.</p><h3 id="p3-circular-queue-with-fixed-capacity-easy-1046">P3. Circular queue with fixed capacity — Easy</h3><p>Pattern. Ring buffer over a preallocated array</p><p>Frequency. Common · systems, embedded, streaming teams</p><p>Problem. Fixed capacity k. Support en_queue, de_queue, front, rear, is_empty, is_full, all O(1) worst case, O(k) space and no reallocation.</p><p>Brute force. A Python list with pop(0): O(n) per dequeue and unbounded growth.</p><p>Insight. Track head and size rather than head and tail; size disambiguates full from empty without wasting a slot or keeping a flag.</p><p>Solution.</p><pre class="fde-code"><code>class CircularQueue:
+    def __init__(self, k: int) -&gt; None:
+        self._cap = k
+        self._buf: list[int] = [0] * k
+        self._head= 0
+        self._size= 0
+
+    def en_queue(self, value: int) -&gt; bool:
+        if self._size== self._cap:
+            return False</code></pre><p>666</p></section><section id="page-667"><small>Page 667</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>        self._buf[(self._head + self._size) % self._cap] = value
+        self._size += 1
+        return True
+
+    def de_queue(self) -&gt; bool:
+        if self._size== 0:
+            return False
+        self._head= (self._head + 1) % self._cap
+        self._size-= 1
+        return True
+
+    def front(self) -&gt; int:
+        return -1 if self._size== 0 else self._buf[self._head]
+
+    def rear(self) -&gt; int:
+        if self._size== 0:
+            return -1
+        return self._buf[(self._head + self._size- 1) % self._cap]
+
+    def is_empty(self) -&gt; bool:
+        return self._size== 0
+
+    def is_full(self) -&gt; bool:
+        return self._size== self._cap</code></pre><p>Complexity. All operations O(1), space O(k).</p><p>Edge cases. k = 0 — guard the modulo. Full and empty must be distinguishable. rear after wraparound is the index that trips most candidates.</p><p>Follow-ups.</p><p>• Grow on demand: double the buffer and re-linearise from head. • Single-producer single-consumer lock-free version using two monotonically increasing counters and one modulo at access time.</p><h3 id="p4-peeking-iterator-easy-1047">P4. Peeking iterator — Easy</h3><p>Pattern. One-slot lookahead buffer</p><p>Frequency. Occasional · compiler, data platform and infrastructure teams</p><p>Problem. Wrap an iterator that exposes only next and has_next, and add peek, which returns the next ele‐ ment without consuming it.</p><p>Brute force. Materialise the whole underlying iterator into a list. O(n) memory and wrong for infinite or expensive streams.</p><p>Insight. You only ever need one element of lookahead, so pull one element eagerly and keep it in a slot; peek reads the slot, next returns it and refills.</p><p>Solution.</p><pre class="fde-code"><code>from typing import Iterator
+
 _MISSING= object()
+
 class PeekingIterator:
-def __init__(self, it: Iterator[int]) -&gt; None:
-self._it= it
-self._buf: object= next(it, _MISSING)
-667</p></section><section id="page-668"><small>Page 668</small><p>Chapter 25. Design Problems in a Coding Round
-def has_next(self) -&gt; bool:
-return self._buf is not _MISSING
-def peek(self) -&gt; int:
-if self._buf is _MISSING:
-raise StopIteration
-return self._buf # type: ignore[return-value]
-def next(self) -&gt; int:
-value = self.peek()
-self._buf= next(self._it, _MISSING)
-return value
-Complexity. O(1) per operation, O(1) extra space.
-Edge cases. Empty underlying iterator; a stream whose elements may legitimately be None, which is why the
-sentinel object beats None as the empty marker.
-Follow-ups.
-•
-•
-peek(k) for arbitrary lookahead: replace the slot with a deque of buffered items.
-Note that the eager pull changes when side effects fire — relevant if the source is a network cursor.
-</p><h3 id="p5-insert-delete-and-get-random-in-constant-time-medium-1048">P5. Insert, delete and get random in constant time — Medium</h3><p>
-Pattern. Hash map of positions plus dynamic array
-Frequency. Very common · large-cap tech, ad tech, gaming
-Problem. insert(val), remove(val), get_random(), each O(1) average, with get_random uniform over the
-current contents. Return booleans from insert and remove indicating whether the set changed.
-Brute force. A hash set gives O(1) insert and remove but no indexable storage, so a uniform random draw
-costs O(n). A list gives O(1) random but O(n) removal.
-Insight. Keep both, and make removal O(1) by swapping the doomed element with the last one, then popping
-— order in the array is irrelevant because only uniformity matters.
-Solution.
-import random
+    def __init__(self, it: Iterator[int]) -&gt; None:
+        self._it= it
+        self._buf: object= next(it, _MISSING)</code></pre><p>667</p></section><section id="page-668"><small>Page 668</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>    def has_next(self) -&gt; bool:
+        return self._buf is not _MISSING
+
+    def peek(self) -&gt; int:
+        if self._buf is _MISSING:
+            raise StopIteration
+        return self._buf # type: ignore[return-value]
+
+    def next(self) -&gt; int:
+        value = self.peek()
+        self._buf= next(self._it, _MISSING)
+        return value</code></pre><p>Complexity. O(1) per operation, O(1) extra space.</p><p>Edge cases. Empty underlying iterator; a stream whose elements may legitimately be None, which is why the sentinel object beats None as the empty marker.</p><p>Follow-ups.</p><p>• • peek(k) for arbitrary lookahead: replace the slot with a deque of buffered items. Note that the eager pull changes when side effects fire — relevant if the source is a network cursor.</p><h3 id="p5-insert-delete-and-get-random-in-constant-time-medium-1048">P5. Insert, delete and get random in constant time — Medium</h3><p>Pattern. Hash map of positions plus dynamic array</p><p>Frequency. Very common · large-cap tech, ad tech, gaming</p><p>Problem. insert(val), remove(val), get_random(), each O(1) average, with get_random uniform over the current contents. Return booleans from insert and remove indicating whether the set changed.</p><p>Brute force. A hash set gives O(1) insert and remove but no indexable storage, so a uniform random draw costs O(n). A list gives O(1) random but O(n) removal.</p><p>Insight. Keep both, and make removal O(1) by swapping the doomed element with the last one, then popping — order in the array is irrelevant because only uniformity matters.</p><p>Solution.</p><pre class="fde-code"><code>import random
+
 class RandomizedSet:
-def __init__(self) -&gt; None:
-self._pos: dict[int, int] = {}
-self._items: list[int] = []
-def insert(self, val: int) -&gt; bool:
-if val in self._pos:
-return False
-self._pos[val] = len(self._items)
-self._items.append(val)
-return True
-def remove(self, val: int) -&gt; bool:
-i = self._pos.pop(val, None)
-if i is None:
-return False
-last = self._items.pop()
-if i &lt; len(self._items):
-self._items[i] = last
-self._pos[last] = i
-668</p></section><section id="page-669"><small>Page 669</small><p>Chapter 25. Design Problems in a Coding Round
-return True
-def get_random(self) -&gt; int:
-return random.choice(self._items)
-Complexity. O(1) average per operation, O(n) space. The if i &lt; len(self._items) guard handles remov‐
-ing the last element, where the swap must not resurrect it.
-Edge cases. Removing the last element; get_random on an empty set; removing a value that is not present.
-Follow-ups.
-•
-•
-Duplicates, which is the next problem.
-Weighted sampling, which cannot stay O(1) for updates — a Fenwick tree over weights gives O(log n) in‐
-sert and sample.
-</p><h3 id="p6-the-same-allowing-duplicates-medium-1049">P6. The same, allowing duplicates — Medium</h3><p>
-Pattern. Hash map to a set of positions
-Frequency. Common · asked as the follow-up to P5
-Problem. Same API, but a value may appear many times. insert returns whether the value was newly
-present; get_random must return each value with probability proportional to its multiplicity.
-Insight. The array is unchanged. Only the index map changes: one value now owns a set of indices, and re‐
-move may evict any one of them, so pick an arbitrary member.
-Solution.
-import random
+    def __init__(self) -&gt; None:
+        self._pos: dict[int, int] = {}
+        self._items: list[int] = []
+
+    def insert(self, val: int) -&gt; bool:
+        if val in self._pos:
+            return False
+        self._pos[val] = len(self._items)
+        self._items.append(val)
+        return True
+
+    def remove(self, val: int) -&gt; bool:
+        i = self._pos.pop(val, None)
+        if i is None:
+            return False
+        last = self._items.pop()
+        if i &lt; len(self._items):
+            self._items[i] = last
+            self._pos[last] = i</code></pre><p>668</p></section><section id="page-669"><small>Page 669</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>        return True
+
+    def get_random(self) -&gt; int:
+        return random.choice(self._items)</code></pre><p>Complexity. O(1) average per operation, O(n) space. The if i &lt; len(self._items) guard handles remov‐ ing the last element, where the swap must not resurrect it.</p><p>Edge cases. Removing the last element; get_random on an empty set; removing a value that is not present.</p><p>Follow-ups.</p><p>• • Duplicates, which is the next problem. Weighted sampling, which cannot stay O(1) for updates — a Fenwick tree over weights gives O(log n) in‐ sert and sample.</p><h3 id="p6-the-same-allowing-duplicates-medium-1049">P6. The same, allowing duplicates — Medium</h3><p>Pattern. Hash map to a set of positions</p><p>Frequency. Common · asked as the follow-up to P5</p><p>Problem. Same API, but a value may appear many times. insert returns whether the value was newly present; get_random must return each value with probability proportional to its multiplicity.</p><p>Insight. The array is unchanged. Only the index map changes: one value now owns a set of indices, and re‐ move may evict any one of them, so pick an arbitrary member.</p><p>Solution.</p><pre class="fde-code"><code>import random
 from collections import defaultdict
+
 class RandomizedMultiset:
-def __init__(self) -&gt; None:
-self._pos: dict[int, set[int]] = defaultdict(set)
-self._items: list[int] = []
-def insert(self, val: int) -&gt; bool:
-was_absent= not self._pos[val]
-self._pos[val].add(len(self._items))
-self._items.append(val)
-return was_absent
-def remove(self, val: int) -&gt; bool:
-idxs = self._pos.get(val)
-if not idxs:
-return False
-i = idxs.pop()
-last_i= len(self._items) - 1
-last = self._items[last_i]
-if i != last_i:
-self._items[i] = last
-self._pos[last].discard(last_i)
-self._pos[last].add(i)
-self._items.pop()
-return True
-def get_random(self) -&gt; int:
-return random.choice(self._items)
-669</p></section><section id="page-670"><small>Page 670</small><p>Chapter 25. Design Problems in a Coding Round
-Complexity. O(1) average per operation, O(n) space. Two traps: set.pop() must come before you read
-last, and the self-swap case where val is also the last element would corrupt the index set if you did not
-guard i != last_i.
-Edge cases. All elements equal; removing the last occurrence, leaving an empty index set that remove must
-treat as absent.
-Follow-ups.
-•
-•
-Why a set and not a list of indices — discard of an arbitrary index must be O(1).
-Removing all occurrences of a value in one call: O(count), and that is optimal.
-</p><h3 id="p7-least-recently-used-cache-medium-1050">P7. Least-recently-used cache — Medium</h3><p>
-Pattern. Hash map plus doubly linked list
-Frequency. Very common · every large technology company
-Problem. get(key) returns the value or -1; put(key, value) inserts or updates and evicts the least recently
-used entry when over capacity. Both O(1) worst case. Both operations count as a use.
-Brute force. A dict plus a timestamp per key. get is O(1) but eviction scans for the minimum timestamp:
-O(n) per put.
-Insight. Recency is a total order that only ever changes at one end, so maintain it as a linked list and let the
-hash map hand you the node to splice out in O(1). A singly linked list is not enough — you need the prede‐
-cessor.
-Solution.
-class _Node:
-__slots__= (&quot;key&quot;, &quot;val&quot;, &quot;prev&quot;, &quot;next&quot;)
-def __init__(self, key: int = 0, val: int = 0) -&gt; None:
-self.key= key
-self.val = val
-self.prev: &quot;_Node | None&quot;= None
-self.next: &quot;_Node | None&quot;= None
+    def __init__(self) -&gt; None:
+        self._pos: dict[int, set[int]] = defaultdict(set)
+        self._items: list[int] = []
+
+    def insert(self, val: int) -&gt; bool:
+        was_absent= not self._pos[val]
+        self._pos[val].add(len(self._items))
+        self._items.append(val)
+        return was_absent
+
+    def remove(self, val: int) -&gt; bool:
+        idxs = self._pos.get(val)
+        if not idxs:
+            return False
+        i = idxs.pop()
+        last_i= len(self._items) - 1
+        last = self._items[last_i]
+        if i != last_i:
+            self._items[i] = last
+            self._pos[last].discard(last_i)
+            self._pos[last].add(i)
+        self._items.pop()
+        return True
+
+    def get_random(self) -&gt; int:
+        return random.choice(self._items)</code></pre><p>669</p></section><section id="page-670"><small>Page 670</small><p>Chapter 25. Design Problems in a Coding Round</p><p>Complexity. O(1) average per operation, O(n) space. Two traps: set.pop() must come before you read last, and the self-swap case where val is also the last element would corrupt the index set if you did not guard i != last_i.</p><p>Edge cases. All elements equal; removing the last occurrence, leaving an empty index set that remove must treat as absent.</p><p>Follow-ups.</p><p>• • Why a set and not a list of indices — discard of an arbitrary index must be O(1). Removing all occurrences of a value in one call: O(count), and that is optimal.</p><h3 id="p7-least-recently-used-cache-medium-1050">P7. Least-recently-used cache — Medium</h3><p>Pattern. Hash map plus doubly linked list</p><p>Frequency. Very common · every large technology company</p><p>Problem. get(key) returns the value or -1; put(key, value) inserts or updates and evicts the least recently used entry when over capacity. Both O(1) worst case. Both operations count as a use.</p><p>Brute force. A dict plus a timestamp per key. get is O(1) but eviction scans for the minimum timestamp: O(n) per put.</p><p>Insight. Recency is a total order that only ever changes at one end, so maintain it as a linked list and let the hash map hand you the node to splice out in O(1). A singly linked list is not enough — you need the prede‐ cessor.</p><p>Solution.</p><pre class="fde-code"><code>class _Node:
+    __slots__= (&quot;key&quot;, &quot;val&quot;, &quot;prev&quot;, &quot;next&quot;)
+
+    def __init__(self, key: int = 0, val: int = 0) -&gt; None:
+        self.key= key
+        self.val = val
+        self.prev: &quot;_Node | None&quot;= None
+        self.next: &quot;_Node | None&quot;= None
+
 class LRUCache:
-def __init__(self, capacity: int) -&gt; None:
-self._cap = capacity
-self._map: dict[int, _Node] = {}
-self._head= _Node() # sentinel, most recent side
-self._tail= _Node() # sentinel, least recent side
-self._head.next = self._tail
-self._tail.prev = self._head
-def _unlink(self, n: _Node) -&gt; None:
-n.prev.next = n.next
-n.next.prev = n.prev
-def _push_front(self, n: _Node) -&gt; None:
-n.prev, n.next = self._head, self._head.next
-self._head.next.prev = n
-self._head.next = n
-def get(self, key: int) -&gt; int:
-n = self._map.get(key)
-if n is None:
-return -1
-self._unlink(n)
-670</p></section><section id="page-671"><small>Page 671</small><p>Chapter 25. Design Problems in a Coding Round
-self._push_front(n)
-return n.val
-def put(self, key: int, value: int) -&gt; None:
-if self._cap &lt;= 0:
-return
-n = self._map.get(key)
-if n is not None:
-n.val = value
-self._unlink(n)
-self._push_front(n)
-return
-if len(self._map) == self._cap:
-victim = self._tail.prev
-self._unlink(victim)
-del self._map[victim.key]
-n = _Node(key, value)
-self._map[key] = n
-self._push_front(n)
-Complexity. O(1) worst case for both, O(capacity) space. Two sentinel nodes remove every null check,
-which is what makes the code short enough to write correctly under time pressure.
-Edge cases. Capacity zero or one; updating an existing key must refresh recency but not evict; the evicted
-node&#x27;s key must be deleted from the map, not just unlinked.
-Follow-ups.
-•
-•
-•
-collections.OrderedDict with move_to_end and popitem(last=False) is four lines. Write it if asked for
-brevity, but most interviewers want the linked list because the point is that you can build the structure. Say
-which one you are doing and why.
-Add a TTL: a second map from key to expiry, checked lazily on get.
-Make it thread safe — see the Q&amp;A.
-</p><h3 id="p8-hit-counter-over-a-rolling-five-minute-window-medium-1051">P8. Hit counter over a rolling five-minute window — Medium</h3><p>
-Pattern. Expiring window over timestamps
-Frequency. Common · infrastructure, observability, ad serving
-Problem. hit(timestamp) records a hit; get_hits(timestamp) returns the number of hits in the previous
-300 seconds. Timestamps arrive monotonically non-decreasing, in seconds.
-Brute force. Keep every timestamp in a list and count by scanning: O(n) per query and unbounded memory.
-Insight. Only the last 300 seconds can ever matter, so the state is bounded. Either evict expired entries from
-the front of a deque, or bucket by timestamp % 300 and stamp each bucket with the second it belongs to.
-Solution.
-from collections import deque
+    def __init__(self, capacity: int) -&gt; None:
+        self._cap = capacity
+        self._map: dict[int, _Node] = {}
+        self._head= _Node() # sentinel, most recent side
+        self._tail= _Node() # sentinel, least recent side
+        self._head.next = self._tail
+        self._tail.prev = self._head
+
+    def _unlink(self, n: _Node) -&gt; None:
+        n.prev.next = n.next
+        n.next.prev = n.prev
+
+    def _push_front(self, n: _Node) -&gt; None:
+        n.prev, n.next = self._head, self._head.next
+        self._head.next.prev = n
+        self._head.next = n
+
+    def get(self, key: int) -&gt; int:
+        n = self._map.get(key)
+        if n is None:
+            return -1
+        self._unlink(n)</code></pre><p>670</p></section><section id="page-671"><small>Page 671</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>        self._push_front(n)
+        return n.val
+
+    def put(self, key: int, value: int) -&gt; None:
+        if self._cap &lt;= 0:
+            return
+        n = self._map.get(key)
+        if n is not None:
+            n.val = value
+            self._unlink(n)
+            self._push_front(n)
+            return
+        if len(self._map) == self._cap:
+            victim = self._tail.prev
+            self._unlink(victim)
+            del self._map[victim.key]
+        n = _Node(key, value)
+        self._map[key] = n
+        self._push_front(n)</code></pre><p>Complexity. O(1) worst case for both, O(capacity) space. Two sentinel nodes remove every null check, which is what makes the code short enough to write correctly under time pressure.</p><p>Edge cases. Capacity zero or one; updating an existing key must refresh recency but not evict; the evicted node&#x27;s key must be deleted from the map, not just unlinked.</p><p>Follow-ups.</p><p>•</p><p>• • collections.OrderedDict with move_to_end and popitem(last=False) is four lines. Write it if asked for brevity, but most interviewers want the linked list because the point is that you can build the structure. Say which one you are doing and why. Add a TTL: a second map from key to expiry, checked lazily on get. Make it thread safe — see the Q&amp;A.</p><h3 id="p8-hit-counter-over-a-rolling-five-minute-window-medium-1051">P8. Hit counter over a rolling five-minute window — Medium</h3><p>Pattern. Expiring window over timestamps</p><p>Frequency. Common · infrastructure, observability, ad serving</p><p>Problem. hit(timestamp) records a hit; get_hits(timestamp) returns the number of hits in the previous 300 seconds. Timestamps arrive monotonically non-decreasing, in seconds.</p><p>Brute force. Keep every timestamp in a list and count by scanning: O(n) per query and unbounded memory.</p><p>Insight. Only the last 300 seconds can ever matter, so the state is bounded. Either evict expired entries from the front of a deque, or bucket by timestamp % 300 and stamp each bucket with the second it belongs to.</p><p>Solution.</p><pre class="fde-code"><code>from collections import deque
+
 class HitCounterDeque:
-def __init__(self, window: int = 300) -&gt; None:
-self._w = window
-self._q: deque[int] = deque()
-def hit(self, timestamp: int) -&gt; None:
-self._q.append(timestamp)
-def get_hits(self, timestamp: int) -&gt; int:
-671</p></section><section id="page-672"><small>Page 672</small><p>Chapter 25. Design Problems in a Coding Round
-while self._q and self._q[0] &lt;= timestamp- self._w:
-self._q.popleft()
-return len(self._q)
+    def __init__(self, window: int = 300) -&gt; None:
+        self._w = window
+        self._q: deque[int] = deque()
+
+    def hit(self, timestamp: int) -&gt; None:
+        self._q.append(timestamp)
+
+    def get_hits(self, timestamp: int) -&gt; int:</code></pre><p>671</p></section><section id="page-672"><small>Page 672</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>        while self._q and self._q[0] &lt;= timestamp- self._w:
+            self._q.popleft()
+        return len(self._q)
+
 class HitCounterBuckets:
-def __init__(self, window: int = 300) -&gt; None:
-self._w = window
-self._stamp= [-1] * window
-self._count= [0] * window
-def hit(self, timestamp: int) -&gt; None:
-i = timestamp % self._w
-if self._stamp[i] != timestamp:
-self._stamp[i] = timestamp
-self._count[i] = 0
-self._count[i] += 1
-def get_hits(self, timestamp: int) -&gt; int:
-return sum(c for s, c in zip(self._stamp, self._count)
-if s &gt;= 0 and timestamp- s &lt; self._w)
-Design hit get_hits Space Fails when
-Deque of
-timestamps
-O(1) O(1) amort‐
-ised
-O(hits in win‐
-dow)
-Traffic is huge — a million hits per second means a
-million entries
-Bucket array O(1)
-worst
-O(300) O(300) You need sub-second resolution, which means more
-buckets
-Complexity. Deque: O(1) amortised, space proportional to hits in the window. Buckets: O(1) and O(300)
-with fixed O(300) space. State the tradeoff out loud; interviewers ask this problem to hear it.
-Edge cases. A gap longer than the window, which the stale-stamp check must handle; repeated hits in the
-same second; queries with no preceding hits.
-Follow-ups.
-•
-•
-Concurrent hits from many threads — per-bucket atomic counters.
-Distributed counters, which is a systems-design answer, not a coding one.
-</p><h3 id="p9-nested-list-iterator-and-zigzag-iterator-medium-1052">P9. Nested list iterator and zigzag iterator — Medium</h3><p>
-Pattern. Lazy iterator over a stack or deque of cursors
-Frequency. Common · large-cap tech, data platform teams
-Problem. Two APIs sharing one template. First, flatten an arbitrarily nested list of integers behind next and
-has_next. Second, interleave k lists round-robin behind the same API. Both must be lazy: O(1) amortised per
-next, and memory proportional to nesting depth or to k, not to total elements.
-Brute force. Precompute the flattened or interleaved sequence in the constructor and hand out an index.
-Correct on a judge, but wrong here: the constructor becomes O(n), memory becomes O(n), and it cannot
-handle an infinite or expensive source. Interviewers add the laziness requirement specifically to kill it.
-Insight. Hold cursors, not results. For nesting, a stack of reversed sub-lists lets has_next unwrap one level at a
-time. For interleaving, a deque of (list, index) cursors rotates naturally: pop the front, emit, and push it
-back if it has more.
-Solution.
-672</p></section><section id="page-673"><small>Page 673</small><p>Chapter 25. Design Problems in a Coding Round
-from collections import deque
+    def __init__(self, window: int = 300) -&gt; None:
+        self._w = window
+        self._stamp= [-1] * window
+        self._count= [0] * window
+
+    def hit(self, timestamp: int) -&gt; None:
+        i = timestamp % self._w
+        if self._stamp[i] != timestamp:
+            self._stamp[i] = timestamp
+            self._count[i] = 0
+        self._count[i] += 1
+
+    def get_hits(self, timestamp: int) -&gt; int:
+        return sum(c for s, c in zip(self._stamp, self._count)
+                   if s &gt;= 0 and timestamp- s &lt; self._w)</code></pre><p>Design hit get_hits Space Fails when Deque of timestamps O(1) O(1) amort‐ ised O(hits in win‐ dow) Traffic is huge — a million hits per second means a million entries Bucket array O(1) worst O(300) O(300) You need sub-second resolution, which means more buckets</p><p>Complexity. Deque: O(1) amortised, space proportional to hits in the window. Buckets: O(1) and O(300) with fixed O(300) space. State the tradeoff out loud; interviewers ask this problem to hear it.</p><p>Edge cases. A gap longer than the window, which the stale-stamp check must handle; repeated hits in the same second; queries with no preceding hits.</p><p>Follow-ups.</p><p>• • Concurrent hits from many threads — per-bucket atomic counters. Distributed counters, which is a systems-design answer, not a coding one.</p><h3 id="p9-nested-list-iterator-and-zigzag-iterator-medium-1052">P9. Nested list iterator and zigzag iterator — Medium</h3><p>Pattern. Lazy iterator over a stack or deque of cursors</p><p>Frequency. Common · large-cap tech, data platform teams</p><p>Problem. Two APIs sharing one template. First, flatten an arbitrarily nested list of integers behind next and has_next. Second, interleave k lists round-robin behind the same API. Both must be lazy: O(1) amortised per next, and memory proportional to nesting depth or to k, not to total elements.</p><p>Brute force. Precompute the flattened or interleaved sequence in the constructor and hand out an index. Correct on a judge, but wrong here: the constructor becomes O(n), memory becomes O(n), and it cannot handle an infinite or expensive source. Interviewers add the laziness requirement specifically to kill it.</p><p>Insight. Hold cursors, not results. For nesting, a stack of reversed sub-lists lets has_next unwrap one level at a time. For interleaving, a deque of (list, index) cursors rotates naturally: pop the front, emit, and push it back if it has more.</p><p>Solution.</p><p>672</p></section><section id="page-673"><small>Page 673</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>from collections import deque
+
 class NestedInteger:
-def __init__(self, value: &quot;int | list[NestedInteger]&quot;) -&gt; None:
-self._value= value
-def is_integer(self) -&gt; bool:
-return isinstance(self._value, int)
-def get_integer(self) -&gt; int:
-return self._value # type: ignore[return-value]
-def get_list(self) -&gt; &quot;list[NestedInteger]&quot;:
-return self._value # type: ignore[return-value]
+    def __init__(self, value: &quot;int | list[NestedInteger]&quot;) -&gt; None:
+        self._value= value
+
+    def is_integer(self) -&gt; bool:
+        return isinstance(self._value, int)
+
+    def get_integer(self) -&gt; int:
+        return self._value # type: ignore[return-value]
+
+    def get_list(self) -&gt; &quot;list[NestedInteger]&quot;:
+        return self._value # type: ignore[return-value]
+
 class NestedIterator:
-def __init__(self, nested: list[NestedInteger]) -&gt; None:
-self._stack: list[list[NestedInteger]] = [list(reversed(nested))]
-def has_next(self) -&gt; bool:
-while self._stack:
-top= self._stack[-1]
-if not top:
-self._stack.pop()
-elif top[-1].is_integer():
-return True
-else:
-self._stack.append(list(reversed(top.pop().get_list())))
-return False
-def next(self) -&gt; int:
-if not self.has_next():
-raise StopIteration
-return self._stack[-1].pop().get_integer()
+    def __init__(self, nested: list[NestedInteger]) -&gt; None:
+        self._stack: list[list[NestedInteger]] = [list(reversed(nested))]
+
+    def has_next(self) -&gt; bool:
+        while self._stack:
+            top= self._stack[-1]
+            if not top:
+                self._stack.pop()
+            elif top[-1].is_integer():
+                return True
+            else:
+                self._stack.append(list(reversed(top.pop().get_list())))
+        return False
+
+    def next(self) -&gt; int:
+        if not self.has_next():
+            raise StopIteration
+        return self._stack[-1].pop().get_integer()
+
 class ZigzagIterator:
-def __init__(self, *lists: list[int]) -&gt; None:
-self._q: deque[tuple[list[int], int]] = deque(
-(lst, 0) for lst in lists if lst
-)
-def has_next(self) -&gt; bool:
-return bool(self._q)
-def next(self) -&gt; int:
-if not self._q:
-raise StopIteration
-lst, i = self._q.popleft()
-if i + 1 &lt; len(lst):
-self._q.append((lst, i + 1))
-return lst[i]
-Complexity. Both are O(1) amortised per next. Space is O(depth) for the nested iterator and O(k) for the
-zigzag one. The unwrapping work in has_next totals O(total elements) across the full traversal.
-Edge cases. Empty lists at any depth, including [[], [[]]], which must report has_next as false; has_next
-called twice with no next between must be idempotent; unequal list lengths in the zigzag, where short lists
-simply drop out.
-673</p></section><section id="page-674"><small>Page 674</small><p>Chapter 25. Design Problems in a Coding Round
-Follow-ups.
-•
-•
-Generalise the zigzag to k lists, which the deque already does — that is the whole reason to use a deque
-instead of two indices.
-Support remove on the flattening iterator.
-</p><h3 id="p10-snapshot-array-medium-1053">P10. Snapshot array — Medium</h3><p>
-Pattern. Per-index version log plus binary search
-Frequency. Occasional · database, storage and versioning teams
-Problem. set(index, val), snap() returning an increasing snapshot id, and get(index, snap_id) return‐
-ing the value at index as of that snapshot. Up to 10^5 indices and 10^5 snapshots, so snap must be O(1) and
-cannot copy the array.
-This is the better teaching example than weighted random sampling, because weighted sampling reduces to
-prefix sums plus binary search from Chapter 5 and teaches nothing new about composition, whereas this one
-forces the idea that history is stored sparsely per key.
-Brute force. Copy the whole array on every snap: O(length) per snapshot and O(length · snaps) memory
-— 10 billion cells at the stated limits.
-Insight. Most indices are never written. Store, per index, only the snapshot ids at which it actually changed,
-then answer get with a binary search for the latest change at or before snap_id.
-Solution.
-from bisect import bisect_right
+    def __init__(self, *lists: list[int]) -&gt; None:
+        self._q: deque[tuple[list[int], int]] = deque(
+            (lst, 0) for lst in lists if lst
+        )
+
+    def has_next(self) -&gt; bool:
+        return bool(self._q)
+
+    def next(self) -&gt; int:
+        if not self._q:
+            raise StopIteration
+        lst, i = self._q.popleft()
+        if i + 1 &lt; len(lst):
+            self._q.append((lst, i + 1))
+        return lst[i]</code></pre><p>Complexity. Both are O(1) amortised per next. Space is O(depth) for the nested iterator and O(k) for the zigzag one. The unwrapping work in has_next totals O(total elements) across the full traversal.</p><p>Edge cases. Empty lists at any depth, including [[], [[]]], which must report has_next as false; has_next called twice with no next between must be idempotent; unequal list lengths in the zigzag, where short lists simply drop out.</p><p>673</p></section><section id="page-674"><small>Page 674</small><p>Chapter 25. Design Problems in a Coding Round</p><p>Follow-ups.</p><p>•</p><p>• Generalise the zigzag to k lists, which the deque already does — that is the whole reason to use a deque instead of two indices. Support remove on the flattening iterator.</p><h3 id="p10-snapshot-array-medium-1053">P10. Snapshot array — Medium</h3><p>Pattern. Per-index version log plus binary search</p><p>Frequency. Occasional · database, storage and versioning teams</p><p>Problem. set(index, val), snap() returning an increasing snapshot id, and get(index, snap_id) return‐ ing the value at index as of that snapshot. Up to 10^5 indices and 10^5 snapshots, so snap must be O(1) and cannot copy the array.</p><p>This is the better teaching example than weighted random sampling, because weighted sampling reduces to prefix sums plus binary search from Chapter 5 and teaches nothing new about composition, whereas this one forces the idea that history is stored sparsely per key.</p><p>Brute force. Copy the whole array on every snap: O(length) per snapshot and O(length · snaps) memory — 10 billion cells at the stated limits.</p><p>Insight. Most indices are never written. Store, per index, only the snapshot ids at which it actually changed, then answer get with a binary search for the latest change at or before snap_id.</p><p>Solution.</p><pre class="fde-code"><code>from bisect import bisect_right
+
 class SnapshotArray:
-def __init__(self, length: int) -&gt; None:
-self._history: list[list[tuple[int, int]]] = [
-[(-1, 0)] for
-_
-in range(length)
-]
-self._snap_id= 0
-def set(self, index: int, val: int) -&gt; None:
-hist = self._history[index]
-if hist[-1][0] == self._snap_id:
-hist[-1] = (self._snap_id, val)
-else:
-hist.append((self._snap_id, val))
-def snap(self) -&gt; int:
-self._snap_id += 1
-return self._snap_id- 1
-def get(self, index: int, snap_id: int) -&gt; int:
-hist = self._history[index]
-j= bisect_right(hist, (snap_id, 1 &lt;&lt; 62)) - 1
-return hist[j][1]
-Complexity. set O(1) amortised, snap O(1), get O(log w) where w is the number of writes to that index.
-Space O(length + total writes). The (-1, 0) sentinel means the binary search can never fall off the front.
-Edge cases. Repeated set on the same index within one snapshot, which must overwrite rather than append;
-get at snapshot 0 before any write; an index never written.
-674</p></section><section id="page-675"><small>Page 675</small><p>Chapter 25. Design Problems in a Coding Round
-Follow-ups.
-•
-•
-Garbage-collect versions older than the oldest live snapshot.
-Persistent trees give O(log n) for everything and full history, but no interviewer expects that here.
-</p><h3 id="p11-autocomplete-over-a-fixed-dictionary-medium-1054">P11. Autocomplete over a fixed dictionary — Medium</h3><p>
-Pattern. Trie plus top-k heap
-Frequency. Common · search, e-commerce, large-cap tech
-Problem. Given a dictionary of terms with popularity counts, return the top k completions of a prefix, ordered
-by count descending and then lexicographically ascending. Queries must be much faster than the dictionary
-size.
-Brute force. Scan all m terms per query, filter by prefix and sort: O(m · p + m log m) per query.
-Insight. The prefix walk is a trie descent from Chapter 8, and the ranking is a bounded heap. Because the
-dictionary is fixed, you can precompute the top k at every node at build time, turning suggest into a walk
-plus a copy.
-Solution.
-class _TrieNode:
-__slots__= (&quot;children&quot;, &quot;top&quot;)
-def __init__(self) -&gt; None:
-self.children: dict[str, &quot;_TrieNode&quot;] = {}
-self.top: list[tuple[int, str]] = [] # (-count, word), sorted, len &lt;= k
+    def __init__(self, length: int) -&gt; None:
+        self._history: list[list[tuple[int, int]]] = [
+            [(-1, 0)] for
+                          _
+                            in range(length)
+        ]
+        self._snap_id= 0
+
+    def set(self, index: int, val: int) -&gt; None:
+        hist = self._history[index]
+        if hist[-1][0] == self._snap_id:
+            hist[-1] = (self._snap_id, val)
+        else:
+            hist.append((self._snap_id, val))
+
+    def snap(self) -&gt; int:
+        self._snap_id += 1
+        return self._snap_id- 1
+
+    def get(self, index: int, snap_id: int) -&gt; int:
+        hist = self._history[index]
+        j= bisect_right(hist, (snap_id, 1 &lt;&lt; 62)) - 1
+        return hist[j][1]</code></pre><p>Complexity. set O(1) amortised, snap O(1), get O(log w) where w is the number of writes to that index. Space O(length + total writes). The (-1, 0) sentinel means the binary search can never fall off the front.</p><p>Edge cases. Repeated set on the same index within one snapshot, which must overwrite rather than append; get at snapshot 0 before any write; an index never written.</p><p>674</p></section><section id="page-675"><small>Page 675</small><p>Chapter 25. Design Problems in a Coding Round</p><p>Follow-ups.</p><p>• • Garbage-collect versions older than the oldest live snapshot. Persistent trees give O(log n) for everything and full history, but no interviewer expects that here.</p><h3 id="p11-autocomplete-over-a-fixed-dictionary-medium-1054">P11. Autocomplete over a fixed dictionary — Medium</h3><p>Pattern. Trie plus top-k heap</p><p>Frequency. Common · search, e-commerce, large-cap tech</p><p>Problem. Given a dictionary of terms with popularity counts, return the top k completions of a prefix, ordered by count descending and then lexicographically ascending. Queries must be much faster than the dictionary size.</p><p>Brute force. Scan all m terms per query, filter by prefix and sort: O(m · p + m log m) per query.</p><p>Insight. The prefix walk is a trie descent from Chapter 8, and the ranking is a bounded heap. Because the dictionary is fixed, you can precompute the top k at every node at build time, turning suggest into a walk plus a copy.</p><p>Solution.</p><pre class="fde-code"><code>class _TrieNode:
+    __slots__= (&quot;children&quot;, &quot;top&quot;)
+
+    def __init__(self) -&gt; None:
+        self.children: dict[str, &quot;_TrieNode&quot;] = {}
+        self.top: list[tuple[int, str]] = [] # (-count, word), sorted, len &lt;= k
+
 class Autocomplete:
-def __init__(self, words: list[str], counts: list[int], k: int = 3) -&gt; None:
-self._k= k
-self._root= _TrieNode()
-for word, count in zip(words, counts):
-entry= (-count, word)
-node = self._root
-for ch in word:
-node = node.children.setdefault(ch, _TrieNode())
-node.top= sorted(node.top + [entry])[:k]
-def suggest(self, prefix: str) -&gt; list[str]:
-node = self._root
-for ch in prefix:
-nxt = node.children.get(ch)
-if nxt is None:
-return []
-node = nxt
-return [word for
-_, word in node.top]
-Complexity. Build O(sum of word lengths · k log k), space O(sum of word lengths · k). Query O(p +
-k) for a prefix of length p. The negated count makes a plain sort produce count-descending then lexicograph‐
-ic-ascending, which is exactly the required order.
-Edge cases. Fewer than k matches; a prefix absent from the trie; ties in count; the empty prefix, which
-returns the global top k.
-675</p></section><section id="page-676"><small>Page 676</small><p>Chapter 25. Design Problems in a Coding Round
-Follow-ups.
-•
-•
-•
-Mutable dictionary: drop the cached top lists and instead collect the subtree with a DFS bounded by a
-size- k heap, O(subtree + s log k). Say which variant you built and why.
-Typed-so-far incremental search: keep the current node between keystrokes so each additional character
-costs O(1).
-Fuzzy matching by edit distance one, which is a different problem and much larger.
-</p><h3 id="p12-rate-limiter-hard-1055">P12. Rate limiter — Hard</h3><p>
-Pattern. Bounded window accounting
-Frequency. Common · infrastructure, API platform, payments
-Problem. allow(key, now) returns whether a request from key is permitted under a limit of n requests per
-window w. Must be O(1) amortised per call, and memory must not grow with traffic volume.
-This is the most discussion-rich problem in the chapter. There is no single right answer, and the interviewer is
-grading the comparison, not the code.
-Brute force. Keep every request timestamp per key forever and count those inside the window: correct, but
-memory grows without bound.
-Insight. Every design here trades memory for accuracy at the window boundary. Name the axis, then pick a
-point on it.
-Approach Memory per key Boundary accuracy Burst behaviour
-Fixed window
-counter
-O(1) — a count and a
-window id
-Poor: up to 2n requests across a
-boundary
-Allows a double burst
-Sliding window log O(n) timestamps Exact Strictly enforced
-Sliding window
-counter
-O(1) — two counts Approximate, interpolated, error a few
-percent
-Smooth
-Token bucket O(1) — tokens and last refill Exact rate over time Burst up to capacity, by
-design
-Solution.
-import time
+    def __init__(self, words: list[str], counts: list[int], k: int = 3) -&gt; None:
+        self._k= k
+        self._root= _TrieNode()
+        for word, count in zip(words, counts):
+            entry= (-count, word)
+            node = self._root
+            for ch in word:
+                node = node.children.setdefault(ch, _TrieNode())
+                node.top= sorted(node.top + [entry])[:k]
+
+    def suggest(self, prefix: str) -&gt; list[str]:
+        node = self._root
+        for ch in prefix:
+            nxt = node.children.get(ch)
+            if nxt is None:
+                return []
+            node = nxt
+        return [word for
+                         _, word in node.top]</code></pre><p>Complexity. Build O(sum of word lengths · k log k), space O(sum of word lengths · k). Query O(p + k) for a prefix of length p. The negated count makes a plain sort produce count-descending then lexicograph‐ ic-ascending, which is exactly the required order.</p><p>Edge cases. Fewer than k matches; a prefix absent from the trie; ties in count; the empty prefix, which returns the global top k.</p><p>675</p></section><section id="page-676"><small>Page 676</small><p>Chapter 25. Design Problems in a Coding Round</p><p>Follow-ups.</p><p>•</p><p>•</p><p>• Mutable dictionary: drop the cached top lists and instead collect the subtree with a DFS bounded by a size- k heap, O(subtree + s log k). Say which variant you built and why. Typed-so-far incremental search: keep the current node between keystrokes so each additional character costs O(1). Fuzzy matching by edit distance one, which is a different problem and much larger.</p><h3 id="p12-rate-limiter-hard-1055">P12. Rate limiter — Hard</h3><p>Pattern. Bounded window accounting</p><p>Frequency. Common · infrastructure, API platform, payments</p><p>Problem. allow(key, now) returns whether a request from key is permitted under a limit of n requests per window w. Must be O(1) amortised per call, and memory must not grow with traffic volume.</p><p>This is the most discussion-rich problem in the chapter. There is no single right answer, and the interviewer is grading the comparison, not the code.</p><p>Brute force. Keep every request timestamp per key forever and count those inside the window: correct, but memory grows without bound.</p><p>Insight. Every design here trades memory for accuracy at the window boundary. Name the axis, then pick a point on it. Approach Memory per key Boundary accuracy Burst behaviour Fixed window counter O(1) — a count and a window id Poor: up to 2n requests across a boundary Allows a double burst Sliding window log O(n) timestamps Exact Strictly enforced Sliding window counter O(1) — two counts Approximate, interpolated, error a few percent Smooth Token bucket O(1) — tokens and last refill Exact rate over time Burst up to capacity, by design</p><p>Solution.</p><pre class="fde-code"><code>import time
 from collections import defaultdict, deque
+
 class SlidingWindowLog:
-def __init__(self, limit: int, window: float) -&gt; None:
-self._limit= limit
-self._w = window
-self._log: dict[str, deque[float]] = defaultdict(deque)
-def allow(self, key: str, now: float) -&gt; bool:
-q = self._log[key]
-while q and q[0] &lt;= now- self._w:
-q.popleft()
-if len(q) &lt; self._limit:
-q.append(now)
-return True
-return False
-676</p></section><section id="page-677"><small>Page 677</small><p>Chapter 25. Design Problems in a Coding Round
-class TokenBucket:
-def __init__(self, rate: float, capacity: float) -&gt; None:
-self._rate= rate # tokens per second
-self._cap = capacity # maximum burst
-self._tokens= capacity
-self._last= time.monotonic()
-def allow(self, now: float | None = None, cost: float = 1.0) -&gt; bool:
-now = time.monotonic() if now is None else now
-self._tokens= min(self._cap, self._tokens + (now- self._last) * self._rate)
-self._last= now
-if self._tokens &gt;= cost:
-self._tokens-= cost
-return True
-return False
-Complexity. Log: O(1) amortised time, O(n) space per key. Token bucket: O(1) time and space per key. Re‐
-filling lazily on access, rather than with a background timer, is the trick that keeps the bucket O(1).
-Edge cases. Clock going backwards — use a monotonic clock; a key that goes idle forever, which needs an
-eviction policy such as an LRU over keys, composing P7 with this; limit of zero.
-Follow-ups.
-•
-Which would you ship? Token bucket, usually, because bursts are a feature and memory is flat. Say it and
-defend it.
-•
-•
-Distributed enforcement across instances, which becomes a systems-design conversation about a shared
-counter and its round-trip cost.
-Per-key memory reclamation, which is where the LRU cache reappears.
-Interview probe. Your fixed-window limiter allows 100 requests per minute. Why can a client get 200 through in
-one second? Strong answer. Because the window resets at a wall-clock boundary. One hundred requests at
-11:59:59.9 and another hundred at 12:00:00.1 fall in different windows. Sliding window counters fix it by
-interpolating the previous window&#x27;s count. Red flag. Candidate calls the fixed window &quot;exact&quot; and never
-mentions the boundary.
-</p><h3 id="p13-least-frequently-used-cache-hard-1056">P13. Least-frequently-used cache — Hard</h3><p>
-Pattern. Hash map plus frequency buckets of ordered lists
-Frequency. Occasional but high signal · large-cap tech, systems teams
-Problem. get and put in O(1) worst case, evicting the least frequently used key and breaking ties by least
-recently used among that frequency.
-Why this is materially harder than P7. LRU has one order to maintain and it changes at one end, so a single
-linked list suffices. LFU has two orders: frequency, which changes by exactly one on every access, and recency
-within a frequency, needed for the tie-break. A heap on frequency gives O(log n), not O(1), and does not an‐
-swer the tie-break. Almost nobody derives the correct structure cold in thirty minutes. Memorise it.
-Brute force. A dict of key to (value, count) and a linear scan for the minimum count on eviction: O(n) per
-put.
-Insight. Frequencies only ever increase by one, so a key moves from bucket f to bucket f + 1 in O(1), and
-the minimum frequency can only increase by one or reset to one. Track min_freq incrementally instead of
-searching for it, and make each bucket an insertion-ordered map so the front is the least recently used at that
-frequency.
-677</p></section><section id="page-678"><small>Page 678</small><p>Chapter 25. Design Problems in a Coding Round
-min freq equals 1
-bucket freq 1
-key c oldest bucket freq 2
-key d newest key b bucket freq 4
-key a
-Figure 25.2 — P13. Least-frequently-used cache — Hard
-Eviction pops the front of the bucket at min_freq, so key c goes first.
-Solution.
-from collections import OrderedDict, defaultdict
+    def __init__(self, limit: int, window: float) -&gt; None:
+        self._limit= limit
+        self._w = window
+        self._log: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str, now: float) -&gt; bool:
+        q = self._log[key]
+        while q and q[0] &lt;= now- self._w:
+            q.popleft()
+        if len(q) &lt; self._limit:
+            q.append(now)
+            return True
+        return False</code></pre><p>676</p></section><section id="page-677"><small>Page 677</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>class TokenBucket:
+    def __init__(self, rate: float, capacity: float) -&gt; None:</code></pre><p>self._rate= rate # tokens per second self._cap = capacity # maximum burst</p><pre class="fde-code"><code>        self._tokens= capacity
+        self._last= time.monotonic()
+
+    def allow(self, now: float | None = None, cost: float = 1.0) -&gt; bool:
+        now = time.monotonic() if now is None else now
+        self._tokens= min(self._cap, self._tokens + (now- self._last) * self._rate)
+        self._last= now
+        if self._tokens &gt;= cost:
+            self._tokens-= cost
+            return True
+        return False</code></pre><p>Complexity. Log: O(1) amortised time, O(n) space per key. Token bucket: O(1) time and space per key. Re‐ filling lazily on access, rather than with a background timer, is the trick that keeps the bucket O(1).</p><p>Edge cases. Clock going backwards — use a monotonic clock; a key that goes idle forever, which needs an eviction policy such as an LRU over keys, composing P7 with this; limit of zero.</p><p>Follow-ups.</p><p>• Which would you ship? Token bucket, usually, because bursts are a feature and memory is flat. Say it and defend it. •</p><p>• Distributed enforcement across instances, which becomes a systems-design conversation about a shared counter and its round-trip cost. Per-key memory reclamation, which is where the LRU cache reappears.</p><p>Interview probe. Your fixed-window limiter allows 100 requests per minute. Why can a client get 200 through in one second? Strong answer. Because the window resets at a wall-clock boundary. One hundred requests at 11:59:59.9 and another hundred at 12:00:00.1 fall in different windows. Sliding window counters fix it by interpolating the previous window&#x27;s count. Red flag. Candidate calls the fixed window &quot;exact&quot; and never mentions the boundary.</p><h3 id="p13-least-frequently-used-cache-hard-1056">P13. Least-frequently-used cache — Hard</h3><p>Pattern. Hash map plus frequency buckets of ordered lists</p><p>Frequency. Occasional but high signal · large-cap tech, systems teams</p><p>Problem. get and put in O(1) worst case, evicting the least frequently used key and breaking ties by least recently used among that frequency.</p><p>Why this is materially harder than P7. LRU has one order to maintain and it changes at one end, so a single linked list suffices. LFU has two orders: frequency, which changes by exactly one on every access, and recency within a frequency, needed for the tie-break. A heap on frequency gives O(log n), not O(1), and does not an‐ swer the tie-break. Almost nobody derives the correct structure cold in thirty minutes. Memorise it.</p><p>Brute force. A dict of key to (value, count) and a linear scan for the minimum count on eviction: O(n) per put.</p><p>Insight. Frequencies only ever increase by one, so a key moves from bucket f to bucket f + 1 in O(1), and the minimum frequency can only increase by one or reset to one. Track min_freq incrementally instead of searching for it, and make each bucket an insertion-ordered map so the front is the least recently used at that frequency.</p><p>677</p></section><section id="page-678"><small>Page 678</small><p>Chapter 25. Design Problems in a Coding Round</p><p>min freq equals 1</p><p>bucket freq 1 key c oldest bucket freq 2 key d newest key b bucket freq 4 key a</p><p>Figure 25.2 — P13. Least-frequently-used cache — Hard</p><p>Eviction pops the front of the bucket at min_freq, so key c goes first.</p><p>Solution.</p><pre class="fde-code"><code>from collections import OrderedDict, defaultdict
+
 class LFUCache:
-def __init__(self, capacity: int) -&gt; None:
-self._cap = capacity
-self._val: dict[int, int] = {}
-self._freq: dict[int, int] = {}
-self._buckets: dict[int, OrderedDict[int, None]] = defaultdict(OrderedDict)
-self._min_freq= 0
-def _bump(self, key: int) -&gt; None:
-f = self._freq[key]
-del self._buckets[f][key]
-if not self._buckets[f]:
-del self._buckets[f]
-if self._min_freq== f:
-self._min_freq= f + 1
-self._freq[key] = f + 1
-self._buckets[f + 1][key] = None
-def get(self, key: int) -&gt; int:
-if key not in self._val:
-return -1
-self._bump(key)
-return self._val[key]
-def put(self, key: int, value: int) -&gt; None:
-if self._cap &lt;= 0:
-678</p></section><section id="page-679"><small>Page 679</small><p>Chapter 25. Design Problems in a Coding Round
-return
-if key in self._val:
-self._val[key] = value
-self._bump(key)
-return
-if len(self._val) == self._cap:
-victim, _
-= self._buckets[self._min_freq].popitem(last=False)
-if not self._buckets[self._min_freq]:
-del self._buckets[self._min_freq]
-del self._val[victim]
-del self._freq[victim]
-self._val[key] = value
-self._freq[key] = 1
-self._buckets[1][key] = None
-self._min_freq= 1
-Complexity. O(1) worst case for both operations, O(capacity) space. OrderedDict is a hash map over a
-doubly linked list, so it is the composition, not a shortcut around it — if the interviewer bans it, write the
-linked list from P7 per bucket.
-Edge cases. Capacity zero; updating an existing key counts as a use and must bump the frequency; min_freq
-must reset to one on every insertion, and only advance when the bucket you emptied was the minimum.
-Follow-ups.
-•
-•
-Aged LFU, where counts decay so a once-popular key eventually leaves.
-Why the eviction order among equal frequencies is defined at all — without it the structure is untestable.
-Interview probe. Why not a min-heap keyed on frequency? Strong answer. It gives O(log n) per access be‐
-cause every get changes a key&#x27;s frequency and forces a sift, and it does not maintain recency within a frequency,
-so the required tie-break is unavailable. The bucket list gets both in O(1) because frequencies increase by exactly
-one. Red flag. Candidate reaches for a heap, claims O(1), and never addresses the tie-break.
-</p><h3 id="questions-interviewers-actually-ask-about-these-1057">Questions interviewers actually ask about these</h3><p>
-Q. When is amortised O(1) an acceptable answer, and when is it not?
-It is acceptable whenever the grader cares about throughput over a sequence of operations, which is nearly
-always in a coding round — the two-stack queue and the deque hit counter are both accepted. It is not
-acceptable when the problem statement says &quot;worst case&quot;, when the context is real-time or interactive with a
-latency budget, or when a single slow operation blocks other work. State which guarantee you are giving
-before you are asked, then say what would break it.
-Q. The follow-up is &quot;make it thread safe&quot;. What do you say?
-Start with the cheapest correct answer: one lock around every public method, which is correct and destroys
-concurrency. Then improve along the obvious axis. For the LRU cache the linked list is a single shared spine, so
-fine-grained locking is genuinely hard and the real answer is sharding — N independent caches keyed by
-hash(key) % N, each with its own lock. For counters, per-bucket atomics remove the lock entirely. Say
-explicitly that lock-free reads on a structure mutated by reads, which is what LRU is, are the hard case.
-Q. May I use OrderedDict or collections.deque?
-Ask. For the LRU cache most interviewers want the linked list because building it is the exercise. For LFU,
-OrderedDict per bucket is standard and nobody objects. For queues and hit counters, deque is expected and
-679</p></section><section id="page-680"><small>Page 680</small><p>Chapter 25. Design Problems in a Coding Round
-hand-rolling one wastes time. The rule: hand-roll the structure the problem is named after, use the library for
-everything else.
-Q. How do I open a design problem so I do not waste ten minutes?
-Write the API signatures first, then write the required complexity next to each one, then say which operation is
-the hard one and why. That takes two minutes and it determines the whole design — &quot;eviction must be O(1)&quot;
-is what forces the linked list, and &quot;uniform random must be O(1)&quot; is what forces the array.
-Q. What if I cannot hit the required complexity?
-Implement the slower version, working, and name the gap: &quot;this is O(n) on remove because I have no posi‐
-tional index; making it O(1) needs a map from value to array index&quot;. A working slow solution plus an
-accurate diagnosis scores far better than a broken fast one.
-Q. How much validation should the code have?
-Handle capacity zero, empty structures and the not-present case, because interviewers test exactly those. Do
-not write argument-type checks or logging. Say aloud what you would raise on an empty pop rather than
-writing three lines of exception plumbing.
-Q. They ask me to make the cache distributed. Is this now a systems-design round?
-Partly, and you should name the shift. Give the two-sentence answer — consistent hashing over a ring of cache
-nodes, eviction stays local per node, and cross-node coherence needs invalidation messages — then offer to
-return to the code. Do not let it consume the coding round unless they steer you there.
-Q. How do I test one of these in the room?
-Run a short scripted sequence out loud against the state, not against the code text. For the LRU cache: capacity
-two, put A, put B, get A, put C, and check that B was evicted, not A. Three lines of trace catches the classic bug
-where get fails to refresh recency.
-</p><h3 id="chapter-25-checklist-1058">Chapter 25 checklist</h3><p>
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Write the API and the required per-operation complexity before any implementation; the hard operation
-dictates the composition.
-O(1) random access plus O(1) removal means hash map of positions plus array, with swap-with-last.
-O(1) eviction under an order that changes at one end means hash map plus doubly linked list, with two
-sentinel nodes.
-LFU is LRU plus a second order; memorise the frequency-bucket structure with an incrementally tracked
-min_freq.
-A running aggregate that is monotone along a stack should be stored per element, not recomputed.
-Amortised is fine unless the statement says worst case; be the one who names which you are giving.
-Bounded windows are either a deque of events or a fixed bucket array; compare memory against resolution
-out loud.
-Any problem saying &quot;iterator&quot; means lazy — precomputing in the constructor is the wrong answer even
-when it passes.
-Rate limiting has four standard designs; the grading is the comparison table, and token bucket is the usual
-ship-it answer.
-Ranked prefix queries are a trie descent plus a bounded heap, or precomputed top- k at each node when
-the dictionary is fixed.
-680</p></section><section id="page-681"><small>Page 681</small><p>•
-Chapter 25. Design Problems in a Coding Round
-Hand-roll the structure the problem is named after; use the standard library for everything else, after ask‐
-•
-ing.
-bugs.
-Trace one adversarial sequence by hand before declaring done — capacity two is enough to expose most
-681</p></section><footer><a href="../chapter-24-string-algorithms-on-the-boundary/">← Previous chapter</a><a href="../chapter-26-what-different-companies-ask/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    def __init__(self, capacity: int) -&gt; None:
+        self._cap = capacity
+        self._val: dict[int, int] = {}
+        self._freq: dict[int, int] = {}
+        self._buckets: dict[int, OrderedDict[int, None]] = defaultdict(OrderedDict)
+        self._min_freq= 0
+
+    def _bump(self, key: int) -&gt; None:
+        f = self._freq[key]
+        del self._buckets[f][key]
+        if not self._buckets[f]:
+            del self._buckets[f]
+            if self._min_freq== f:
+                self._min_freq= f + 1
+        self._freq[key] = f + 1
+        self._buckets[f + 1][key] = None
+
+    def get(self, key: int) -&gt; int:
+        if key not in self._val:
+            return -1
+        self._bump(key)
+        return self._val[key]
+
+    def put(self, key: int, value: int) -&gt; None:
+        if self._cap &lt;= 0:</code></pre><p>678</p></section><section id="page-679"><small>Page 679</small><p>Chapter 25. Design Problems in a Coding Round</p><pre class="fde-code"><code>            return
+        if key in self._val:
+            self._val[key] = value
+            self._bump(key)
+            return
+        if len(self._val) == self._cap:
+            victim, _
+                      = self._buckets[self._min_freq].popitem(last=False)
+            if not self._buckets[self._min_freq]:
+                del self._buckets[self._min_freq]
+            del self._val[victim]
+            del self._freq[victim]
+        self._val[key] = value
+        self._freq[key] = 1
+        self._buckets[1][key] = None
+        self._min_freq= 1</code></pre><p>Complexity. O(1) worst case for both operations, O(capacity) space. OrderedDict is a hash map over a doubly linked list, so it is the composition, not a shortcut around it — if the interviewer bans it, write the linked list from P7 per bucket.</p><p>Edge cases. Capacity zero; updating an existing key counts as a use and must bump the frequency; min_freq must reset to one on every insertion, and only advance when the bucket you emptied was the minimum.</p><p>Follow-ups.</p><p>• • Aged LFU, where counts decay so a once-popular key eventually leaves. Why the eviction order among equal frequencies is defined at all — without it the structure is untestable.</p><p>Interview probe. Why not a min-heap keyed on frequency? Strong answer. It gives O(log n) per access be‐ cause every get changes a key&#x27;s frequency and forces a sift, and it does not maintain recency within a frequency, so the required tie-break is unavailable. The bucket list gets both in O(1) because frequencies increase by exactly one. Red flag. Candidate reaches for a heap, claims O(1), and never addresses the tie-break.</p><h2 id="questions-interviewers-actually-ask-about-these-1057">Questions interviewers actually ask about these</h2><p>Q. When is amortised O(1) an acceptable answer, and when is it not?</p><p>It is acceptable whenever the grader cares about throughput over a sequence of operations, which is nearly always in a coding round — the two-stack queue and the deque hit counter are both accepted. It is not acceptable when the problem statement says &quot;worst case&quot;, when the context is real-time or interactive with a latency budget, or when a single slow operation blocks other work. State which guarantee you are giving before you are asked, then say what would break it.</p><p>Q. The follow-up is &quot;make it thread safe&quot;. What do you say?</p><p>Start with the cheapest correct answer: one lock around every public method, which is correct and destroys concurrency. Then improve along the obvious axis. For the LRU cache the linked list is a single shared spine, so fine-grained locking is genuinely hard and the real answer is sharding — N independent caches keyed by hash(key) % N, each with its own lock. For counters, per-bucket atomics remove the lock entirely. Say explicitly that lock-free reads on a structure mutated by reads, which is what LRU is, are the hard case.</p><p>Q. May I use OrderedDict or collections.deque?</p><p>Ask. For the LRU cache most interviewers want the linked list because building it is the exercise. For LFU, OrderedDict per bucket is standard and nobody objects. For queues and hit counters, deque is expected and</p><p>679</p></section><section id="page-680"><small>Page 680</small><p>Chapter 25. Design Problems in a Coding Round</p><p>hand-rolling one wastes time. The rule: hand-roll the structure the problem is named after, use the library for everything else.</p><p>Q. How do I open a design problem so I do not waste ten minutes?</p><p>Write the API signatures first, then write the required complexity next to each one, then say which operation is the hard one and why. That takes two minutes and it determines the whole design — &quot;eviction must be O(1)&quot; is what forces the linked list, and &quot;uniform random must be O(1)&quot; is what forces the array.</p><p>Q. What if I cannot hit the required complexity?</p><p>Implement the slower version, working, and name the gap: &quot;this is O(n) on remove because I have no posi‐ tional index; making it O(1) needs a map from value to array index&quot;. A working slow solution plus an accurate diagnosis scores far better than a broken fast one.</p><p>Q. How much validation should the code have?</p><p>Handle capacity zero, empty structures and the not-present case, because interviewers test exactly those. Do not write argument-type checks or logging. Say aloud what you would raise on an empty pop rather than writing three lines of exception plumbing.</p><p>Q. They ask me to make the cache distributed. Is this now a systems-design round?</p><p>Partly, and you should name the shift. Give the two-sentence answer — consistent hashing over a ring of cache nodes, eviction stays local per node, and cross-node coherence needs invalidation messages — then offer to return to the code. Do not let it consume the coding round unless they steer you there.</p><p>Q. How do I test one of these in the room?</p><p>Run a short scripted sequence out loud against the state, not against the code text. For the LRU cache: capacity two, put A, put B, get A, put C, and check that B was evicted, not A. Three lines of trace catches the classic bug where get fails to refresh recency.</p><h2 id="chapter-25-checklist-1058">Chapter 25 checklist</h2><p>•</p><p>• •</p><p>•</p><p>• • •</p><p>•</p><p>•</p><p>• Write the API and the required per-operation complexity before any implementation; the hard operation dictates the composition. O(1) random access plus O(1) removal means hash map of positions plus array, with swap-with-last. O(1) eviction under an order that changes at one end means hash map plus doubly linked list, with two sentinel nodes. LFU is LRU plus a second order; memorise the frequency-bucket structure with an incrementally tracked min_freq. A running aggregate that is monotone along a stack should be stored per element, not recomputed. Amortised is fine unless the statement says worst case; be the one who names which you are giving. Bounded windows are either a deque of events or a fixed bucket array; compare memory against resolution out loud. Any problem saying &quot;iterator&quot; means lazy — precomputing in the constructor is the wrong answer even when it passes. Rate limiting has four standard designs; the grading is the comparison table, and token bucket is the usual ship-it answer. Ranked prefix queries are a trie descent plus a bounded heap, or precomputed top- k at each node when the dictionary is fixed.</p><p>680</p></section><section id="page-681"><small>Page 681</small><p>• Chapter 25. Design Problems in a Coding Round</p><p>Hand-roll the structure the problem is named after; use the standard library for everything else, after ask‐</p><p>• ing.</p><p>bugs. Trace one adversarial sequence by hand before declaring done — capacity two is enough to expose most</p><p>681</p></section><footer><a href="../chapter-24-string-algorithms-on-the-boundary/">← Previous chapter</a><a href="../chapter-26-what-different-companies-ask/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

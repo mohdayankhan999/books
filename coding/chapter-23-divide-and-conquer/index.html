@@ -1,563 +1,180 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 23. Divide and Conquer</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 23. Divide and Conquer</h1><a href="../../The-Coding-Interview-Guide.pdf#page=631">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-shape-and-how-to-tell-it-from-its-neighbours-995">The shape, and how to tell it from its neighbours</a><a href="#cost-by-the-recursion-tree-996">Cost by the recursion tree</a><a href="#counting-during-the-merge-997">Counting during the merge</a><a href="#the-template-and-its-variants-998">The template and its variants</a><a href="#the-rest-of-the-pattern-briefly-999">The rest of the pattern, briefly</a><a href="#problems-1000">Problems</a><a href="#p1-merge-sort-as-the-base-template-easy-1001">P1. Merge sort as the base template — Easy</a><a href="#p2-count-inversions-in-an-array-medium-1002">P2. Count inversions in an array — Medium</a><a href="#p3-count-smaller-numbers-after-self-hard-1003">P3. Count smaller numbers after self — Hard</a><a href="#p4-reverse-pairs-with-a-multiplier-hard-1004">P4. Reverse pairs with a multiplier — Hard</a><a href="#p5-count-range-sums-within-a-bound-hard-1005">P5. Count range sums within a bound — Hard</a><a href="#p6-maximum-subarray-sum-two-ways-medium-1006">P6. Maximum subarray sum, two ways — Medium</a><a href="#p7-kth-largest-element-with-quickselect-medium-1007">P7. Kth largest element with quickselect — Medium</a><a href="#p8-majority-element-by-divide-and-conquer-medium-1008">P8. Majority element by divide and conquer — Medium</a><a href="#p9-different-ways-to-add-parentheses-hard-1009">P9. Different ways to add parentheses — Hard</a><a href="#questions-interviewers-actually-ask-1010">Questions interviewers actually ask</a><a href="#chapter-23-checklist-1011">Chapter 23 checklist</a></nav></details></aside><article><section id="page-631"><small>Page 631</small><p>Chapter 23. Divide and Conquer
-Chapter 23. Divide and Conquer
-Divide and conquer is a small pattern with one high-value application: counting things during a merge. The
-shape itself — split, recurse, combine — shows up constantly inside other patterns, but as the stated subject of
-an interview question it appears mostly through the merge-counting family: inversions, smaller-elements-to-
-the-right, reverse pairs, range sums in a bound. Those four are one template with one line changed, and this
-chapter derives that line carefully. It also covers the recursion-tree cost model you need to state the complexity,
-and names quickselect, closest pair, Karatsuba and Strassen so you know which of them to spend time on.
-Sorting algorithms themselves, binary search, plain tree recursion and segment trees belong to Chapters 16,
-14, 8 and 11 and are not repeated here.
-</p><h3 id="the-shape-and-how-to-tell-it-from-its-neighbours-995">The shape, and how to tell it from its neighbours</h3><p>
-A divide and conquer solution does three things: split the input into parts that do not depend on each other,
-solve each part by the same routine, and combine the answers. The combine step is where all the thinking
-lives; the split is usually &quot;cut in half&quot;.
-The reason candidates confuse this with dynamic programming is that both are recursive. The distinction is
-one question:
-Do two different recursive calls ever need the same subproblem? If yes, the subproblems overlap and you
-should cache — that is dynamic programming (Chapter 19). If no, each subproblem is touched exactly once
-and there is nothing to cache — that is divide and conquer.
-Merge sort splits [0, mid) and [mid, n). Those ranges never overlap, so no call is ever repeated, so
-memoisation would buy nothing. Fibonacci by naive recursion splits into n-1 and n-2, which do overlap
-heavily, so it is DP wearing a divide and conquer costume.
-Backtracking (Chapter 18) is a third thing again: it mutates one shared state, explores, and undoes the
-mutation. Divide and conquer never undoes anything, because the halves never share state to begin with.
-Property Divide and conquer Dynamic programming Backtracking
-Subproblems Independent Overlapping Path-dependent
-Caching Pointless Essential Rare
-Combine step Explicit and interesting A recurrence over cached values Collect or prune
-Typical cost O(n log n) States times transition Exponential with pruning
-Interview probe. Why not memoise your merge sort recursion? Strong answer. The recursion is keyed by a
-range and every range is visited once, so a cache would only ever miss. Overlap is what makes memoisation pay,
-and there is none here. Red flag. Candidate adds @lru_cache to a function taking a list slice, which is both
-useless and unhashable.
-631</p></section><section id="page-632"><small>Page 632</small><p>Chapter 23. Divide and Conquer
-</p><h3 id="cost-by-the-recursion-tree-996">Cost by the recursion tree</h3><p>
-Write the recurrence as T(n) = a * T(n/b) + f(n): a subcalls, each on a fraction 1/b of the input, plus
-f(n) for the split and combine. Chapter 1 sets up the recursion tree; the usable summary is which of three
-regimes you are in.
-Case Condition Result Example
-Leaves domin‐
-ate
-f(n) grows slower than n^(log_b
-O(n^(log_b a)) T(n) = 8T(n/2) + O(n^2) gives O(n^3)
-a)
-Balanced f(n) is about n^(log_b a) multiply by log
-merge sort, T(n) = 2T(n/2) + O(n) gives O(n log
-n
-n)
-Root domin‐
-ates
-f(n) grows faster O(f(n)) quickselect&#x27;s expected T(n) = T(n/2) + O(n)
-gives O(n)
-In interviews you will meet exactly two of these, and you can reason about both without naming the master
-theorem:
-•
-•
-Constant work per level, halving the input. There are log n levels, so the total is O(log n). Binary
-search, exponentiation by squaring.
-Linear work per level, halving the input. Each level touches every element once across all its calls, and
-there are log n levels, so the total is O(n log n). Merge sort and every counting variant in this chapter.
-Say it that way out loud — &quot;each level does O(n) total work and there are log n levels&quot; — rather than recit‐
-ing case two. It is the same statement and it shows you understand where the log comes from.
-Space is the part candidates forget. Merge sort&#x27;s recursion is O(log n) deep and the merge buffer is O(n), so
-space is O(n).
-</p><h3 id="counting-during-the-merge-997">Counting during the merge</h3><p>
-Here is the observation the whole chapter rests on. Suppose you are merging the sorted left half L with the
-sorted right half R of some range. Two facts hold at once:
-1.
-2.
-Every element of L came from an earlier index in the original array than every element of R. Sorting the
-halves shuffled values but not the fact that the whole left half precedes the whole right half.
-L is sorted, so once you know something about L[i], you know it about L[i+1..] too.
-Put those together. When the merge decides to take R[j] because R[j] &lt; L[i], you have not learned one
-fact, you have learned len(L) - i facts at once: every one of the remaining left elements L[i],
-L[i+1], ..., L[-1] is greater than R[j] and sits at a smaller original index. That is exactly the definition of
-an inversion, and there are len(L) - i of them, obtainable in O(1).
-632</p></section><section id="page-633"><small>Page 633</small><p>Chapter 23. Divide and Conquer
-left half sorted 2 4 6 8
-right half sorted 1 5 7
-merge step
-take 1 from right
-because 1 is less than 2
-remaining left values 2
-4 6 8 all exceed 1
-add 4 to the running
-count
-Figure 23.1 — Counting during the merge
-Two rules keep this correct.
-Count at exactly one point. The increment belongs on the branch that takes from the right, and nowhere
-else. If you also count when draining the leftovers at the end of the merge you will double-count, because
-those elements were already accounted for by earlier right-side takes.
-Get the tie-break right. Use left[i] &lt;= right[j] to take from the left. Equal values are not inversions, and
-taking left first on ties both keeps the sort stable and avoids counting them.
-</p><h3 id="the-template-and-its-variants-998">The template and its variants</h3><p>
-Every problem below is the same recursion with a different question answered at the merge boundary. Once
-you accept that the left half is entirely &quot;before&quot; the right half, you are just asking: for a fixed left element, how
-many right elements satisfy some predicate?
-Variant What the merge counts How it is counted
-Inversions Pairs with left &gt; right len(L) - i when taking from the right
-Smaller after self For each left element, right elements already
-emitted
-Running counter of right takes, credited to the left
-element
-Reverse pairs Pairs with left &gt; 2 * right Separate two-pointer sweep before the merge
-Range sums in a
-bound
-Prefix pairs with lower &lt;= P[j] - P[i] &lt;= up‐
-Two moving bounds per left element
-per
-Note the third and fourth rows: the counting sweep is a separate pass over the two halves before the
-merge, not inlined in it. That is because the predicate ( x &gt; 2y) is not the same as the merge comparison ( x &gt;
-633</p></section><section id="page-634"><small>Page 634</small><p>Chapter 23. Divide and Conquer
-y), so a single pointer cannot serve both. Doing the count in its own loop costs another O(n) per level, which
-changes nothing asymptotically and removes an entire class of off-by-one bugs. Do it that way even for
-inversions if you find it clearer.
-A Fenwick tree (Chapter 11) solves inversions, smaller-after-self and reverse pairs too: compress the values,
-sweep right to left, query the prefix count, insert. Many interviewers prefer the merge sort answer because it
-needs no auxiliary structure, no coordinate compression, and generalises to range sums where the Fenwick
-version gets awkward. Offer merge sort first, mention Fenwick as the alternative, and let them choose.
-Interview probe. Where exactly in the merge do you increment the counter, and why not anywhere else? Strong
-answer. On the branch that takes from the right half, adding the number of left elements not yet consumed.
-Draining the tails afterwards must not count, because those pairs were already counted when their right partner
-was taken. Red flag. Candidate counts in both branches and then divides by two.
-</p><h3 id="the-rest-of-the-pattern-briefly-999">The rest of the pattern, briefly</h3><p>
-Ranges. Computing a value for [lo, hi) by computing it for the two halves and combining is the same
-shape, and it is what a segment tree makes persistent instead of recomputing. The combine must be associat‐
-ive — sum, min, max, gcd, or a small struct like the four-tuple in the maximum subarray problem below.
-Chapter 11 owns the data structure; the framing is worth recognising because interviewers sometimes ask for
-the one-shot recursive computation before asking for the structure.
-Trees. Any post-order traversal that returns a summary from each child and combines them at the parent is
-divide and conquer over an already-split input. Chapter 8 covers this.
-Quickselect. The other important application: partition, then recurse into only the side that contains the
-answer. Expected O(n) because the work per level halves rather than staying linear. It appears as P7 here and
-in Chapter 16 as the sibling of quicksort.
-Closest pair of points. Sort by x, split, recurse, then check a strip of width equal to the best distance so far. It
-is O(n log n) and it is effectively out of scope — it is asked at a handful of companies as a known-hard
-question and is not worth the derivation time against the frequency.
-Karatsuba multiplication and Strassen&#x27;s matrix multiplication. Both are genuine divide and conquer with
-clever combine steps that reduce the number of subcalls. Both are textbook material and are not asked in
-coding rounds. Skip them; recognising the names is enough.
-Parallelism is the honest secondary reason interviewers like this pattern. Independent subproblems map onto
-threads with no locking, which is why merge sort parallelises and Kadane&#x27;s scan does not. If you are asked
-&quot;how would you scale this to a machine with sixteen cores&quot;, the divide and conquer framing is the answer.
-</p><h3 id="problems-1000">Problems</h3><p>
-</p><h3 id="p1-merge-sort-as-the-base-template-easy-1001">P1. Merge sort as the base template — Easy</h3><p>
-Pattern. divide and conquer, merge
-Frequency. Common · large cloud providers, systems teams, phone screens
-Problem. Sort an integer array. Return a new sorted array; the sort must be stable.
-Brute force. Insertion sort, O(n^2).
-634</p></section><section id="page-635"><small>Page 635</small><p>Chapter 23. Divide and Conquer
-Insight. Merging two sorted lists is linear, so if the halves are already sorted the combine step is cheap.
-Solution.
-def merge(left: list[int], right: list[int]) -&gt; list[int]:
-out: list[int] = []
-i = j= 0
-while i &lt; len(left) and j &lt; len(right):
-if left[i] &lt;= right[j]: # &lt;= keeps the sort stable
-out.append(left[i])
-i += 1
-else:
-out.append(right[j])
-j += 1
-out.extend(left[i:])
-out.extend(right[j:])
-return out
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 23. Divide and Conquer</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 23. Divide and Conquer</h1><a href="../../The-Coding-Interview-Guide.pdf#page=631">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#the-shape-and-how-to-tell-it-from-its-neighbours-995">The shape, and how to tell it from its neighbours</a><a data-depth="1" href="#cost-by-the-recursion-tree-996">Cost by the recursion tree</a><a data-depth="1" href="#counting-during-the-merge-997">Counting during the merge</a><a data-depth="2" href="#the-template-and-its-variants-998">The template and its variants</a><a data-depth="1" href="#the-rest-of-the-pattern-briefly-999">The rest of the pattern, briefly</a><a data-depth="1" href="#problems-1000">Problems</a><a data-depth="2" href="#p1-merge-sort-as-the-base-template-easy-1001">P1. Merge sort as the base template — Easy</a><a data-depth="2" href="#p2-count-inversions-in-an-array-medium-1002">P2. Count inversions in an array — Medium</a><a data-depth="2" href="#p3-count-smaller-numbers-after-self-hard-1003">P3. Count smaller numbers after self — Hard</a><a data-depth="2" href="#p4-reverse-pairs-with-a-multiplier-hard-1004">P4. Reverse pairs with a multiplier — Hard</a><a data-depth="2" href="#p5-count-range-sums-within-a-bound-hard-1005">P5. Count range sums within a bound — Hard</a><a data-depth="2" href="#p6-maximum-subarray-sum-two-ways-medium-1006">P6. Maximum subarray sum, two ways — Medium</a><a data-depth="2" href="#p7-kth-largest-element-with-quickselect-medium-1007">P7. Kth largest element with quickselect — Medium</a><a data-depth="2" href="#p8-majority-element-by-divide-and-conquer-medium-1008">P8. Majority element by divide and conquer — Medium</a><a data-depth="2" href="#p9-different-ways-to-add-parentheses-hard-1009">P9. Different ways to add parentheses — Hard</a><a data-depth="1" href="#questions-interviewers-actually-ask-1010">Questions interviewers actually ask</a><a data-depth="1" href="#chapter-23-checklist-1011">Chapter 23 checklist</a></nav></details></aside><article><section id="page-631"><small>Page 631</small><p>Chapter 23. Divide and Conquer</p><p>Chapter 23. Divide and Conquer</p><p>Divide and conquer is a small pattern with one high-value application: counting things during a merge. The shape itself — split, recurse, combine — shows up constantly inside other patterns, but as the stated subject of an interview question it appears mostly through the merge-counting family: inversions, smaller-elements-to- the-right, reverse pairs, range sums in a bound. Those four are one template with one line changed, and this chapter derives that line carefully. It also covers the recursion-tree cost model you need to state the complexity, and names quickselect, closest pair, Karatsuba and Strassen so you know which of them to spend time on. Sorting algorithms themselves, binary search, plain tree recursion and segment trees belong to Chapters 16, 14, 8 and 11 and are not repeated here.</p><h2 id="the-shape-and-how-to-tell-it-from-its-neighbours-995">The shape, and how to tell it from its neighbours</h2><p>A divide and conquer solution does three things: split the input into parts that do not depend on each other, solve each part by the same routine, and combine the answers. The combine step is where all the thinking lives; the split is usually &quot;cut in half&quot;.</p><p>The reason candidates confuse this with dynamic programming is that both are recursive. The distinction is one question:</p><p>Do two different recursive calls ever need the same subproblem? If yes, the subproblems overlap and you should cache — that is dynamic programming (Chapter 19). If no, each subproblem is touched exactly once and there is nothing to cache — that is divide and conquer.</p><p>Merge sort splits [0, mid) and [mid, n). Those ranges never overlap, so no call is ever repeated, so memoisation would buy nothing. Fibonacci by naive recursion splits into n-1 and n-2, which do overlap heavily, so it is DP wearing a divide and conquer costume.</p><p>Backtracking (Chapter 18) is a third thing again: it mutates one shared state, explores, and undoes the mutation. Divide and conquer never undoes anything, because the halves never share state to begin with. Property Divide and conquer Dynamic programming Backtracking Subproblems Independent Overlapping Path-dependent Caching Pointless Essential Rare Combine step Explicit and interesting A recurrence over cached values Collect or prune Typical cost O(n log n) States times transition Exponential with pruning Interview probe. Why not memoise your merge sort recursion? Strong answer. The recursion is keyed by a range and every range is visited once, so a cache would only ever miss. Overlap is what makes memoisation pay, and there is none here. Red flag. Candidate adds @lru_cache to a function taking a list slice, which is both useless and unhashable.</p><p>631</p></section><section id="page-632"><small>Page 632</small><p>Chapter 23. Divide and Conquer</p><h2 id="cost-by-the-recursion-tree-996">Cost by the recursion tree</h2><p>Write the recurrence as T(n) = a * T(n/b) + f(n): a subcalls, each on a fraction 1/b of the input, plus f(n) for the split and combine. Chapter 1 sets up the recursion tree; the usable summary is which of three regimes you are in. Case Condition Result Example Leaves domin‐ ate f(n) grows slower than n^(log_b O(n^(log_b a)) T(n) = 8T(n/2) + O(n^2) gives O(n^3) a) Balanced f(n) is about n^(log_b a) multiply by log merge sort, T(n) = 2T(n/2) + O(n) gives O(n log n n)</p><p>Root domin‐ ates f(n) grows faster O(f(n)) quickselect&#x27;s expected T(n) = T(n/2) + O(n) gives O(n)</p><p>In interviews you will meet exactly two of these, and you can reason about both without naming the master theorem:</p><p>•</p><p>• Constant work per level, halving the input. There are log n levels, so the total is O(log n). Binary search, exponentiation by squaring. Linear work per level, halving the input. Each level touches every element once across all its calls, and there are log n levels, so the total is O(n log n). Merge sort and every counting variant in this chapter.</p><p>Say it that way out loud — &quot;each level does O(n) total work and there are log n levels&quot; — rather than recit‐ ing case two. It is the same statement and it shows you understand where the log comes from.</p><p>Space is the part candidates forget. Merge sort&#x27;s recursion is O(log n) deep and the merge buffer is O(n), so space is O(n).</p><h2 id="counting-during-the-merge-997">Counting during the merge</h2><p>Here is the observation the whole chapter rests on. Suppose you are merging the sorted left half L with the sorted right half R of some range. Two facts hold at once:</p><p>1.</p><p>2. Every element of L came from an earlier index in the original array than every element of R. Sorting the halves shuffled values but not the fact that the whole left half precedes the whole right half. L is sorted, so once you know something about L[i], you know it about L[i+1..] too.</p><p>Put those together. When the merge decides to take R[j] because R[j] &lt; L[i], you have not learned one fact, you have learned len(L) - i facts at once: every one of the remaining left elements L[i], L[i+1], ..., L[-1] is greater than R[j] and sits at a smaller original index. That is exactly the definition of an inversion, and there are len(L) - i of them, obtainable in O(1).</p><p>632</p></section><section id="page-633"><small>Page 633</small><p>Chapter 23. Divide and Conquer</p><p>left half sorted 2 4 6 8 right half sorted 1 5 7</p><p>merge step</p><p>take 1 from right because 1 is less than 2</p><p>remaining left values 2 4 6 8 all exceed 1</p><p>add 4 to the running count</p><p>Figure 23.1 — Counting during the merge</p><p>Two rules keep this correct.</p><p>Count at exactly one point. The increment belongs on the branch that takes from the right, and nowhere else. If you also count when draining the leftovers at the end of the merge you will double-count, because those elements were already accounted for by earlier right-side takes.</p><p>Get the tie-break right. Use left[i] &lt;= right[j] to take from the left. Equal values are not inversions, and taking left first on ties both keeps the sort stable and avoids counting them.</p><h3 id="the-template-and-its-variants-998">The template and its variants</h3><p>Every problem below is the same recursion with a different question answered at the merge boundary. Once you accept that the left half is entirely &quot;before&quot; the right half, you are just asking: for a fixed left element, how many right elements satisfy some predicate? Variant What the merge counts How it is counted Inversions Pairs with left &gt; right len(L) - i when taking from the right Smaller after self For each left element, right elements already emitted Running counter of right takes, credited to the left element Reverse pairs Pairs with left &gt; 2 * right Separate two-pointer sweep before the merge Range sums in a bound Prefix pairs with lower &lt;= P[j] - P[i] &lt;= up‐ Two moving bounds per left element per</p><p>Note the third and fourth rows: the counting sweep is a separate pass over the two halves before the merge, not inlined in it. That is because the predicate ( x &gt; 2y) is not the same as the merge comparison ( x &gt;</p><p>633</p></section><section id="page-634"><small>Page 634</small><p>Chapter 23. Divide and Conquer</p><p>y), so a single pointer cannot serve both. Doing the count in its own loop costs another O(n) per level, which changes nothing asymptotically and removes an entire class of off-by-one bugs. Do it that way even for inversions if you find it clearer.</p><p>A Fenwick tree (Chapter 11) solves inversions, smaller-after-self and reverse pairs too: compress the values, sweep right to left, query the prefix count, insert. Many interviewers prefer the merge sort answer because it needs no auxiliary structure, no coordinate compression, and generalises to range sums where the Fenwick version gets awkward. Offer merge sort first, mention Fenwick as the alternative, and let them choose.</p><p>Interview probe. Where exactly in the merge do you increment the counter, and why not anywhere else? Strong answer. On the branch that takes from the right half, adding the number of left elements not yet consumed. Draining the tails afterwards must not count, because those pairs were already counted when their right partner was taken. Red flag. Candidate counts in both branches and then divides by two.</p><h2 id="the-rest-of-the-pattern-briefly-999">The rest of the pattern, briefly</h2><p>Ranges. Computing a value for [lo, hi) by computing it for the two halves and combining is the same shape, and it is what a segment tree makes persistent instead of recomputing. The combine must be associat‐ ive — sum, min, max, gcd, or a small struct like the four-tuple in the maximum subarray problem below. Chapter 11 owns the data structure; the framing is worth recognising because interviewers sometimes ask for the one-shot recursive computation before asking for the structure.</p><p>Trees. Any post-order traversal that returns a summary from each child and combines them at the parent is divide and conquer over an already-split input. Chapter 8 covers this.</p><p>Quickselect. The other important application: partition, then recurse into only the side that contains the answer. Expected O(n) because the work per level halves rather than staying linear. It appears as P7 here and in Chapter 16 as the sibling of quicksort.</p><p>Closest pair of points. Sort by x, split, recurse, then check a strip of width equal to the best distance so far. It is O(n log n) and it is effectively out of scope — it is asked at a handful of companies as a known-hard question and is not worth the derivation time against the frequency.</p><p>Karatsuba multiplication and Strassen&#x27;s matrix multiplication. Both are genuine divide and conquer with clever combine steps that reduce the number of subcalls. Both are textbook material and are not asked in coding rounds. Skip them; recognising the names is enough.</p><p>Parallelism is the honest secondary reason interviewers like this pattern. Independent subproblems map onto threads with no locking, which is why merge sort parallelises and Kadane&#x27;s scan does not. If you are asked &quot;how would you scale this to a machine with sixteen cores&quot;, the divide and conquer framing is the answer.</p><h2 id="problems-1000">Problems</h2><h3 id="p1-merge-sort-as-the-base-template-easy-1001">P1. Merge sort as the base template — Easy</h3><p>Pattern. divide and conquer, merge</p><p>Frequency. Common · large cloud providers, systems teams, phone screens</p><p>Problem. Sort an integer array. Return a new sorted array; the sort must be stable.</p><p>Brute force. Insertion sort, O(n^2).</p><p>634</p></section><section id="page-635"><small>Page 635</small><p>Chapter 23. Divide and Conquer</p><p>Insight. Merging two sorted lists is linear, so if the halves are already sorted the combine step is cheap.</p><p>Solution.</p><pre class="fde-code"><code>def merge(left: list[int], right: list[int]) -&gt; list[int]:
+    out: list[int] = []
+    i = j= 0
+    while i &lt; len(left) and j &lt; len(right):</code></pre><p>if left[i] &lt;= right[j]: # &lt;= keeps the sort stable</p><pre class="fde-code"><code>            out.append(left[i])
+            i += 1
+        else:
+            out.append(right[j])
+            j += 1
+    out.extend(left[i:])
+    out.extend(right[j:])
+    return out
+
 def merge_sort(nums: list[int]) -&gt; list[int]:
-if len(nums) &lt;= 1:
-return nums[:]
-mid = len(nums) // 2
-return merge(merge_sort(nums[:mid]), merge_sort(nums[mid:]))
-Complexity. Time O(n log n), space O(n). Linear work at each of log n levels dominates.
-Edge cases. Empty and single-element arrays return a copy; duplicates must not be reordered.
-Follow-ups.
-•
-•
-Sort a linked list instead, where the split needs fast and slow pointers and the merge is O(1) extra space.
-Make it bottom-up and iterative to remove the recursion depth.
-</p><h3 id="p2-count-inversions-in-an-array-medium-1002">P2. Count inversions in an array — Medium</h3><p>
-Pattern. divide and conquer, counting in the merge
-Frequency. Very common · large cloud providers, trading firms, search companies
-Problem. Count pairs i &lt; j with nums[i] &gt; nums[j].
-Brute force. Two nested loops, O(n^2).
-Insight. During a merge, taking right[j] proves it is smaller than every left element not yet consumed —
-len(left) - i inversions in one step.
-Solution.
-def count_inversions(nums: list[int]) -&gt; int:
-def sort_count(a: list[int]) -&gt; tuple[list[int], int]:
-if len(a) &lt;= 1:
-return a[:], 0
-mid = len(a) // 2
-left, cl = sort_count(a[:mid])
-right, cr = sort_count(a[mid:])
-total = cl + cr
-merged: list[int] = []
-i = j= 0
-while i &lt; len(left) and j &lt; len(right):
-if left[i] &lt;= right[j]:
-merged.append(left[i])
-i += 1
-else:
-total += len(left) - i # the only place we count
-635</p></section><section id="page-636"><small>Page 636</small><p>Chapter 23. Divide and Conquer
-merged.append(right[j])
-j += 1
-merged.extend(left[i:])
-merged.extend(right[j:])
-return merged, total
-return sort_count(nums)[1]
-Complexity. Time O(n log n), space O(n).
-Edge cases. Already sorted gives 0; strictly descending gives n(n-1)/2, which overflows 32-bit at about
-93000 elements — mention this in a language with fixed-width ints.
-Follow-ups.
-•
-•
-Fenwick tree version and why you might still prefer this one.
-Minimum adjacent swaps to sort — the same number.
-</p><h3 id="p3-count-smaller-numbers-after-self-hard-1003">P3. Count smaller numbers after self — Hard</h3><p>
-Pattern. divide and conquer, counting in the merge
-Frequency. Very common · large cloud providers, social platforms, search companies
-Problem. For each index i, return how many j &gt; i have nums[j] &lt; nums[i].
-Brute force. O(n^2) nested loops.
-Insight. Same template as P2, but the count must be attributed to a specific original index, so sort an array of
-indices and credit each left element with the number of right elements emitted before it.
-Solution.
-def count_smaller(nums: list[int]) -&gt; list[int]:
-n = len(nums)
-if n == 0:
-return []
-counts = [0] * n
-order = list(range(n))
-def sort_count(lo: int, hi: int) -&gt; None:
-if hi- lo &lt;= 1:
-return
-mid = (lo + hi) // 2
-sort_count(lo, mid)
-sort_count(mid, hi)
-merged: list[int] = []
-i, j, right_taken= lo, mid, 0
-while i &lt; mid and j &lt; hi:
-if nums[order[j]] &lt; nums[order[i]]:
-right_taken += 1
-merged.append(order[j])
-j += 1
-else:
-counts[order[i]] += right_taken
-merged.append(order[i])
-i += 1
-while i &lt; mid: counts[order[i]] += right_taken
-merged.append(order[i])
-i += 1
-merged.extend(order[j:hi])
-order[lo:hi] = merged
-# left tail: all right takes count
-636</p></section><section id="page-637"><small>Page 637</small><p>Chapter 23. Divide and Conquer
-sort_count(0, n)
-return counts
-Complexity. Time O(n log n), space O(n).
-Edge cases. All equal gives all zeros — the &lt; comparison is what excludes ties. Single element returns [0].
-Follow-ups.
-•
-•
-Fenwick alternative: compress values, sweep right to left, query(v - 1) then update(v, 1). Same com‐
-plexity, more moving parts, and it is the answer if the interviewer wants an online version.
-Count greater elements after self: flip the comparison, or negate the values and reuse this.
-</p><h3 id="p4-reverse-pairs-with-a-multiplier-hard-1004">P4. Reverse pairs with a multiplier — Hard</h3><p>
-Pattern. divide and conquer, counting in the merge
-Frequency. Common · large cloud providers, trading firms
-Problem. Count pairs i &lt; j with nums[i] &gt; 2 * nums[j].
-Brute force. O(n^2).
-Insight. The predicate is not the merge comparison, so count in a separate two-pointer sweep over the two
-sorted halves before merging. Both halves are sorted, so the right pointer only moves forward.
-Solution.
-def reverse_pairs(nums: list[int]) -&gt; int:
-def sort_count(a: list[int]) -&gt; tuple[list[int], int]:
-if len(a) &lt;= 1:
-return a[:], 0
-mid = len(a) // 2
-left, cl = sort_count(a[:mid])
-right, cr = sort_count(a[mid:])
-total = cl + cr
-j= 0
-for x in left: while j &lt; len(right) and x &gt; 2 * right[j]:
-j += 1
-total += j
-return merge(left, right), total
-return sort_count(nums)[1]
-# left ascending, so j never resets
-Complexity. Time O(n log n), space O(n). Two linear passes per level instead of one.
-Edge cases. Negative numbers — x &gt; 2 * y is still the right test, but avoid writing x / 2 &gt; y with integer
-division. Overflow on 2 * right[j] matters outside Python.
-Follow-ups.
-•
-•
-Generalise the multiplier to any k; nothing changes but the constant.
-Explain why you cannot fold this count into the merge comparison itself.
-</p><h3 id="p5-count-range-sums-within-a-bound-hard-1005">P5. Count range sums within a bound — Hard</h3><p>
-Pattern. prefix sum plus divide and conquer
-Frequency. Occasional · large cloud providers, trading firms
-Problem. Count subarrays whose sum lies in [lower, upper].
-637</p></section><section id="page-638"><small>Page 638</small><p>Chapter 23. Divide and Conquer
-Brute force. All O(n^2) subarrays with a running sum, O(n^2).
-Insight. With prefix sums P, a subarray sum is P[j] - P[i] for i &lt; j, so the question becomes: count index
-pairs i &lt; j with lower &lt;= P[j] - P[i] &lt;= upper. That is a counting-in-the-merge problem on P, with two
-moving bounds instead of one.
-Solution.
-def count_range_sum(nums: list[int], lower: int, upper: int) -&gt; int:
-prefix: list[int] = [0]
-for x in nums:
-prefix.append(prefix[-1] + x)
-def sort_count(a: list[int]) -&gt; tuple[list[int], int]:
-if len(a) &lt;= 1:
-return a[:], 0
-mid = len(a) // 2
-left, cl = sort_count(a[:mid])
-right, cr = sort_count(a[mid:])
-total = cl + cr
-lo = hi = 0
-for x in left: # x is P[i], right holds the P[j]
-while lo &lt; len(right) and right[lo] - x &lt; lower:
-lo += 1
-while hi &lt; len(right) and right[hi] - x &lt;= upper:
-hi += 1
-total += hi- lo
-return merge(left, right), total
-return sort_count(prefix)[1]
-Complexity. Time O(n log n), space O(n).
-Edge cases. The prefix array has n + 1 entries and the leading zero is essential — it is what lets subarrays
-starting at index 0 be counted. Empty input returns 0.
-Follow-ups.
-•
-•
-Why both pointers are monotone as x increases across the sorted left half.
-The balanced-BST or Fenwick-over-compressed-prefixes alternative, and why it is more code.
-This is the hardest member of the family and it is not reasonably derivable in thirty minutes cold. Memorise
-the shape: build prefix sums, merge sort them, and per left element advance two bounds.
-</p><h3 id="p6-maximum-subarray-sum-two-ways-medium-1006">P6. Maximum subarray sum, two ways — Medium</h3><p>
-Pattern. divide and conquer over ranges, versus linear scan
-Frequency. Very common · every archetype
-Problem. Return the maximum sum of a non-empty contiguous subarray.
-Brute force. All subarrays, O(n^2).
-Insight. The best subarray either lies entirely in the left half, entirely in the right, or crosses the midpoint —
-and a crossing one is the best suffix of the left plus the best prefix of the right. Return a four-tuple so the
-combine is O(1).
-Solution.
-def max_subarray_divide(nums: list[int]) -&gt; int:
-if not nums:
-638</p></section><section id="page-639"><small>Page 639</small><p>Chapter 23. Divide and Conquer
-raise ValueError(&quot;array must be non-empty&quot;)
-def solve(lo: int, hi: int) -&gt; tuple[int, int, int, int]:
-&quot;&quot;&quot;Returns total, best prefix, best suffix, best anywhere.&quot;&quot;&quot;
-if hi- lo == 1:
-v = nums[lo]
-return v, v, v, v
-mid = (lo + hi) // 2
-l_tot, l_pre, l_suf, l_best= solve(lo, mid)
-r_tot, r_pre, r_suf, r_best= solve(mid, hi)
-return (
-l_tot + r_tot,
-max(l_pre, l_tot + r_pre),
-max(r_suf, r_tot + l_suf),
-max(l_best, r_best, l_suf + r_pre),
-)
-return solve(0, len(nums))[3]
+    if len(nums) &lt;= 1:
+        return nums[:]
+    mid = len(nums) // 2
+    return merge(merge_sort(nums[:mid]), merge_sort(nums[mid:]))</code></pre><p>Complexity. Time O(n log n), space O(n). Linear work at each of log n levels dominates.</p><p>Edge cases. Empty and single-element arrays return a copy; duplicates must not be reordered.</p><p>Follow-ups.</p><p>• • Sort a linked list instead, where the split needs fast and slow pointers and the merge is O(1) extra space. Make it bottom-up and iterative to remove the recursion depth.</p><h3 id="p2-count-inversions-in-an-array-medium-1002">P2. Count inversions in an array — Medium</h3><p>Pattern. divide and conquer, counting in the merge</p><p>Frequency. Very common · large cloud providers, trading firms, search companies</p><p>Problem. Count pairs i &lt; j with nums[i] &gt; nums[j].</p><p>Brute force. Two nested loops, O(n^2).</p><p>Insight. During a merge, taking right[j] proves it is smaller than every left element not yet consumed — len(left) - i inversions in one step.</p><p>Solution.</p><pre class="fde-code"><code>def count_inversions(nums: list[int]) -&gt; int:
+    def sort_count(a: list[int]) -&gt; tuple[list[int], int]:
+        if len(a) &lt;= 1:
+            return a[:], 0
+        mid = len(a) // 2
+        left, cl = sort_count(a[:mid])
+        right, cr = sort_count(a[mid:])
+        total = cl + cr
+        merged: list[int] = []
+        i = j= 0
+        while i &lt; len(left) and j &lt; len(right):
+        if left[i] &lt;= right[j]:
+
+                merged.append(left[i])
+                i += 1
+            else:</code></pre><p>total += len(left) - i # the only place we count 635</p></section><section id="page-636"><small>Page 636</small><p>Chapter 23. Divide and Conquer</p><pre class="fde-code"><code>                merged.append(right[j])
+                j += 1
+        merged.extend(left[i:])
+        merged.extend(right[j:])
+        return merged, total
+    return sort_count(nums)[1]</code></pre><p>Complexity. Time O(n log n), space O(n).</p><p>Edge cases. Already sorted gives 0; strictly descending gives n(n-1)/2, which overflows 32-bit at about 93000 elements — mention this in a language with fixed-width ints.</p><p>Follow-ups.</p><p>• • Fenwick tree version and why you might still prefer this one. Minimum adjacent swaps to sort — the same number.</p><h3 id="p3-count-smaller-numbers-after-self-hard-1003">P3. Count smaller numbers after self — Hard</h3><p>Pattern. divide and conquer, counting in the merge</p><p>Frequency. Very common · large cloud providers, social platforms, search companies</p><p>Problem. For each index i, return how many j &gt; i have nums[j] &lt; nums[i].</p><p>Brute force. O(n^2) nested loops.</p><p>Insight. Same template as P2, but the count must be attributed to a specific original index, so sort an array of indices and credit each left element with the number of right elements emitted before it.</p><p>Solution.</p><pre class="fde-code"><code>def count_smaller(nums: list[int]) -&gt; list[int]:
+    n = len(nums)
+    if n == 0:
+        return []
+    counts = [0] * n
+    order = list(range(n))
+
+    def sort_count(lo: int, hi: int) -&gt; None:
+        if hi- lo &lt;= 1:
+            return
+        mid = (lo + hi) // 2
+        sort_count(lo, mid)
+        sort_count(mid, hi)
+        merged: list[int] = []
+        i, j, right_taken= lo, mid, 0
+        while i &lt; mid and j &lt; hi:
+            if nums[order[j]] &lt; nums[order[i]]:
+                right_taken += 1
+                merged.append(order[j])
+                j += 1
+            else:
+                counts[order[i]] += right_taken
+                merged.append(order[i])
+                i += 1</code></pre><p>while i &lt; mid: counts[order[i]] += right_taken</p><pre class="fde-code"><code>            merged.append(order[i])
+            i += 1
+        merged.extend(order[j:hi])
+        order[lo:hi] = merged
+                                          # left tail: all right takes count</code></pre><p>636</p></section><section id="page-637"><small>Page 637</small><p>Chapter 23. Divide and Conquer</p><pre class="fde-code"><code>    sort_count(0, n)
+    return counts</code></pre><p>Complexity. Time O(n log n), space O(n).</p><p>Edge cases. All equal gives all zeros — the &lt; comparison is what excludes ties. Single element returns [0].</p><p>Follow-ups.</p><p>•</p><p>• Fenwick alternative: compress values, sweep right to left, query(v - 1) then update(v, 1). Same com‐ plexity, more moving parts, and it is the answer if the interviewer wants an online version. Count greater elements after self: flip the comparison, or negate the values and reuse this.</p><h3 id="p4-reverse-pairs-with-a-multiplier-hard-1004">P4. Reverse pairs with a multiplier — Hard</h3><p>Pattern. divide and conquer, counting in the merge</p><p>Frequency. Common · large cloud providers, trading firms</p><p>Problem. Count pairs i &lt; j with nums[i] &gt; 2 * nums[j].</p><p>Brute force. O(n^2).</p><p>Insight. The predicate is not the merge comparison, so count in a separate two-pointer sweep over the two sorted halves before merging. Both halves are sorted, so the right pointer only moves forward.</p><p>Solution.</p><pre class="fde-code"><code>def reverse_pairs(nums: list[int]) -&gt; int:
+    def sort_count(a: list[int]) -&gt; tuple[list[int], int]:
+        if len(a) &lt;= 1:
+            return a[:], 0
+        mid = len(a) // 2
+        left, cl = sort_count(a[:mid])
+        right, cr = sort_count(a[mid:])
+        total = cl + cr
+        j= 0</code></pre><p>for x in left: while j &lt; len(right) and x &gt; 2 * right[j]:</p><pre class="fde-code"><code>                j += 1
+            total += j
+        return merge(left, right), total
+    return sort_count(nums)[1]
+                                             # left ascending, so j never resets</code></pre><p>Complexity. Time O(n log n), space O(n). Two linear passes per level instead of one.</p><p>Edge cases. Negative numbers — x &gt; 2 * y is still the right test, but avoid writing x / 2 &gt; y with integer division. Overflow on 2 * right[j] matters outside Python.</p><p>Follow-ups.</p><p>• • Generalise the multiplier to any k; nothing changes but the constant. Explain why you cannot fold this count into the merge comparison itself.</p><h3 id="p5-count-range-sums-within-a-bound-hard-1005">P5. Count range sums within a bound — Hard</h3><p>Pattern. prefix sum plus divide and conquer</p><p>Frequency. Occasional · large cloud providers, trading firms</p><p>Problem. Count subarrays whose sum lies in [lower, upper].</p><p>637</p></section><section id="page-638"><small>Page 638</small><p>Chapter 23. Divide and Conquer</p><p>Brute force. All O(n^2) subarrays with a running sum, O(n^2).</p><p>Insight. With prefix sums P, a subarray sum is P[j] - P[i] for i &lt; j, so the question becomes: count index pairs i &lt; j with lower &lt;= P[j] - P[i] &lt;= upper. That is a counting-in-the-merge problem on P, with two moving bounds instead of one.</p><p>Solution.</p><pre class="fde-code"><code>def count_range_sum(nums: list[int], lower: int, upper: int) -&gt; int:
+    prefix: list[int] = [0]
+    for x in nums:
+        prefix.append(prefix[-1] + x)
+
+    def sort_count(a: list[int]) -&gt; tuple[list[int], int]:
+        if len(a) &lt;= 1:
+            return a[:], 0
+        mid = len(a) // 2
+        left, cl = sort_count(a[:mid])
+        right, cr = sort_count(a[mid:])
+        total = cl + cr
+        lo = hi = 0</code></pre><p>for x in left: # x is P[i], right holds the P[j]</p><pre class="fde-code"><code>            while lo &lt; len(right) and right[lo] - x &lt; lower:
+                lo += 1
+            while hi &lt; len(right) and right[hi] - x &lt;= upper:
+                hi += 1
+            total += hi- lo
+        return merge(left, right), total
+
+    return sort_count(prefix)[1]</code></pre><p>Complexity. Time O(n log n), space O(n).</p><p>Edge cases. The prefix array has n + 1 entries and the leading zero is essential — it is what lets subarrays starting at index 0 be counted. Empty input returns 0.</p><p>Follow-ups.</p><p>• • Why both pointers are monotone as x increases across the sorted left half. The balanced-BST or Fenwick-over-compressed-prefixes alternative, and why it is more code.</p><p>This is the hardest member of the family and it is not reasonably derivable in thirty minutes cold. Memorise the shape: build prefix sums, merge sort them, and per left element advance two bounds.</p><h3 id="p6-maximum-subarray-sum-two-ways-medium-1006">P6. Maximum subarray sum, two ways — Medium</h3><p>Pattern. divide and conquer over ranges, versus linear scan</p><p>Frequency. Very common · every archetype</p><p>Problem. Return the maximum sum of a non-empty contiguous subarray.</p><p>Brute force. All subarrays, O(n^2).</p><p>Insight. The best subarray either lies entirely in the left half, entirely in the right, or crosses the midpoint — and a crossing one is the best suffix of the left plus the best prefix of the right. Return a four-tuple so the combine is O(1).</p><p>Solution.</p><pre class="fde-code"><code>def max_subarray_divide(nums: list[int]) -&gt; int:
+    if not nums:</code></pre><p>638</p></section><section id="page-639"><small>Page 639</small><p>Chapter 23. Divide and Conquer</p><pre class="fde-code"><code>        raise ValueError(&quot;array must be non-empty&quot;)
+
+    def solve(lo: int, hi: int) -&gt; tuple[int, int, int, int]:
+        &quot;&quot;&quot;Returns total, best prefix, best suffix, best anywhere.&quot;&quot;&quot;
+        if hi- lo == 1:
+            v = nums[lo]
+            return v, v, v, v
+        mid = (lo + hi) // 2
+        l_tot, l_pre, l_suf, l_best= solve(lo, mid)
+        r_tot, r_pre, r_suf, r_best= solve(mid, hi)
+        return (
+            l_tot + r_tot,
+            max(l_pre, l_tot + r_pre),
+            max(r_suf, r_tot + l_suf),
+            max(l_best, r_best, l_suf + r_pre),
+        )
+
+    return solve(0, len(nums))[3]
+
 def max_subarray_scan(nums: list[int]) -&gt; int:
-best = running= nums[0]
-for x in nums[1:]:
-running= max(x, running + x)
-best = max(best, running)
-return best
-Complexity. Divide and conquer: time O(n log n), space O(log n) for the stack. Linear scan: time O(n),
-space O(1).
-Edge cases. All negatives — both must return the largest single element, which is why the base case seeds
-with the value rather than zero.
-Follow-ups.
-•
-•
-State that the scan is strictly better and that you would ship it; give the recursive version only when asked
-for it explicitly or when the interviewer signals a segment-tree follow-up.
-Extend the four-tuple to answer maximum subarray sum over arbitrary query ranges, which is the segment
-tree in Chapter 11.
-Interviewers ask for the divide and conquer version for two reasons: to see whether you can define a combine
-that is associative, and as the setup for the range-query follow-up. Say the linear answer first.
-</p><h3 id="p7-kth-largest-element-with-quickselect-medium-1007">P7. Kth largest element with quickselect — Medium</h3><p>
-Pattern. divide and conquer, partition and recurse one side
-Frequency. Very common · every archetype
-Problem. Return the kth largest element, 1 &lt;= k &lt;= n, duplicates allowed.
-Brute force. Sort and index, O(n log n); a size- k heap gives O(n log k).
-Insight. After partitioning, the pivot is in its final sorted position, so you know which side holds the answer
-and can discard the other. Work per level halves, so the expected total is O(n).
-Solution.
-import random
+    best = running= nums[0]
+    for x in nums[1:]:
+        running= max(x, running + x)
+        best = max(best, running)
+    return best</code></pre><p>Complexity. Divide and conquer: time O(n log n), space O(log n) for the stack. Linear scan: time O(n), space O(1).</p><p>Edge cases. All negatives — both must return the largest single element, which is why the base case seeds with the value rather than zero.</p><p>Follow-ups.</p><p>•</p><p>• State that the scan is strictly better and that you would ship it; give the recursive version only when asked for it explicitly or when the interviewer signals a segment-tree follow-up. Extend the four-tuple to answer maximum subarray sum over arbitrary query ranges, which is the segment tree in Chapter 11.</p><p>Interviewers ask for the divide and conquer version for two reasons: to see whether you can define a combine that is associative, and as the setup for the range-query follow-up. Say the linear answer first.</p><h3 id="p7-kth-largest-element-with-quickselect-medium-1007">P7. Kth largest element with quickselect — Medium</h3><p>Pattern. divide and conquer, partition and recurse one side</p><p>Frequency. Very common · every archetype</p><p>Problem. Return the kth largest element, 1 &lt;= k &lt;= n, duplicates allowed.</p><p>Brute force. Sort and index, O(n log n); a size- k heap gives O(n log k).</p><p>Insight. After partitioning, the pivot is in its final sorted position, so you know which side holds the answer and can discard the other. Work per level halves, so the expected total is O(n).</p><p>Solution.</p><pre class="fde-code"><code>import random
+
 def find_kth_largest(nums: list[int], k: int) -&gt; int:
-if not nums or not 1 &lt;= k &lt;= len(nums):
-raise ValueError(&quot;k out of range&quot;)
-a = nums[:] # do not mutate the caller&#x27;s list
-639</p></section><section id="page-640"><small>Page 640</small><p>Chapter 23. Divide and Conquer
-target= len(a) - k lo, hi = 0, len(a) - 1
-while lo &lt; hi:
-r = random.randint(lo, hi) a[r], a[hi] = a[hi], a[r]
-pivot= a[hi]
-store = lo
-for i in range(lo, hi):
-if a[i] &lt; pivot:
-a[store], a[i] = a[i], a[store]
-store += 1
-a[store], a[hi] = a[hi], a[store]
-if store == target:
-return a[store]
-if store &lt; target:
-lo = store + 1
-else:
-# index in ascending order
-# randomise or sorted input is O(n^2)
-hi = store- 1
-return a[lo]
-Complexity. Expected time O(n), worst case O(n^2), space O(1) beyond the copy. The loop is iterative so
-there is no recursion depth.
-Edge cases. All-equal arrays still terminate because the partition places the pivot and shrinks the range by
-one. k = 1 and k = n.
-Follow-ups.
-•
-•
-Why randomising the pivot matters and what median-of-medians buys — deterministic O(n), and never
-worth writing in an interview.
-Streaming version, which is the min-heap of size k.
-</p><h3 id="p8-majority-element-by-divide-and-conquer-medium-1008">P8. Majority element by divide and conquer — Medium</h3><p>
-Pattern. divide and conquer over ranges
-Frequency. Common · large cloud providers, phone screens
-Problem. An element appears more than n/2 times. Return it.
-Brute force. Hash map of counts, O(n) time and O(n) space.
-Insight. If an element is the majority of the whole range it must be the majority of at least one half, so only
-two candidates need verifying per combine.
-Solution.
-def majority_element(nums: list[int]) -&gt; int:
-if not nums:
-raise ValueError(&quot;array must be non-empty&quot;)
-def solve(lo: int, hi: int) -&gt; int | None:
-if hi- lo == 1:
-return nums[lo]
-mid = (lo + hi) // 2
-left = solve(lo, mid)
-right= solve(mid, hi)
-if left == right:
-return left
-half = (hi- lo) // 2
-if left is not None and sum(1 for i in range(lo, hi) if nums[i] == left) &gt; half:
-return left
-if right is not None and sum(1 for i in range(lo, hi) if nums[i] == right) &gt; half:
-640</p></section><section id="page-641"><small>Page 641</small><p>Chapter 23. Divide and Conquer
-return right
-return None
-result = solve(0, len(nums))
-assert result is not None
-return result
-Complexity. Time O(n log n), space O(log n).
-Edge cases. Single element; all elements identical.
-Follow-ups.
-•
-•
-Boyer-Moore voting from Chapter 4 solves this in O(n) time and O(1) space and is the expected answer.
-Give it first, then offer this if asked &quot;can you do it recursively&quot;.
-The n/3 variant, which needs two counters and a verification pass.
-</p><h3 id="p9-different-ways-to-add-parentheses-hard-1009">P9. Different ways to add parentheses — Hard</h3><p>
-Pattern. divide and conquer enumeration with memoisation
-Frequency. Occasional · large cloud providers, search companies
-Problem. Given an expression of non-negative integers and the operators +, -
-by parenthesising it differently, in any order.
-, *, return all values obtainable
-Brute force. Generate every parenthesisation as a string and evaluate — Catalan many, and painful to write.
-Insight. Pick each operator in turn as the last one applied. It splits the expression into a left and a right
-subexpression whose value sets are computed by the same routine; the answer is the cross product combined
-by that operator.
-Solution.
-from functools import lru_cache
+    if not nums or not 1 &lt;= k &lt;= len(nums):
+        raise ValueError(&quot;k out of range&quot;)</code></pre><p>a = nums[:] # do not mutate the caller&#x27;s list 639</p></section><section id="page-640"><small>Page 640</small><p>Chapter 23. Divide and Conquer target= len(a) - k lo, hi = 0, len(a) - 1</p><pre class="fde-code"><code>    while lo &lt; hi:</code></pre><p>r = random.randint(lo, hi) a[r], a[hi] = a[hi], a[r]</p><pre class="fde-code"><code>        pivot= a[hi]
+        store = lo
+        for i in range(lo, hi):
+            if a[i] &lt; pivot:
+                a[store], a[i] = a[i], a[store]
+                store += 1
+        a[store], a[hi] = a[hi], a[store]
+        if store == target:
+            return a[store]
+        if store &lt; target:
+            lo = store + 1
+        else:
+                                      # index in ascending order
+
+                                      # randomise or sorted input is O(n^2)
+
+            hi = store- 1
+    return a[lo]</code></pre><p>Complexity. Expected time O(n), worst case O(n^2), space O(1) beyond the copy. The loop is iterative so there is no recursion depth.</p><p>Edge cases. All-equal arrays still terminate because the partition places the pivot and shrinks the range by one. k = 1 and k = n.</p><p>Follow-ups.</p><p>•</p><p>• Why randomising the pivot matters and what median-of-medians buys — deterministic O(n), and never worth writing in an interview. Streaming version, which is the min-heap of size k.</p><h3 id="p8-majority-element-by-divide-and-conquer-medium-1008">P8. Majority element by divide and conquer — Medium</h3><p>Pattern. divide and conquer over ranges</p><p>Frequency. Common · large cloud providers, phone screens</p><p>Problem. An element appears more than n/2 times. Return it.</p><p>Brute force. Hash map of counts, O(n) time and O(n) space.</p><p>Insight. If an element is the majority of the whole range it must be the majority of at least one half, so only two candidates need verifying per combine.</p><p>Solution.</p><pre class="fde-code"><code>def majority_element(nums: list[int]) -&gt; int:
+    if not nums:
+        raise ValueError(&quot;array must be non-empty&quot;)
+
+    def solve(lo: int, hi: int) -&gt; int | None:
+        if hi- lo == 1:
+            return nums[lo]
+        mid = (lo + hi) // 2
+        left = solve(lo, mid)
+        right= solve(mid, hi)
+        if left == right:
+            return left
+        half = (hi- lo) // 2
+        if left is not None and sum(1 for i in range(lo, hi) if nums[i] == left) &gt; half:
+            return left
+        if right is not None and sum(1 for i in range(lo, hi) if nums[i] == right) &gt; half:</code></pre><p>640</p></section><section id="page-641"><small>Page 641</small><p>Chapter 23. Divide and Conquer</p><pre class="fde-code"><code>            return right
+        return None
+
+    result = solve(0, len(nums))
+    assert result is not None
+    return result</code></pre><p>Complexity. Time O(n log n), space O(log n).</p><p>Edge cases. Single element; all elements identical.</p><p>Follow-ups.</p><p>•</p><p>• Boyer-Moore voting from Chapter 4 solves this in O(n) time and O(1) space and is the expected answer. Give it first, then offer this if asked &quot;can you do it recursively&quot;. The n/3 variant, which needs two counters and a verification pass.</p><h3 id="p9-different-ways-to-add-parentheses-hard-1009">P9. Different ways to add parentheses — Hard</h3><p>Pattern. divide and conquer enumeration with memoisation</p><p>Frequency. Occasional · large cloud providers, search companies</p><p>Problem. Given an expression of non-negative integers and the operators +, - by parenthesising it differently, in any order. , *, return all values obtainable</p><p>Brute force. Generate every parenthesisation as a string and evaluate — Catalan many, and painful to write.</p><p>Insight. Pick each operator in turn as the last one applied. It splits the expression into a left and a right subexpression whose value sets are computed by the same routine; the answer is the cross product combined by that operator.</p><p>Solution.</p><pre class="fde-code"><code>from functools import lru_cache
+
 @lru_cache(maxsize=None)
 def _ways(expr: str) -&gt; tuple[int, ...]:
-results: list[int] = []
-for i, ch in enumerate(expr):
-if ch in &quot;+-*&quot;:
-for a in _ways(expr[:i]):
-for b in _ways(expr[i + 1:]):
-if ch == &quot;+&quot;:
-results.append(a + b)
-elif ch == &quot;-&quot;:
-results.append(a- b)
-else:
-results.append(a * b)
-# no operator: a bare integer
-if not results: return (int(expr),)
-return tuple(results)
+    results: list[int] = []
+    for i, ch in enumerate(expr):
+        if ch in &quot;+-*&quot;:
+            for a in _ways(expr[:i]):
+                for b in _ways(expr[i + 1:]):
+                    if ch == &quot;+&quot;:
+                        results.append(a + b)
+                    elif ch == &quot;-&quot;:
+                        results.append(a- b)
+                    else:
+                        results.append(a * b)
+                                    # no operator: a bare integer</code></pre><p>if not results: return (int(expr),)</p><pre class="fde-code"><code>    return tuple(results)
+
 def diff_ways_to_compute(expression: str) -&gt; list[int]:
-return list(_ways(expression))
-Complexity. Without the cache, the number of results is the Catalan number, roughly O(4^n / n^1.5) in the
-operator count, and time is proportional to it. With memoisation on substrings the distinct subproblems are
-O(n^2) but each still returns exponentially many values, so the output size dominates.
-641</p></section><section id="page-642"><small>Page 642</small><p>Chapter 23. Divide and Conquer
-Edge cases. A single number with no operators. Multi-digit numbers — index by character, but int(expr) on
-the whole slice handles them.
-Follow-ups.
-•
-Return only the count, not the values, which collapses to a clean O(n^3) interval DP — this is the bridge to
-Chapter 19.
-•
-Why the substrings do overlap here, making this the one problem in the chapter where caching pays.
-Interview probe. You said divide and conquer means no overlap, so why memoise this one? Strong answer. The
-recursion is over substrings, and the same substring is reached through several different last-operator choices, so
-subproblems genuinely repeat. The split-and-combine shape is divide and conquer; the overlap makes it interval
-DP. Both labels are fair and I would cache either way. Red flag. Candidate insists the labels are mutually exclus‐
-ive.
-</p><h3 id="questions-interviewers-actually-ask-1010">Questions interviewers actually ask</h3><p>
-Q. How do I recognise a merge-counting problem?
-The problem asks for a count of pairs (i, j) with i &lt; j and an order-based predicate on the values, and n is
-large enough that O(n^2) is too slow. Inversions, smaller-after-self, reverse pairs and range sums all match. If
-the predicate involves positions but not order, it is usually a prefix sum plus hash map instead.
-Q. Merge sort or Fenwick tree for these?
-Say merge sort unless the interviewer wants an online or updatable structure. It needs no coordinate compres‐
-sion, the counting logic is three lines, and it extends to range sums. Fenwick is the better answer only when
-elements arrive one at a time or values are updated.
-Q. Why does quickselect beat the heap for kth largest?
-Expected O(n) versus O(n log k), and no auxiliary structure. The trade is a O(n^2) worst case and destruc‐
-tion of the input order. If the data streams, the heap wins because quickselect needs the whole array in
-memory.
-Q. What if the split is not into halves?
-The recursion tree becomes unbalanced and the depth can degrade to O(n) — that is exactly quicksort&#x27;s and
-quickselect&#x27;s worst case. Halving is what guarantees log n levels; anything data-dependent needs randomisa‐
-tion or a guaranteed pivot.
-Q. Does divide and conquer help beyond complexity?
-Yes, and it is the second reason interviewers like it: independent subproblems parallelise with no shared
-mutable state. If asked to scale a merge sort or a range aggregate across cores, hand out the subtrees.
-</p><h3 id="chapter-23-checklist-1011">Chapter 23 checklist</h3><p>
-•
-•
-•
-The one-line test: shared subproblems means dynamic programming, independent subproblems means
-divide and conquer.
-Backtracking mutates and undoes; divide and conquer never shares state, so it never undoes.
-Constant work per level gives O(log n); linear work per level gives O(n log n). Say it as levels times
-work, not as a theorem name.
-642</p></section><section id="page-643"><small>Page 643</small><p>Chapter 23. Divide and Conquer
-•
-•
-•
-•
-•
-•
-•
-•
-Have the clean merge memorised — every counting variant is that function plus one counting line.
-The core insight: everything left of the merge boundary precedes everything right of it, and both halves are
-sorted.
-Count only on the branch that takes from the right half, and use &lt;= to take from the left so ties are not
-counted.
-When the predicate differs from the merge comparison, count in a separate two-pointer pass before mer‐
-ging.
-Smaller-after-self needs an index array, because the count must be attributed to an original position.
-Range sums in a bound: build prefix sums first, then merge sort them with two moving bounds. Memorise
-it.
-Quickselect: partition, recurse one side, randomise the pivot, expected O(n).
-Give the linear answer first for maximum subarray and majority element, and the recursive one only when
-asked.
-•
-Karatsuba, Strassen and closest pair are names to recognise, not algorithms to prepare.
-643</p></section><footer><a href="../chapter-22-mathematics-that-is-actually-asked/">← Previous chapter</a><a href="../chapter-24-string-algorithms-on-the-boundary/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    return list(_ways(expression))</code></pre><p>Complexity. Without the cache, the number of results is the Catalan number, roughly O(4^n / n^1.5) in the operator count, and time is proportional to it. With memoisation on substrings the distinct subproblems are O(n^2) but each still returns exponentially many values, so the output size dominates.</p><p>641</p></section><section id="page-642"><small>Page 642</small><p>Chapter 23. Divide and Conquer</p><p>Edge cases. A single number with no operators. Multi-digit numbers — index by character, but int(expr) on the whole slice handles them.</p><p>Follow-ups.</p><p>• Return only the count, not the values, which collapses to a clean O(n^3) interval DP — this is the bridge to Chapter 19. • Why the substrings do overlap here, making this the one problem in the chapter where caching pays.</p><p>Interview probe. You said divide and conquer means no overlap, so why memoise this one? Strong answer. The recursion is over substrings, and the same substring is reached through several different last-operator choices, so subproblems genuinely repeat. The split-and-combine shape is divide and conquer; the overlap makes it interval DP. Both labels are fair and I would cache either way. Red flag. Candidate insists the labels are mutually exclus‐ ive.</p><h2 id="questions-interviewers-actually-ask-1010">Questions interviewers actually ask</h2><p>Q. How do I recognise a merge-counting problem?</p><p>The problem asks for a count of pairs (i, j) with i &lt; j and an order-based predicate on the values, and n is large enough that O(n^2) is too slow. Inversions, smaller-after-self, reverse pairs and range sums all match. If the predicate involves positions but not order, it is usually a prefix sum plus hash map instead.</p><p>Q. Merge sort or Fenwick tree for these?</p><p>Say merge sort unless the interviewer wants an online or updatable structure. It needs no coordinate compres‐ sion, the counting logic is three lines, and it extends to range sums. Fenwick is the better answer only when elements arrive one at a time or values are updated.</p><p>Q. Why does quickselect beat the heap for kth largest?</p><p>Expected O(n) versus O(n log k), and no auxiliary structure. The trade is a O(n^2) worst case and destruc‐ tion of the input order. If the data streams, the heap wins because quickselect needs the whole array in memory.</p><p>Q. What if the split is not into halves?</p><p>The recursion tree becomes unbalanced and the depth can degrade to O(n) — that is exactly quicksort&#x27;s and quickselect&#x27;s worst case. Halving is what guarantees log n levels; anything data-dependent needs randomisa‐ tion or a guaranteed pivot.</p><p>Q. Does divide and conquer help beyond complexity?</p><p>Yes, and it is the second reason interviewers like it: independent subproblems parallelise with no shared mutable state. If asked to scale a merge sort or a range aggregate across cores, hand out the subtrees.</p><h2 id="chapter-23-checklist-1011">Chapter 23 checklist</h2><p>•</p><p>• • The one-line test: shared subproblems means dynamic programming, independent subproblems means divide and conquer. Backtracking mutates and undoes; divide and conquer never shares state, so it never undoes. Constant work per level gives O(log n); linear work per level gives O(n log n). Say it as levels times work, not as a theorem name.</p><p>642</p></section><section id="page-643"><small>Page 643</small><p>Chapter 23. Divide and Conquer</p><p>• •</p><p>•</p><p>•</p><p>• •</p><p>• • Have the clean merge memorised — every counting variant is that function plus one counting line. The core insight: everything left of the merge boundary precedes everything right of it, and both halves are sorted. Count only on the branch that takes from the right half, and use &lt;= to take from the left so ties are not counted. When the predicate differs from the merge comparison, count in a separate two-pointer pass before mer‐ ging. Smaller-after-self needs an index array, because the count must be attributed to an original position. Range sums in a bound: build prefix sums first, then merge sort them with two moving bounds. Memorise it. Quickselect: partition, recurse one side, randomise the pivot, expected O(n). Give the linear answer first for maximum subarray and majority element, and the recursive one only when asked. • Karatsuba, Strassen and closest pair are names to recognise, not algorithms to prepare.</p><p>643</p></section><footer><a href="../chapter-22-mathematics-that-is-actually-asked/">← Previous chapter</a><a href="../chapter-24-string-algorithms-on-the-boundary/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

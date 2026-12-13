@@ -1,764 +1,108 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 22. Responsible Machine Learning</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 22. Responsible Machine Learning</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=538">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#fairness-and-interpretability-are-engineering-properties-659">Fairness and interpretability are engineering properties</a><a href="#where-bias-enters-traced-through-the-pipeline-660">Where bias enters, traced through the pipeline</a><a href="#fairness-definitions-stated-precisely-661">Fairness definitions, stated precisely</a><a href="#the-impossibility-result-derived-662">The impossibility result, derived</a><a href="#measuring-fairness-when-you-do-not-have-the-attribute-663">Measuring fairness when you do not have the attribute</a><a href="#mitigation-at-three-stages-664">Mitigation at three stages</a><a href="#interpretability-what-each-method-actually-computes-665">Interpretability: what each method actually computes</a><a href="#choosing-the-method-by-the-requirement-666">Choosing the method by the requirement</a><a href="#privacy-as-an-attack-surface-not-a-policy-statement-667">Privacy as an attack surface, not a policy statement</a><a href="#defences-and-what-each-one-costs-668">Defences and what each one costs</a><a href="#regulation-as-an-architectural-constraint-669">Regulation as an architectural constraint</a><a href="#adversarial-robustness-670">Adversarial robustness</a><a href="#poisoning-backdoors-and-model-extraction-671">Poisoning, backdoors and model extraction</a><a href="#safety-for-generative-models-672">Safety for generative models</a><a href="#building-the-practice-into-the-workflow-673">Building the practice into the workflow</a><a href="#ten-interview-questions-on-privacy-security-and-safety-674">Ten interview questions on privacy, security and safety</a><a href="#chapter-22-checklist-675">Chapter 22 checklist</a></nav></details></aside><article><section id="page-538"><small>Page 538</small><p>Chapter 22. Responsible Machine Learning
-Chapter 22. Responsible Machine Learning
-This chapter treats fairness, bias and interpretability as measurable properties of a system rather than as
-sentiments about it. You will get the pipeline locations where bias enters, the precise statistical definitions of
-group fairness and the proof that the popular ones cannot hold simultaneously, the three stages at which you
-can intervene and what each costs, and the explanation methods with what they actually compute and where
-they lie. Interviewers at companies that deploy consequential models — credit, hiring, moderation, ranking,
-health, ads — grade this because a candidate who cannot state equalised odds precisely also cannot tell a
-product manager what a mitigation will cost. The failure mode this chapter prevents is the confident answer
-that sounds ethical and means nothing.
-</p><h3 id="fairness-and-interpretability-are-engineering-properties-659">Fairness and interpretability are engineering properties</h3><p>
-Both topics reduce, for an engineer, to two questions with numeric answers. Fairness: conditional on some
-grouping of the population, do the error rates of my model differ, and by how much? Interpretability: for a given
-prediction or model, what function of the inputs can I compute that is faithful enough to act on? Neither question
-is answerable without committing to a definition, and every definition trades against others and against
-aggregate accuracy. That structure — measurable quantity, forced trade-off, explicit decision — is what makes
-this technical.
-The normative part does not disappear; it moves. Choosing which fairness criterion to satisfy is a policy
-decision that belongs to legal, policy and product stakeholders, informed by the engineer who can say what
-each choice costs. Handing that choice to the model owner alone is the organisational failure; pretending the
-choice does not exist is the technical one.
-</p><h3 id="where-bias-enters-traced-through-the-pipeline-660">Where bias enters, traced through the pipeline</h3><p>
-&quot;The data is biased&quot; is not a diagnosis. Bias enters at five distinguishable places, and the mitigation differs at
-each.
-Historical bias is a faithful measurement of an unjust world. The data is correct and the model is correct and
-the outcome is still one you may not want to reproduce. A model trained on a decade of promotion decisions
-learns the promotion rates the company actually produced. No amount of extra sampling fixes this, because
-the sample is not wrong.
-Representation bias comes from sampling: some subpopulation is under-represented relative to its deploy‐
-ment prevalence, so the model has less signal there and higher variance. A speech recogniser trained mostly
-on North American English will have a higher word error rate on Scottish or Nigerian English, not out of
-malice but because the effective per-accent sample size is two orders of magnitude smaller.
-Measurement bias is a mismatch between the label you collected and the construct you care about. This is
-usually the largest source and the least discussed. You want &quot;will repay the loan&quot;; you have &quot;did not default on
-the loans we approved&quot;, which is only observed for applicants past a historical approval policy. You want &quot;good
-employee&quot;; you have &quot;manager rating&quot;, which measures the manager. You want &quot;criminal behaviour&quot;; you have
-&quot;arrest&quot;, which measures policing intensity per neighbourhood. Measurement bias is invisible in every metric
-computed against the same label, because the metric inherits the defect.
-538</p></section><section id="page-539"><small>Page 539</small><p>Chapter 22. Responsible Machine Learning
-Aggregation bias arises when one model serves subpopulations whose input-output relationship genuinely
-differs. HbA1c thresholds for diagnosing diabetes vary by ethnicity; a single global threshold learned on the
-pooled data is miscalibrated for every group and optimal for the majority. The statistical signature is a group-
-conditional residual with structure — the model is systematically high for one group and low for another
-across the whole feature range.
-Deployment bias is use outside the intended context. A recidivism risk score built to triage supervision
-resources gets used to set sentence length; a content-quality classifier trained for ranking gets reused as an
-account-suspension trigger. The model is unchanged; the loss function of the world around it changed.
-World and past decisions
-Sampling and collection Historical bias
-Label definition and
-annotation
-Representation bias
-Training set Measurement bias
-Model fitting
-Serving and thresholds Aggregation bias
-Downstream human use
-Deployment bias
-Figure 22.1 — Where bias enters, traced through the pipeline
-539</p></section><section id="page-540"><small>Page 540</small><p>Chapter 22. Responsible Machine Learning
-Interview probe. Your loan model is well calibrated overall and you removed the applicant&#x27;s race and postcode
-from the feature set. Is it fair? Strong answer. Removing the attribute removes neither the disparity nor the ability
-to measure it. Any feature correlated with the removed attribute reconstructs it — device type, employer, shopping
-categories, name embeddings — so the model can encode the same partition without ever seeing the column, a
-phenomenon called proxy leakage. Worse, dropping the column removes your ability to audit, because you can no
-longer slice. The right move is to keep the attribute for evaluation, exclude it from the feature vector if policy or law
-requires, and then measure group error rates directly. Also note that the label itself is only observed on historically
-approved applicants, so both the model and the audit are conditioned on a past policy. Red flag. Candidate says
-the model cannot be biased because it never sees the protected attribute.
-</p><h3 id="fairness-definitions-stated-precisely-661">Fairness definitions, stated precisely</h3><p>
-Fix binary notation. Let be the true label, the thresholded prediction, the score,
-and the group attribute. Let be the base rate of group .
-Demographic parity (statistical parity) requires equal selection rates:
-Equalised odds requires equal true positive and false positive rates:
-Equal opportunity is the outcome.
-half of that condition alone — equal recall for those who deserve the positive
-Predictive parity requires equal precision, and its calibration cousin requires that the score mean the same
-thing in each group:
-Individual fairness abandons groups: similar individuals should receive similar predictions, formalised as a
-Lipschitz condition $ d_{\mathrm{out}}(f(x_1), f(x_2)) \le L \cdot d_{\mathrm{in}}(x_1, x_2) $ for a task-
-specific input metric . It is philosophically attractive and operationally hard, because constructing is the
-entire fairness problem in disguise.
-540</p></section><section id="page-541"><small>Page 541</small><p>Chapter 22. Responsible Machine Learning
-Definition What it equalises
-across groups
-Needs true labels
-to measure
-Appropriate when
-Demographic
-parity
-Rate of positive de‐
-cisions
-No Allocation of an opportunity where the recorded label is itself
-suspect, or where representation is the goal
-Equalised
-odds
-Recall and false posit‐
-ive rate
-Yes Harm from both error types matters and the label is trust‐
-worthy
-Equal oppor‐
-tunity
-Recall only Yes Missing a qualified person is the dominant harm, e.g. screen‐
-ing
-Predictive
-parity
-Precision of a positive
-decision
-Yes A downstream actor consumes the score and must read it
-identically per group
-Calibration by
-group
-Meaning of the score
-value
-Yes Scores are published or combined with other evidence by hu‐
-mans
-Individual fair‐
-ness
-Treatment of similar
-individuals
-No, but needs a
-metric
-A defensible similarity metric exists, e.g. within a narrow task
-</p><h3 id="the-impossibility-result-derived-662">The impossibility result, derived</h3><p>
-Work inside a single group with base rate As fractions of the group, true positives are , true positive rate and false positives are , false positive rate and precision .
-, so
-Cross-multiply and solve for :
-This identity holds group by group with no assumptions. Now impose equalised odds: same in both groups. Dividing the identity for group by the identity for group rates leaves
-and are the
-and cancelling the equal
-The function is strictly decreasing, so if then . Equalised odds and predictive
-parity cannot both hold when base rates differ — the only escapes are a perfect classifier with and
-, or a degenerate one. This is the result to be able to derive at a whiteboard; it is why two teams can
-each prove the same model fair and unfair.
-Demographic parity conflicts too. The selection rate of a group is
-Under equalised odds the two rates are shared, so the selection rate still varies with unless ,
-which means the score is uninformative. Any classifier better than chance violates demographic parity when
-base rates differ.
-import numpy as np
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 22. Responsible Machine Learning</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 22. Responsible Machine Learning</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=538">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#fairness-and-interpretability-are-engineering-properties-659">Fairness and interpretability are engineering properties</a><a data-depth="1" href="#where-bias-enters-traced-through-the-pipeline-660">Where bias enters, traced through the pipeline</a><a data-depth="1" href="#fairness-definitions-stated-precisely-661">Fairness definitions, stated precisely</a><a data-depth="2" href="#the-impossibility-result-derived-662">The impossibility result, derived</a><a data-depth="1" href="#measuring-fairness-when-you-do-not-have-the-attribute-663">Measuring fairness when you do not have the attribute</a><a data-depth="1" href="#mitigation-at-three-stages-664">Mitigation at three stages</a><a data-depth="1" href="#interpretability-what-each-method-actually-computes-665">Interpretability: what each method actually computes</a><a data-depth="1" href="#choosing-the-method-by-the-requirement-666">Choosing the method by the requirement</a><a data-depth="1" href="#privacy-as-an-attack-surface-not-a-policy-statement-667">Privacy as an attack surface, not a policy statement</a><a data-depth="1" href="#defences-and-what-each-one-costs-668">Defences and what each one costs</a><a data-depth="1" href="#regulation-as-an-architectural-constraint-669">Regulation as an architectural constraint</a><a data-depth="1" href="#adversarial-robustness-670">Adversarial robustness</a><a data-depth="1" href="#poisoning-backdoors-and-model-extraction-671">Poisoning, backdoors and model extraction</a><a data-depth="1" href="#safety-for-generative-models-672">Safety for generative models</a><a data-depth="1" href="#building-the-practice-into-the-workflow-673">Building the practice into the workflow</a><a data-depth="1" href="#ten-interview-questions-on-privacy-security-and-safety-674">Ten interview questions on privacy, security and safety</a><a data-depth="1" href="#chapter-22-checklist-675">Chapter 22 checklist</a></nav></details></aside><article><section id="page-538"><small>Page 538</small><p>Chapter 22. Responsible Machine Learning</p><p>Chapter 22. Responsible Machine Learning</p><p>This chapter treats fairness, bias and interpretability as measurable properties of a system rather than as sentiments about it. You will get the pipeline locations where bias enters, the precise statistical definitions of group fairness and the proof that the popular ones cannot hold simultaneously, the three stages at which you can intervene and what each costs, and the explanation methods with what they actually compute and where they lie. Interviewers at companies that deploy consequential models — credit, hiring, moderation, ranking, health, ads — grade this because a candidate who cannot state equalised odds precisely also cannot tell a product manager what a mitigation will cost. The failure mode this chapter prevents is the confident answer that sounds ethical and means nothing.</p><h2 id="fairness-and-interpretability-are-engineering-properties-659">Fairness and interpretability are engineering properties</h2><p>Both topics reduce, for an engineer, to two questions with numeric answers. Fairness: conditional on some grouping of the population, do the error rates of my model differ, and by how much? Interpretability: for a given prediction or model, what function of the inputs can I compute that is faithful enough to act on? Neither question is answerable without committing to a definition, and every definition trades against others and against aggregate accuracy. That structure — measurable quantity, forced trade-off, explicit decision — is what makes this technical.</p><p>The normative part does not disappear; it moves. Choosing which fairness criterion to satisfy is a policy decision that belongs to legal, policy and product stakeholders, informed by the engineer who can say what each choice costs. Handing that choice to the model owner alone is the organisational failure; pretending the choice does not exist is the technical one.</p><h2 id="where-bias-enters-traced-through-the-pipeline-660">Where bias enters, traced through the pipeline</h2><p>&quot;The data is biased&quot; is not a diagnosis. Bias enters at five distinguishable places, and the mitigation differs at each.</p><p>Historical bias is a faithful measurement of an unjust world. The data is correct and the model is correct and the outcome is still one you may not want to reproduce. A model trained on a decade of promotion decisions learns the promotion rates the company actually produced. No amount of extra sampling fixes this, because the sample is not wrong.</p><p>Representation bias comes from sampling: some subpopulation is under-represented relative to its deploy‐ ment prevalence, so the model has less signal there and higher variance. A speech recogniser trained mostly on North American English will have a higher word error rate on Scottish or Nigerian English, not out of malice but because the effective per-accent sample size is two orders of magnitude smaller.</p><p>Measurement bias is a mismatch between the label you collected and the construct you care about. This is usually the largest source and the least discussed. You want &quot;will repay the loan&quot;; you have &quot;did not default on the loans we approved&quot;, which is only observed for applicants past a historical approval policy. You want &quot;good employee&quot;; you have &quot;manager rating&quot;, which measures the manager. You want &quot;criminal behaviour&quot;; you have &quot;arrest&quot;, which measures policing intensity per neighbourhood. Measurement bias is invisible in every metric computed against the same label, because the metric inherits the defect.</p><p>538</p></section><section id="page-539"><small>Page 539</small><p>Chapter 22. Responsible Machine Learning</p><p>Aggregation bias arises when one model serves subpopulations whose input-output relationship genuinely differs. HbA1c thresholds for diagnosing diabetes vary by ethnicity; a single global threshold learned on the pooled data is miscalibrated for every group and optimal for the majority. The statistical signature is a group- conditional residual with structure — the model is systematically high for one group and low for another across the whole feature range.</p><p>Deployment bias is use outside the intended context. A recidivism risk score built to triage supervision resources gets used to set sentence length; a content-quality classifier trained for ranking gets reused as an account-suspension trigger. The model is unchanged; the loss function of the world around it changed.</p><p>World and past decisions Sampling and collection Historical bias Label definition and annotation Representation bias Training set Measurement bias Model fitting Serving and thresholds Aggregation bias Downstream human use</p><p>Deployment bias</p><p>Figure 22.1 — Where bias enters, traced through the pipeline</p><p>539</p></section><section id="page-540"><small>Page 540</small><p>Chapter 22. Responsible Machine Learning</p><p>Interview probe. Your loan model is well calibrated overall and you removed the applicant&#x27;s race and postcode from the feature set. Is it fair? Strong answer. Removing the attribute removes neither the disparity nor the ability to measure it. Any feature correlated with the removed attribute reconstructs it — device type, employer, shopping categories, name embeddings — so the model can encode the same partition without ever seeing the column, a phenomenon called proxy leakage. Worse, dropping the column removes your ability to audit, because you can no longer slice. The right move is to keep the attribute for evaluation, exclude it from the feature vector if policy or law requires, and then measure group error rates directly. Also note that the label itself is only observed on historically approved applicants, so both the model and the audit are conditioned on a past policy. Red flag. Candidate says the model cannot be biased because it never sees the protected attribute.</p><h2 id="fairness-definitions-stated-precisely-661">Fairness definitions, stated precisely</h2><p>Fix binary notation. Let be the true label, the thresholded prediction, the score, and the group attribute. Let be the base rate of group . Demographic parity (statistical parity) requires equal selection rates:</p><p>Equalised odds requires equal true positive and false positive rates: Equal opportunity is the outcome. half of that condition alone — equal recall for those who deserve the positive</p><p>Predictive parity requires equal precision, and its calibration cousin requires that the score mean the same thing in each group:</p><p>Individual fairness abandons groups: similar individuals should receive similar predictions, formalised as a Lipschitz condition $ d_{\mathrm{out}}(f(x_1), f(x_2)) \le L \cdot d_{\mathrm{in}}(x_1, x_2) $ for a task- specific input metric . It is philosophically attractive and operationally hard, because constructing is the entire fairness problem in disguise.</p><p>540</p></section><section id="page-541"><small>Page 541</small><p>Chapter 22. Responsible Machine Learning Definition What it equalises across groups Needs true labels to measure Appropriate when</p><p>Demographic parity Rate of positive de‐ cisions No Allocation of an opportunity where the recorded label is itself suspect, or where representation is the goal</p><p>Equalised odds Recall and false posit‐ ive rate Yes Harm from both error types matters and the label is trust‐ worthy</p><p>Equal oppor‐ tunity Recall only Yes Missing a qualified person is the dominant harm, e.g. screen‐ ing</p><p>Predictive parity Precision of a positive decision Yes A downstream actor consumes the score and must read it identically per group</p><p>Calibration by group Meaning of the score value Yes Scores are published or combined with other evidence by hu‐ mans</p><p>Individual fair‐ ness Treatment of similar individuals No, but needs a metric A defensible similarity metric exists, e.g. within a narrow task</p><h3 id="the-impossibility-result-derived-662">The impossibility result, derived</h3><p>Work inside a single group with base rate As fractions of the group, true positives are , true positive rate and false positives are , false positive rate and precision . , so</p><p>Cross-multiply and solve for : This identity holds group by group with no assumptions. Now impose equalised odds: same in both groups. Dividing the identity for group by the identity for group rates leaves and are the and cancelling the equal</p><p>The function is strictly decreasing, so if then . Equalised odds and predictive parity cannot both hold when base rates differ — the only escapes are a perfect classifier with and , or a degenerate one. This is the result to be able to derive at a whiteboard; it is why two teams can each prove the same model fair and unfair.</p><p>Demographic parity conflicts too. The selection rate of a group is Under equalised odds the two rates are shared, so the selection rate still varies with unless , which means the score is uninformative. Any classifier better than chance violates demographic parity when base rates differ.</p><pre class="fde-code"><code>import numpy as np
+
 rng = np.random.default_rng(0)
-def group_metrics(y: np.ndarray, score: np.ndarray, thr: float) -&gt; dict:
-541</p></section><section id="page-542"><small>Page 542</small><p>Chapter 22. Responsible Machine Learning
-yhat= (score &gt;= thr).astype(int)
-p = y.mean()
-tpr= yhat[y == 1].mean()
-fpr= yhat[y == 0].mean()
-ppv = y[yhat== 1].mean() if yhat.sum() else float(&quot;nan&quot;)
-return {&quot;base&quot;: p, &quot;tpr&quot;: tpr, &quot;fpr&quot;: fpr, &quot;ppv&quot;: ppv,
-&quot;sel&quot;: yhat.mean(), &quot;acc&quot;: (yhat== y).mean()}
+
+def group_metrics(y: np.ndarray, score: np.ndarray, thr: float) -&gt; dict:</code></pre><p>541</p></section><section id="page-542"><small>Page 542</small><p>Chapter 22. Responsible Machine Learning</p><pre class="fde-code"><code>    yhat= (score &gt;= thr).astype(int)
+    p = y.mean()
+    tpr= yhat[y == 1].mean()
+    fpr= yhat[y == 0].mean()
+    ppv = y[yhat== 1].mean() if yhat.sum() else float(&quot;nan&quot;)
+    return {&quot;base&quot;: p, &quot;tpr&quot;: tpr, &quot;fpr&quot;: fpr, &quot;ppv&quot;: ppv,
+            &quot;sel&quot;: yhat.mean(), &quot;acc&quot;: (yhat== y).mean()}
+
 # Two groups, same score-generating process, different base rates.
 def sample(n: int, base: float):
-y = (rng.random(n) &lt; base).astype(int)
-score = np.clip(rng.normal(0.35 + 0.30 * y, 0.15, size=n), 0, 1)
-return y, score
+    y = (rng.random(n) &lt; base).astype(int)
+    score = np.clip(rng.normal(0.35 + 0.30 * y, 0.15, size=n), 0, 1)
+    return y, score
+
 ya, sa = sample(40_000, base=0.30)
 yb, sb = sample(40_000, base=0.60)
+
 thr = 0.50
 ma, mb = group_metrics(ya, sa, thr), group_metrics(yb, sb, thr)
 for name, m in ((&quot;a&quot;, ma), (&quot;b&quot;, mb)):
-rhs = m[&quot;base&quot;] / (1 - m[&quot;base&quot;]) * (1 - m[&quot;ppv&quot;]) / m[&quot;ppv&quot;] * m[&quot;tpr&quot;]
-print(name, {k: round(v, 3) for k, v in m.items()}, &quot;identity&quot;, round(rhs, 3))
-Running this, a single global threshold gives both groups nearly identical and — equalised odds es‐
-sentially holds by construction, since the score distributions given are the same — and materially different
-precision, exactly as the derivation predicts. The printed identity value reproduces each group&#x27;s fpr, which
-is a useful sanity check that your metric code is correct.
-</p><h3 id="measuring-fairness-when-you-do-not-have-the-attribute-663">Measuring fairness when you do not have the attribute</h3><p>
-Fairness measurement is slice-based evaluation (Chapter 18) with the slice keys chosen adversarially rather
-than conveniently. Three practical constraints dominate.
-Small slices produce noise. A group with 300 examples and a true of 0.80 has a standard error near
-, so a 4-point gap is inside two standard errors. Report confidence intervals on every
-disparity or you will chase sampling noise, and pre-register the slices so you are not multiple-testing your way
-to a finding.
-The attribute is often not collected, by policy, by law, or because nobody asked. Options, in decreasing order of
-defensibility: obtain it under a narrow purpose limitation with separate access control; use a small consented
-audit panel and measure only on it; use geographic-and-surname probabilistic imputation, accepting that the
-noise attenuates measured disparities toward zero and that the imputation is itself a proxy model with its own
-errors; or measure on proxies you do have and treat the result as a screen, not a verdict.
-Proxy detection is a supervised problem you can run directly. Train a model to predict the protected attribute
-from the feature vector; the achievable AUC bounds how much of the attribute is recoverable, and per-feature
-permutation importance on that model ranks the proxies. If a single feature lets you recover the attribute at
-AUC 0.85, you know where the disparity is coming from before you touch the main model. Do the same on the
-model&#x27;s penultimate-layer embedding: if a linear probe on the embedding recovers the attribute, the
-representation encodes it regardless of the input schema.
-542</p></section><section id="page-543"><small>Page 543</small><p>Chapter 22. Responsible Machine Learning
-</p><h3 id="mitigation-at-three-stages-664">Mitigation at three stages</h3><p>
-Stage Mechanism Needs at‐
-tribute at
-Main cost
-Pre-pro‐
-cessing
-Reweight or resample examples, learn a repres‐
-entation that is uninformative about the attribute
-Training
-only
-Weakest guarantee, variance from reweighting,
-representation may lose useful signal
-In-pro‐
-cessing
-Add a fairness constraint or penalty to the object‐
-ive, or adversarially remove the attribute from the
-representation
-Training
-only
-Harder optimisation, penalty weight is a new hy‐
-perparameter, guarantee holds on the training
-distribution
-Post-pro‐
-cessing
-Group-specific thresholds or randomised decision
-rules on a fixed score
-Inference
-time
-Requires the attribute at decision time, may be
-legally impermissible, discards the ordering
-advantage of one score
-Pre-processing reweights so that the empirical joint distribution of attribute and label matches the product of
-its marginals, or resamples to that end, or learns an encoder whose output cannot be used to predict the
-attribute. It is the least invasive to the training stack and gives the weakest guarantee: nothing stops the
-classifier from re-deriving the attribute from residual correlations.
-In-processing puts the criterion into the loss. For equal opportunity you can add a differentiable surrogate for
-the recall gap, penalising where is the mean sigmoid score over positive-label examples of group
-in the minibatch. This directly optimises the thing you will report, but the constraint is enforced only where
-the training data has support, so it degrades under drift, and it needs group labels per minibatch, which means
-large enough batches to contain the minority group.
-Post-processing picks a threshold per group. It is the most surgical and the most legally exposed: in several
-jurisdictions, applying a different decision rule to individuals because of a protected class is itself unlawful
-disparate treatment, whatever the aggregate effect. Raise that constraint yourself in an interview.
-def threshold_for_tpr(y: np.ndarray, score: np.ndarray, target: float) -&gt; float:
-&quot;&quot;&quot;Smallest threshold achieving at least `target` recall.&quot;&quot;&quot;
-pos = np.sort(score[y == 1])[::-1]
-k = max(1, int(round(target * pos.size)))
-return float(pos[k- 1])
-base_a, base_b= group_metrics(ya, sa, thr), group_metrics(yb, sb, thr)
-thr_b= threshold_for_tpr(yb, sb, base_a[&quot;tpr&quot;]) # match group a&#x27;s recall
-eq_b= group_metrics(yb, sb, thr_b)
+    rhs = m[&quot;base&quot;] / (1 - m[&quot;base&quot;]) * (1 - m[&quot;ppv&quot;]) / m[&quot;ppv&quot;] * m[&quot;tpr&quot;]
+    print(name, {k: round(v, 3) for k, v in m.items()}, &quot;identity&quot;, round(rhs, 3))</code></pre><p>Running this, a single global threshold gives both groups nearly identical and — equalised odds es‐ sentially holds by construction, since the score distributions given are the same — and materially different precision, exactly as the derivation predicts. The printed identity value reproduces each group&#x27;s fpr, which is a useful sanity check that your metric code is correct.</p><h2 id="measuring-fairness-when-you-do-not-have-the-attribute-663">Measuring fairness when you do not have the attribute</h2><p>Fairness measurement is slice-based evaluation (Chapter 18) with the slice keys chosen adversarially rather than conveniently. Three practical constraints dominate. Small slices produce noise. A group with 300 examples and a true of 0.80 has a standard error near , so a 4-point gap is inside two standard errors. Report confidence intervals on every disparity or you will chase sampling noise, and pre-register the slices so you are not multiple-testing your way to a finding.</p><p>The attribute is often not collected, by policy, by law, or because nobody asked. Options, in decreasing order of defensibility: obtain it under a narrow purpose limitation with separate access control; use a small consented audit panel and measure only on it; use geographic-and-surname probabilistic imputation, accepting that the noise attenuates measured disparities toward zero and that the imputation is itself a proxy model with its own errors; or measure on proxies you do have and treat the result as a screen, not a verdict.</p><p>Proxy detection is a supervised problem you can run directly. Train a model to predict the protected attribute from the feature vector; the achievable AUC bounds how much of the attribute is recoverable, and per-feature permutation importance on that model ranks the proxies. If a single feature lets you recover the attribute at AUC 0.85, you know where the disparity is coming from before you touch the main model. Do the same on the model&#x27;s penultimate-layer embedding: if a linear probe on the embedding recovers the attribute, the representation encodes it regardless of the input schema.</p><p>542</p></section><section id="page-543"><small>Page 543</small><p>Chapter 22. Responsible Machine Learning</p><h2 id="mitigation-at-three-stages-664">Mitigation at three stages</h2><p>Stage Mechanism Needs at‐ tribute at Main cost</p><p>Pre-pro‐ cessing Reweight or resample examples, learn a repres‐ entation that is uninformative about the attribute Training only Weakest guarantee, variance from reweighting, representation may lose useful signal</p><p>In-pro‐ cessing Add a fairness constraint or penalty to the object‐ ive, or adversarially remove the attribute from the representation Training only Harder optimisation, penalty weight is a new hy‐ perparameter, guarantee holds on the training distribution</p><p>Post-pro‐ cessing Group-specific thresholds or randomised decision rules on a fixed score Inference time Requires the attribute at decision time, may be legally impermissible, discards the ordering advantage of one score</p><p>Pre-processing reweights so that the empirical joint distribution of attribute and label matches the product of its marginals, or resamples to that end, or learns an encoder whose output cannot be used to predict the attribute. It is the least invasive to the training stack and gives the weakest guarantee: nothing stops the classifier from re-deriving the attribute from residual correlations.</p><p>In-processing puts the criterion into the loss. For equal opportunity you can add a differentiable surrogate for the recall gap, penalising where is the mean sigmoid score over positive-label examples of group in the minibatch. This directly optimises the thing you will report, but the constraint is enforced only where the training data has support, so it degrades under drift, and it needs group labels per minibatch, which means large enough batches to contain the minority group.</p><p>Post-processing picks a threshold per group. It is the most surgical and the most legally exposed: in several jurisdictions, applying a different decision rule to individuals because of a protected class is itself unlawful disparate treatment, whatever the aggregate effect. Raise that constraint yourself in an interview.</p><pre class="fde-code"><code>def threshold_for_tpr(y: np.ndarray, score: np.ndarray, target: float) -&gt; float:
+    &quot;&quot;&quot;Smallest threshold achieving at least `target` recall.&quot;&quot;&quot;
+    pos = np.sort(score[y == 1])[::-1]
+    k = max(1, int(round(target * pos.size)))
+    return float(pos[k- 1])
+
+base_a, base_b= group_metrics(ya, sa, thr), group_metrics(yb, sb, thr)</code></pre><p>thr_b= threshold_for_tpr(yb, sb, base_a[&quot;tpr&quot;]) # match group a&#x27;s recall</p><pre class="fde-code"><code>eq_b= group_metrics(yb, sb, thr_b)
+
 n = len(ya) + len(yb)
 acc_before= (base_a[&quot;acc&quot;] * len(ya) + base_b[&quot;acc&quot;] * len(yb)) / n
 acc_after= (base_a[&quot;acc&quot;] * len(ya) + eq_b[&quot;acc&quot;] * len(yb)) / n
 print(&quot;tpr gap&quot;, round(base_a[&quot;tpr&quot;] - base_b[&quot;tpr&quot;], 4),
-&quot;-&gt;&quot;, round(base_a[&quot;tpr&quot;] - eq_b[&quot;tpr&quot;], 4))
+      &quot;-&gt;&quot;, round(base_a[&quot;tpr&quot;] - eq_b[&quot;tpr&quot;], 4))
 print(&quot;ppv gap&quot;, round(base_a[&quot;ppv&quot;] - base_b[&quot;ppv&quot;], 4),
-&quot;-&gt;&quot;, round(base_a[&quot;ppv&quot;] - eq_b[&quot;ppv&quot;], 4))
-print(&quot;accuracy&quot;, round(acc_before, 4), &quot;-&gt;&quot;, round(acc_after, 4))
-Every mitigation costs aggregate accuracy. That is not a bug in the method; it is the definition. The uncon‐
-strained model already maximised the aggregate objective, so any constraint you add can only move you along
-the Pareto frontier. The engineering deliverable is therefore not &quot;the fair model&quot; but the frontier itself: a plot of
-disparity against the business metric across values of the constraint strength, from which a stakeholder picks a
-point and signs their name to it.
-543</p></section><section id="page-544"><small>Page 544</small><p>Chapter 22. Responsible Machine Learning
-Interview probe. Product asks you to close a 6-point recall gap between two user groups without losing any
-conversion. What do you say? Strong answer. That the two are coupled and I will show the exchange rate rather
-than argue about it. I would sweep the mitigation strength, plot recall gap against conversion, and present three
-candidate points with their costs and confidence intervals. Then I would check whether the gap is actually an
-accuracy problem: if it comes from representation bias, collecting or upweighting minority-group data can move
-both metrics at once and is strictly better than a constraint, so I would first estimate the learning curve for that
-group to see whether more data closes it. Only if the gap survives more data is it a genuine trade-off. Red flag.
-Candidate promises to fix the gap &quot;for free&quot; by adding a fairness regulariser.
-</p><h3 id="interpretability-what-each-method-actually-computes-665">Interpretability: what each method actually computes</h3><p>
-Split the space two ways. Intrinsically interpretable models — sparse linear models, short decision trees,
-generalised additive models, rule lists — expose their computation as their structure. Post-hoc explanations
-are a second model or procedure that approximates a fixed black box; they are always an approximation and
-can be wrong. Orthogonally, global explanations describe the model over the whole input distribution, local
-ones describe a single prediction.
-•
-•
-•
-•
-•
-•
-•
-•
-Coefficient inspection is valid only for a linear model on standardised, weakly correlated features. Under
-collinearity the coefficients are unidentified: two correlated features can split the same effect arbitrarily,
-including with opposite signs.
-Impurity-based tree importance counts weighted impurity reduction per split. It is biased toward high-
-cardinality and continuous features, which get more candidate split points, and it is computed on training
-data, so it rewards overfitting.
-Permutation importance shuffles one feature column and measures the loss increase on held-out data. It
-answers &quot;how much does the fitted model rely on this feature&quot;, not &quot;how important is this feature&quot;, and it
-evaluates the model off the data manifold when features are correlated — shuffling height independently
-of weight creates impossible people.
-Partial dependence averages the prediction as one feature is swept, marginalising the rest, and inherits
-the same off-manifold problem. Accumulated local effects fix it by averaging the model&#x27;s local differences
-within narrow intervals of the feature and integrating, so only realistic feature combinations are evaluated.
-Prefer ALE whenever features are correlated.
-LIME samples perturbations around one input, weights them by proximity, and fits a sparse linear surrog‐
-ate. The output is the surrogate&#x27;s coefficients. Its weakness is that the explanation depends on the
-perturbation distribution and kernel width, so it is unstable: rerun it and the top features can change.
-SHAP assigns each feature the Shapley value of the prediction game, the unique attribution satisfying
-efficiency, symmetry, dummy and additivity. Exact computation needs all feature subsets, hence the tree-
-specific and sampling-based estimators.
-Counterfactual explanations solve for the nearest input that flips the decision, subject to actionability
-constraints. They are the only family that produces recourse a user can act on.
-Attention weights are not explanation. They are one normalised mixture inside one head; the value
-vectors, residual stream and later layers all reshape the contribution, and you can often permute attention
-substantially without changing the output. Use attribution methods with a defined target, not attention
-maps, when the claim matters.
-from itertools import combinations
+      &quot;-&gt;&quot;, round(base_a[&quot;ppv&quot;] - eq_b[&quot;ppv&quot;], 4))
+print(&quot;accuracy&quot;, round(acc_before, 4), &quot;-&gt;&quot;, round(acc_after, 4))</code></pre><p>Every mitigation costs aggregate accuracy. That is not a bug in the method; it is the definition. The uncon‐ strained model already maximised the aggregate objective, so any constraint you add can only move you along the Pareto frontier. The engineering deliverable is therefore not &quot;the fair model&quot; but the frontier itself: a plot of disparity against the business metric across values of the constraint strength, from which a stakeholder picks a point and signs their name to it.</p><p>543</p></section><section id="page-544"><small>Page 544</small><p>Chapter 22. Responsible Machine Learning</p><p>Interview probe. Product asks you to close a 6-point recall gap between two user groups without losing any conversion. What do you say? Strong answer. That the two are coupled and I will show the exchange rate rather than argue about it. I would sweep the mitigation strength, plot recall gap against conversion, and present three candidate points with their costs and confidence intervals. Then I would check whether the gap is actually an accuracy problem: if it comes from representation bias, collecting or upweighting minority-group data can move both metrics at once and is strictly better than a constraint, so I would first estimate the learning curve for that group to see whether more data closes it. Only if the gap survives more data is it a genuine trade-off. Red flag. Candidate promises to fix the gap &quot;for free&quot; by adding a fairness regulariser.</p><h2 id="interpretability-what-each-method-actually-computes-665">Interpretability: what each method actually computes</h2><p>Split the space two ways. Intrinsically interpretable models — sparse linear models, short decision trees, generalised additive models, rule lists — expose their computation as their structure. Post-hoc explanations are a second model or procedure that approximates a fixed black box; they are always an approximation and can be wrong. Orthogonally, global explanations describe the model over the whole input distribution, local ones describe a single prediction.</p><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>• Coefficient inspection is valid only for a linear model on standardised, weakly correlated features. Under collinearity the coefficients are unidentified: two correlated features can split the same effect arbitrarily, including with opposite signs. Impurity-based tree importance counts weighted impurity reduction per split. It is biased toward high- cardinality and continuous features, which get more candidate split points, and it is computed on training data, so it rewards overfitting. Permutation importance shuffles one feature column and measures the loss increase on held-out data. It answers &quot;how much does the fitted model rely on this feature&quot;, not &quot;how important is this feature&quot;, and it evaluates the model off the data manifold when features are correlated — shuffling height independently of weight creates impossible people. Partial dependence averages the prediction as one feature is swept, marginalising the rest, and inherits the same off-manifold problem. Accumulated local effects fix it by averaging the model&#x27;s local differences within narrow intervals of the feature and integrating, so only realistic feature combinations are evaluated. Prefer ALE whenever features are correlated. LIME samples perturbations around one input, weights them by proximity, and fits a sparse linear surrog‐ ate. The output is the surrogate&#x27;s coefficients. Its weakness is that the explanation depends on the perturbation distribution and kernel width, so it is unstable: rerun it and the top features can change. SHAP assigns each feature the Shapley value of the prediction game, the unique attribution satisfying efficiency, symmetry, dummy and additivity. Exact computation needs all feature subsets, hence the tree- specific and sampling-based estimators. Counterfactual explanations solve for the nearest input that flips the decision, subject to actionability constraints. They are the only family that produces recourse a user can act on. Attention weights are not explanation. They are one normalised mixture inside one head; the value vectors, residual stream and later layers all reshape the contribution, and you can often permute attention substantially without changing the output. Use attribution methods with a defined target, not attention maps, when the claim matters.</p><pre class="fde-code"><code>from itertools import combinations
 from math import factorial
+
 def exact_shapley(f, x: np.ndarray, background: np.ndarray) -&gt; np.ndarray:
-&quot;&quot;&quot;Interventional Shapley values; cost is O(2^d) model calls.&quot;&quot;&quot;
-544</p></section><section id="page-545"><small>Page 545</small><p>Chapter 22. Responsible Machine Learning
-d = x.size
-def v(S: tuple) -&gt; float:
-Z = background.copy()
-if S:
-Z[:, list(S)] = x[list(S)]
-return float(f(Z).mean())
-phi= np.zeros(d)
-for j in range(d):
-others = [i for i in range(d) if i != j]
-for r in range(len(others) + 1):
-w = factorial(r) * factorial(d- r- 1) / factorial(d)
-for S in combinations(others, r):
-phi[j] += w * (v(tuple(S) + (j,)) - v(tuple(S)))
-return phi
+    &quot;&quot;&quot;Interventional Shapley values; cost is O(2^d) model calls.&quot;&quot;&quot;</code></pre><p>544</p></section><section id="page-545"><small>Page 545</small><p>Chapter 22. Responsible Machine Learning</p><pre class="fde-code"><code>    d = x.size
+    def v(S: tuple) -&gt; float:
+        Z = background.copy()
+        if S:
+            Z[:, list(S)] = x[list(S)]
+        return float(f(Z).mean())
+    phi= np.zeros(d)
+    for j in range(d):
+        others = [i for i in range(d) if i != j]
+        for r in range(len(others) + 1):
+            w = factorial(r) * factorial(d- r- 1) / factorial(d)
+            for S in combinations(others, r):
+                phi[j] += w * (v(tuple(S) + (j,)) - v(tuple(S)))
+    return phi
+
 f = lambda Z: 2.0 * Z[:, 0] - 1.5 * Z[:, 1] + 3.0 * Z[:, 0] * Z[:, 2]
 bg= rng.normal(size=(2000, 3))
 x = np.array([1.2,
--0.4, 0.9])
+                   -0.4, 0.9])
 phi= exact_shapley(f, x, bg)
-print(phi, phi.sum(), f(x[None, :])[0] - f(bg).mean())
-The last line is the efficiency axiom: attributions sum to the gap between this prediction and the background
-mean. Note the interaction term — the effect is split between features 0 and 2 by the Shapley weighting,
-not assigned to either alone, which is precisely why SHAP costs exponentially more than a gradient.
-Interview probe. A reviewer asks why your transformer classifier flagged a document. You show the attention
-heatmap over tokens. What is wrong with that? Strong answer. Attention weights are a mixing distribution in one
-head at one layer, not a causal attribution to the output. Different attention distributions can yield the same
-prediction, and heavily attended tokens can have near-zero value contribution. If I need a faithful token attribution
-I would use an attribution method defined against the output logit — integrated gradients along a path from a
-baseline, or occlusion or SHAP over token spans — and validate it with a deletion test: remove the top-ranked
-tokens and confirm the logit actually drops faster than for a random ranking. If the deletion curve is flat, the
-explanation is decoration. Red flag. Candidate treats the attention map as ground truth about model reasoning.
-</p><h3 id="choosing-the-method-by-the-requirement-666">Choosing the method by the requirement</h3><p>
-Requirement Who con‐
-sumes it
-What it must satisfy Reasonable choice
-Debugging a
-model
-The owning
-engineer
-Faithfulness to the actual computation;
-speed matters more than beauty
-Permutation importance, ALE plots, slice
-metrics, gradient attribution
-Stakeholder
-trust
-Product and
-leadership
-Global, stable, comprehensible in a meet‐
-ing
-Sparse linear or additive surrogate, global SHAP
-summary, monotonicity constraints
-Regulatory
-explanation
-Regulator,
-auditor
-Reproducible, documented, stable across
-reruns, tied to the deployed artefact
-Intrinsically interpretable model, or a versioned
-deterministic explainer with the model card
-User-facing
-recourse
-The affected
-person
-Actionable and achievable by the indi‐
-vidual
-Counterfactuals with mutability and cost con‐
-straints
-The failure mode is using one artefact for all four. A SHAP bar chart is a fine debugging tool and a poor
-recourse mechanism, because &quot;your tenure_days contributed minus 0.31 logits&quot; tells an applicant nothing
-they can do. If the requirement is recourse, the deliverable is &quot;increase your reported income by X or reduce
-your utilisation below Y&quot;, and the model must be built so that such a counterfactual exists and is honoured on
-resubmission. If the requirement is regulatory, the strongest position is an intrinsically interpretable model at a
-small, measured accuracy cost — quantify that cost, because the debate is only tractable once it is a number.
-545</p></section><section id="page-546"><small>Page 546</small><p>Chapter 22. Responsible Machine Learning
-</p><h3 id="privacy-as-an-attack-surface-not-a-policy-statement-667">Privacy as an attack surface, not a policy statement</h3><p>
-A trained model is a lossy compression of its training set. Anything compressed can, in part, be decompressed.
-Privacy work in machine learning is therefore concrete: name the attack, state the conditions that make it
-work, pick a defence, and pay its cost.
-Four attacks matter in interviews.
-Membership inference asks whether a specific record was in the training set. The attacker has a candidate re‐
-cord and query access to the model. The signal is that models fit training points better than held-out points,
-so the loss is stochastically smaller on members. A threshold on the loss is already a strong attack; a
-&quot;shadow model&quot; attack trains copies of the architecture on data drawn from the same distribution, labels their
-own train and test points as member and non-member, and fits a classifier on the confidence vector. The
-attacker&#x27;s achievable advantage tracks the generalisation gap: if train and test loss distributions coincide, no
-test can separate them. Membership alone can be the harm — membership in a cohort of patients with a
-diagnosis discloses the diagnosis.
-Model inversion reconstructs a representative training input from the model. Given a class label and white-
-box gradients, run gradient ascent on the input to maximise the class score, regularised towards natural
-images. What you recover for a face recogniser trained with one identity per class is a blurred class prototype,
-which is close to a real person when the class has few examples. In the federated setting the stronger variant is
-gradient inversion: a single per-example gradient of a small batch often determines the input almost exactly,
-because a linear layer&#x27;s gradient factorises into the outer product of the incoming activation and the output er‐
-ror.
-Attribute inference uses the model plus partial knowledge of a record to fill in a sensitive missing field. It is
-only a privacy violation beyond ordinary statistical prediction when the model leaks the specific individual&#x27;s
-value rather than the population trend — the test is whether the inference is better for training members than
-for statistically identical non-members.
-Training-data extraction from generative models is the one that reaches the press. The mechanism is memor‐
-isation of rare sequences. A language model trained with the next-token objective assigns probability mass
-wherever it reduces loss; a string that appears once contributes little, but a string duplicated hundreds of times
-across a crawl becomes cheap to memorise verbatim. Extraction then works by sampling many continuations
-and scoring them for memorisation, typically by comparing the model&#x27;s log-likelihood against a smaller
-reference model&#x27;s — a sequence the big model finds far more likely than the reference is a memorisation can‐
-didate.
-The conditions that raise risk are the same across all four: overfitting, small or imbalanced datasets, high-
-capacity models relative to data, outlier records with no near-duplicates to hide behind, and repeated exposure
-of the same rare record. A rare record is doubly exposed: it is both easy to memorise and easy to distinguish.
-546</p></section><section id="page-547"><small>Page 547</small><p>Chapter 22. Responsible Machine Learning
-Training corpus
-Poisoning or backdoor
-insertion
-Training run
-Model weights
-Scoring API with
-confidences Generative sampling
-Model inversion of
-inputs
-Membership inference
-from loss Attribute inference Model extraction by
-querying
-Extraction of rare
-sequences
-Figure 22.2 — Privacy as an attack surface, not a policy statement
-A loss-threshold membership attack is ten lines, and every team shipping a model on personal data should run
-it as a test.
-import numpy as np
+print(phi, phi.sum(), f(x[None, :])[0] - f(bg).mean())</code></pre><p>The last line is the efficiency axiom: attributions sum to the gap between this prediction and the background mean. Note the interaction term — the effect is split between features 0 and 2 by the Shapley weighting, not assigned to either alone, which is precisely why SHAP costs exponentially more than a gradient.</p><p>Interview probe. A reviewer asks why your transformer classifier flagged a document. You show the attention heatmap over tokens. What is wrong with that? Strong answer. Attention weights are a mixing distribution in one head at one layer, not a causal attribution to the output. Different attention distributions can yield the same prediction, and heavily attended tokens can have near-zero value contribution. If I need a faithful token attribution I would use an attribution method defined against the output logit — integrated gradients along a path from a baseline, or occlusion or SHAP over token spans — and validate it with a deletion test: remove the top-ranked tokens and confirm the logit actually drops faster than for a random ranking. If the deletion curve is flat, the explanation is decoration. Red flag. Candidate treats the attention map as ground truth about model reasoning.</p><h2 id="choosing-the-method-by-the-requirement-666">Choosing the method by the requirement</h2><p>Requirement Who con‐ sumes it What it must satisfy Reasonable choice Debugging a model The owning engineer Faithfulness to the actual computation; speed matters more than beauty Permutation importance, ALE plots, slice metrics, gradient attribution</p><p>Stakeholder trust Product and leadership Global, stable, comprehensible in a meet‐ ing Sparse linear or additive surrogate, global SHAP summary, monotonicity constraints</p><p>Regulatory explanation Regulator, auditor Reproducible, documented, stable across reruns, tied to the deployed artefact Intrinsically interpretable model, or a versioned deterministic explainer with the model card</p><p>User-facing recourse The affected person Actionable and achievable by the indi‐ vidual Counterfactuals with mutability and cost con‐ straints</p><p>The failure mode is using one artefact for all four. A SHAP bar chart is a fine debugging tool and a poor recourse mechanism, because &quot;your tenure_days contributed minus 0.31 logits&quot; tells an applicant nothing they can do. If the requirement is recourse, the deliverable is &quot;increase your reported income by X or reduce your utilisation below Y&quot;, and the model must be built so that such a counterfactual exists and is honoured on resubmission. If the requirement is regulatory, the strongest position is an intrinsically interpretable model at a small, measured accuracy cost — quantify that cost, because the debate is only tractable once it is a number.</p><p>545</p></section><section id="page-546"><small>Page 546</small><p>Chapter 22. Responsible Machine Learning</p><h2 id="privacy-as-an-attack-surface-not-a-policy-statement-667">Privacy as an attack surface, not a policy statement</h2><p>A trained model is a lossy compression of its training set. Anything compressed can, in part, be decompressed. Privacy work in machine learning is therefore concrete: name the attack, state the conditions that make it work, pick a defence, and pay its cost.</p><p>Four attacks matter in interviews.</p><p>Membership inference asks whether a specific record was in the training set. The attacker has a candidate re‐ cord and query access to the model. The signal is that models fit training points better than held-out points, so the loss is stochastically smaller on members. A threshold on the loss is already a strong attack; a &quot;shadow model&quot; attack trains copies of the architecture on data drawn from the same distribution, labels their own train and test points as member and non-member, and fits a classifier on the confidence vector. The attacker&#x27;s achievable advantage tracks the generalisation gap: if train and test loss distributions coincide, no test can separate them. Membership alone can be the harm — membership in a cohort of patients with a diagnosis discloses the diagnosis.</p><p>Model inversion reconstructs a representative training input from the model. Given a class label and white- box gradients, run gradient ascent on the input to maximise the class score, regularised towards natural images. What you recover for a face recogniser trained with one identity per class is a blurred class prototype, which is close to a real person when the class has few examples. In the federated setting the stronger variant is gradient inversion: a single per-example gradient of a small batch often determines the input almost exactly, because a linear layer&#x27;s gradient factorises into the outer product of the incoming activation and the output er‐ ror.</p><p>Attribute inference uses the model plus partial knowledge of a record to fill in a sensitive missing field. It is only a privacy violation beyond ordinary statistical prediction when the model leaks the specific individual&#x27;s value rather than the population trend — the test is whether the inference is better for training members than for statistically identical non-members.</p><p>Training-data extraction from generative models is the one that reaches the press. The mechanism is memor‐ isation of rare sequences. A language model trained with the next-token objective assigns probability mass wherever it reduces loss; a string that appears once contributes little, but a string duplicated hundreds of times across a crawl becomes cheap to memorise verbatim. Extraction then works by sampling many continuations and scoring them for memorisation, typically by comparing the model&#x27;s log-likelihood against a smaller reference model&#x27;s — a sequence the big model finds far more likely than the reference is a memorisation can‐ didate.</p><p>The conditions that raise risk are the same across all four: overfitting, small or imbalanced datasets, high- capacity models relative to data, outlier records with no near-duplicates to hide behind, and repeated exposure of the same rare record. A rare record is doubly exposed: it is both easy to memorise and easy to distinguish.</p><p>546</p></section><section id="page-547"><small>Page 547</small><p>Chapter 22. Responsible Machine Learning</p><p>Training corpus Poisoning or backdoor insertion</p><p>Training run</p><p>Model weights</p><p>Scoring API with confidences Generative sampling Model inversion of inputs</p><p>Membership inference from loss Attribute inference Model extraction by querying Extraction of rare sequences</p><p>Figure 22.2 — Privacy as an attack surface, not a policy statement</p><p>A loss-threshold membership attack is ten lines, and every team shipping a model on personal data should run it as a test.</p><pre class="fde-code"><code>import numpy as np
 from sklearn.metrics import roc_auc_score
+
 def membership_auc(train_losses: np.ndarray, held_out_losses: np.ndarray) -&gt; float:
-&quot;&quot;&quot;Attack AUC for a loss-threshold membership inference adversary.
-0.5 means no leakage; 0.7+ on a balanced split is a finding.&quot;&quot;&quot;
-scores = -np.concatenate([train_losses, held_out_losses]) # low loss =&gt; member
-labels = np.concatenate([np.ones_like(train_losses), np.zeros_like(held_out_losses)])
-return float(roc_auc_score(labels, scores))
+    &quot;&quot;&quot;Attack AUC for a loss-threshold membership inference adversary.
+    0.5 means no leakage; 0.7+ on a balanced split is a finding.&quot;&quot;&quot;
+    scores = -np.concatenate([train_losses, held_out_losses]) # low loss =&gt; member
+    labels = np.concatenate([np.ones_like(train_losses), np.zeros_like(held_out_losses)])
+    return float(roc_auc_score(labels, scores))
+
 rng = np.random.default_rng(0)
 overfit = membership_auc(rng.gamma(1.0, 0.10, 5000), rng.gamma(1.0, 0.45, 5000))
 regular= membership_auc(rng.gamma(1.0, 0.30, 5000), rng.gamma(1.0, 0.33, 5000))
-print(f&quot;overfit model attack AUC {overfit:.3f} regularised {regular:.3f}&quot;)
-Interview probe. Your recommender is trained on purchase histories. How would you measure whether it leaks
-membership, and what would you do about a positive result? Strong answer. Hold out a set drawn identically to
-training data, compute per-example loss on both, and report the attack AUC of a loss threshold plus a shadow-
-model classifier on the confidence vector; report AUC per subgroup, because leakage concentrates on rare users.
-If it is materially above 0.5, first close the generalisation gap with early stopping, stronger regularisation and
-deduplication, then consider DP-SGD for the components trained on the rawest data, and cap what the API
-returns to a top-k list without calibrated scores. Red flag. Candidate says the data is anonymised because user
-IDs were hashed. Hashing an identifier does not remove the behavioural fingerprint that makes the record unique
-and therefore memorisable.
-</p><h3 id="defences-and-what-each-one-costs-668">Defences and what each one costs</h3><p>
-Data minimisation is the cheapest and most underrated: do not collect the field, or truncate it, or aggregate it
-before it enters the training store. A field that is never in the corpus cannot be extracted. The cost is measured,
-not assumed — ablate the field and see what the metric does.
-547</p></section><section id="page-548"><small>Page 548</small><p>Chapter 22. Responsible Machine Learning
-Deduplication of near-identical sequences directly attacks the memorisation mechanism. Approximate match‐
-ing with MinHash over shingles, or suffix-array exact substring matching for long spans, is standard prepro‐
-cessing for text corpora. It usually improves quality as well, because duplicated content wastes capacity and
-contaminates evaluation sets.
-Differential privacy is the only defence with a guarantee rather than an empirical score. A randomised
-training mechanism is -differentially private if for every pair of datasets and differing in one re‐
-cord and every measurable set of outputs,
-Read it as a bound on evidence: no adversary, however powerful, can raise their posterior odds that a given
-record was present by more than a factor of , except on a -probability failure event. That immediately
-bounds membership inference — an of 1 caps the attack&#x27;s true-positive-to-false-positive ratio at about 2.7.
-DP-SGD supplies the mechanism. Per example — not per batch — clip the gradient to a fixed norm record can move the sum by at most ; then add Gaussian noise calibrated to that sensitivity:
-, so one
-Here is the gradient of the loss on example , is the batch size, the noise multiplier and the identity. A
-privacy accountant composes the per-step leakage over all steps, using the amplification from Poisson
-subsampling, into a final .
-import torch
+print(f&quot;overfit model attack AUC {overfit:.3f} regularised {regular:.3f}&quot;)</code></pre><p>Interview probe. Your recommender is trained on purchase histories. How would you measure whether it leaks membership, and what would you do about a positive result? Strong answer. Hold out a set drawn identically to training data, compute per-example loss on both, and report the attack AUC of a loss threshold plus a shadow- model classifier on the confidence vector; report AUC per subgroup, because leakage concentrates on rare users. If it is materially above 0.5, first close the generalisation gap with early stopping, stronger regularisation and deduplication, then consider DP-SGD for the components trained on the rawest data, and cap what the API returns to a top-k list without calibrated scores. Red flag. Candidate says the data is anonymised because user IDs were hashed. Hashing an identifier does not remove the behavioural fingerprint that makes the record unique and therefore memorisable.</p><h2 id="defences-and-what-each-one-costs-668">Defences and what each one costs</h2><p>Data minimisation is the cheapest and most underrated: do not collect the field, or truncate it, or aggregate it before it enters the training store. A field that is never in the corpus cannot be extracted. The cost is measured, not assumed — ablate the field and see what the metric does.</p><p>547</p></section><section id="page-548"><small>Page 548</small><p>Chapter 22. Responsible Machine Learning</p><p>Deduplication of near-identical sequences directly attacks the memorisation mechanism. Approximate match‐ ing with MinHash over shingles, or suffix-array exact substring matching for long spans, is standard prepro‐ cessing for text corpora. It usually improves quality as well, because duplicated content wastes capacity and contaminates evaluation sets.</p><p>Differential privacy is the only defence with a guarantee rather than an empirical score. A randomised training mechanism is -differentially private if for every pair of datasets and differing in one re‐ cord and every measurable set of outputs, Read it as a bound on evidence: no adversary, however powerful, can raise their posterior odds that a given record was present by more than a factor of , except on a -probability failure event. That immediately bounds membership inference — an of 1 caps the attack&#x27;s true-positive-to-false-positive ratio at about 2.7. DP-SGD supplies the mechanism. Per example — not per batch — clip the gradient to a fixed norm record can move the sum by at most ; then add Gaussian noise calibrated to that sensitivity: , so one</p><p>Here is the gradient of the loss on example , is the batch size, the noise multiplier and the identity. A privacy accountant composes the per-step leakage over all steps, using the amplification from Poisson subsampling, into a final .</p><pre class="fde-code"><code>import torch
 from torch import nn, Tensor
+
 def dpsgd_step(model: nn.Module, loss_fn, xb: Tensor, yb: Tensor,
-clip: float = 1.0, noise_mult: float = 1.0, lr: float = 0.1) -&gt; None:
-&quot;&quot;&quot;Microbatch DP-SGD: clip each example&#x27;s gradient, then add Gaussian noise.&quot;&quot;&quot;
-params = [p for p in model.parameters() if p.requires_grad]
-accum = [torch.zeros_like(p) for p in params]
-for i in range(xb.shape[0]):
-model.zero_grad(set_to_none=True)
-loss_fn(model(xb[i:i + 1]), yb[i:i + 1]).backward()
-grads= [p.grad.detach() for p in params]
-total = torch.sqrt(sum((g * g).sum() for g in grads))
-scale = min(1.0, clip / (total.item() + 1e-6))
-for a, g in zip(accum, grads):
-a += g * scale
-b = xb.shape[0]
-with torch.no_grad():
-for p, a in zip(params, accum):
-noise = torch.normal(0.0, noise_mult * clip, size=a.shape, device=a.device)
-p -= lr * (a + noise) / b
-The cost is real and should be stated plainly. Clipping biases the update towards the majority of the data, so
-rare subgroups lose the most accuracy — DP and fairness pull against each other. Noise per coordinate scales
-as , so useful privacy budgets force very large batches and many steps, and compute goes up several-fold;
-the per-example gradient requirement breaks batch normalisation, which must be swapped for group
-normalisation. At single-digit on rich tabular or text data, expect a visible utility drop; at in the tens the
-guarantee is weak in theory but still kills verbatim memorisation in practice, which is often the actual
-objective. DP fine-tuning of a model pretrained on public data is far cheaper in utility than DP pretraining, and
-is the usual deployment shape.
-548</p></section><section id="page-549"><small>Page 549</small><p>Chapter 22. Responsible Machine Learning
-Federated learning keeps raw examples on device and ships updates instead. It removes the central raw-data
-store and its breach surface, and shortens retention. It does not by itself give privacy: an update is a function
-of the data and is invertible, as gradient inversion shows. Secure aggregation fixes the honest-but-curious
-server by having devices add pairwise-cancelling masks so the server can decrypt only the sum over a cohort,
-never an individual update. Federated learning plus secure aggregation plus user-level DP noise on the
-aggregate is the full stack; each layer costs bandwidth, dropout handling, and utility.
-Attack What the adversary
-needs
-Primary defence Cost of the defence
-Membership in‐
-ference
-Query access with scores Close the generalisation gap; DP-SGD;
-return coarse outputs
-Accuracy loss on rare subgroups;
-compute overhead
-Model inversion White-box weights or
-gradients
-Do not release weights; secure aggreg‐
-ation; DP noise
-Blocks on-device and open-
-weights distribution
-Attribute infer‐
-ence
-Partial record plus query
-access
-Drop the correlated feature; DP Utility loss if the feature was pre‐
-dictive
-Training-data ex‐
-traction
-Sampling access to a gen‐
-erative model
-Deduplication; output filters against
-corpus; DP fine-tuning
-Preprocessing cost; filter latency
-and false positives
-Adversarial eva‐
-sion
-Input control at inference Adversarial training; sanitisation;
-ensembles; detection
-Clean-accuracy drop; training
-cost; still incomplete
-Poisoning and
-backdoors
-Write access to a data
-source
-Provenance; anomaly screening; trusted
-holdout
-Slower data intake; screening in‐
-frastructure
-Model extraction High-volume API access Rate limits; output truncation; water‐
-marking
-Friction for legitimate heavy users
-</p><h3 id="regulation-as-an-architectural-constraint-669">Regulation as an architectural constraint</h3><p>
-Treat each obligation as an engineering requirement with a design consequence.
-Right to erasure. Deleting a row from the warehouse does not delete its influence on a trained model. Three
-responses exist. Retraining from a cleaned corpus is exact and expensive, so teams batch deletions into the
-regular retraining cadence and publish a deletion service-level objective such as thirty days. Approximate
-unlearning — influence-function corrections, or sharded training where each shard is retrainable independ‐
-ently so only the affected shard is redone — bounds cost but gives a weaker guarantee. The pragmatic policy
-most teams adopt is: delete from the serving store and all feature stores immediately, suppress the record at
-inference, and let the next scheduled retrain remove model influence, with a documented justification. Design
-for it by keeping stable record identifiers in your training snapshots; a corpus you cannot filter by user is a
-corpus you cannot comply with.
-Purpose limitation. Data collected for one purpose cannot be silently reused for another. Consequence:
-consent scope becomes a column, joins are filtered on it, and lineage from feature to source is a hard
-requirement rather than documentation.
-Automated decision-making. Where a decision has legal or similarly significant effect, rules commonly
-require meaningful information about the logic, a human review path and a contest mechanism. Consequence:
-log the exact model version, feature vector and score for every decision, so an explanation can be regenerated
-months later; build the reviewer queue and give reviewers something they can actually act on; and ensure the
-human is a decision-maker, not a rubber stamp.
-549</p></section><section id="page-550"><small>Page 550</small><p>Chapter 22. Responsible Machine Learning
-Sector regulation. Medical devices, credit, employment and insurance each add their own validation, adverse-
-action notice and record-keeping duties. The engineering consequence is release velocity: a model class under
-sector regulation gets a formal validation package and a slower cadence, so plan the roadmap around it.
-</p><h3 id="adversarial-robustness-670">Adversarial robustness</h3><p>
-Adversarial examples are inputs perturbed imperceptibly to flip the prediction. The reason is close to linear.
-Take a first-order expansion of the loss around for a perturbation :
-Maximise the increase subject to a bound on every coordinate. The maximiser aligns each coordinate
-with the sign of the gradient, giving the fast gradient sign method and a loss increase of
-. The sum has terms, so in high dimension a per-pixel change too small to see produces a large
-change in the logit. Projected gradient descent iterates this with small steps and re-projection into the ball, and
-is the standard strong white-box attack.
-def pgd_attack(model, x: Tensor, y: Tensor, loss_fn, eps: float = 0.03,
-step: float = 0.007, iters: int = 10) -&gt; Tensor:
-x_adv= (x + torch.empty_like(x).uniform_(-eps, eps)).clamp(0, 1).detach()
-for
-_
-in range(iters):
-x_adv.requires_grad_(True)
-grad= torch.autograd.grad(loss_fn(model(x_adv), y), x_adv)[0]
-x_adv= x_adv.detach() + step * grad.sign()
-x_adv= (x + (x_adv- x).clamp(-eps, eps)).clamp(0, 1).detach()
-return x_adv
-The threat model decides everything. White-box means the adversary has weights and gradients — assume it
-whenever the model ships to a device or is open-weighted. Black-box means query access only; attacks then
-use finite-difference gradient estimates, or transfer from a surrogate the attacker trained themselves, which
-works well because decision boundaries of models trained on similar data align. Always state the perturbation
-budget, the attacker&#x27;s query limit and their knowledge before claiming robustness.
-In production the interesting adversaries are economic, not academic. A fraud ring probes the scoring
-boundary with cheap transactions until it finds the amount and merchant pattern that scores below threshold,
-then scales. Spammers substitute homoglyphs, embed text in images, and split banned words. Here the per‐
-turbation is not norm-bounded at all; it is anything the attacker can do while retaining the payoff, which is the
-real constraint. Defences that work in this setting are different: shorten the retraining loop so the boundary
-moves faster than the attacker can map it, use features the attacker cannot cheaply control such as device and
-account age, add rate limits that raise probing cost, and never expose the score.
-Defences, honestly assessed. Adversarial training — generate PGD examples inside the training loop and min‐
-imise loss on them — is the only method that has repeatedly survived adaptive evaluation, and it costs a
-multiple of training compute and several points of clean accuracy. Input sanitisation such as JPEG compres‐
-sion, quantisation or normalisation defeats weak attacks and fails against attackers who differentiate through
-the transform. Ensembles raise cost but transfer attacks often hit all members. Detection of off-manifold in‐
-puts is useful as a rate-limiting signal, less so as a hard gate. Robustness is unsolved: most published defences
-were broken by stronger adaptive attacks, so the correct posture is defence in depth plus monitoring, not a
-claim of immunity.
-550</p></section><section id="page-551"><small>Page 551</small><p>Chapter 22. Responsible Machine Learning
-Interview probe. A vendor claims their defence gives 95 percent robust accuracy. What do you ask? Strong an‐
-swer. Which threat model and budget; whether the evaluation used an adaptive attack designed against this
-specific defence rather than transferred FGSM; whether gradients are obfuscated, which shows up as a black-box
-attack beating the white-box attack or as accuracy not going to zero as the budget grows; and what the clean
-accuracy cost is. Red flag. Candidate accepts a robustness number with no threat model, or proposes gradient
-masking as a defence.
-</p><h3 id="poisoning-backdoors-and-model-extraction-671">Poisoning, backdoors and model extraction</h3><p>
-Poisoning manipulates training data to degrade the model; a backdoor is the targeted form, where the model
-behaves normally except on inputs carrying a trigger, which it maps to the attacker&#x27;s chosen label. The
-mechanism is straightforward: gradient descent fits whatever correlation exists, and a trigger that perfectly
-predicts a label is the easiest feature in the dataset, so a small fraction of poisoned examples suffices. Exposure
-follows from where data comes from — user-generated content, feedback loops that ingest their own predic‐
-tions, scraped corpora, labels from an outsourced vendor, and third-party pretrained checkpoints are all
-attacker-writable in principle. Defences: provenance so every training row has a traceable source that can be
-revoked wholesale; anomaly detection on training data, including clustering activations to find a suspiciously
-tight cluster spanning one label, and per-source loss statistics; rate-limiting how much any single account can
-contribute; and a trusted evaluation set curated by your own team and never sourced from the same
-pipeline, since a backdoored model looks perfect on a poisoned holdout.
-Model extraction clones a model by querying it. With confidence vectors the attacker gets far more informa‐
-tion per query than a label, so distillation into a student converges in a number of queries that can be small
-relative to the cost of collecting the original labels. Defences are partial: rate limiting and cost per query,
-returning top-k labels or rounded scores, detecting query distributions that look like a synthetic grid rather
-than organic traffic, and watermarking — training the model to produce a specific response on a secret trigger
-set, so a suspected clone can be tested. Watermarking gives evidence for a legal claim after the fact; it prevents
-nothing.
-</p><h3 id="safety-for-generative-models-672">Safety for generative models</h3><p>
-Two failure modes dominate. Harmful output: content that assists violence or abuse, harasses, or targets
-minors. Confident factual error: the model states an invented citation, dosage or legal deadline in fluent
-prose, which is more dangerous than a visible failure precisely because it is well formed. Mitigation is layered
-because no single layer holds.
-•
-•
-•
-Training-time alignment — SFT on refusals and calibrated hedging, then RLHF or DPO against a preference
-model — moves the base rate but is bypassable by distribution shift and jailbreaks.
-Input and output classifiers run beside the model: an input classifier catches known attack patterns, an
-output classifier catches harmful completions the model produced anyway. Cheap, retrainable within hours
-of a new attack, and the layer you actually operate. Budget for their latency and their false-positive cost on
-legitimate users.
-System-level constraints do the heavy lifting: restrict the deployment to a narrow domain, ground answers
-in retrieved documents and refuse when retrieval returns nothing, require citation, and put a human in the
-loop for consequential outputs. Chapter 15 covers tool and agent security, including prompt injection
-through retrieved content and permission scoping for actions; do not conflate output safety with the
-authority an agent holds.
-551</p></section><section id="page-552"><small>Page 552</small><p>Chapter 22. Responsible Machine Learning
-</p><h3 id="building-the-practice-into-the-workflow-673">Building the practice into the workflow</h3><p>
-Make the process proportionate. A risk assessment at design time, sized to impact: who is affected, what the
-worst plausible error is, whether the data is personal or special-category, whether decisions are automated and
-significant. Low-impact models get a one-page record; high-impact models get a review gate before launch,
-with fairness metrics, a privacy attack evaluation, a robustness evaluation against a stated threat model, and
-documented limitations. Red teaming before launch: a team incentivised to break the system, with adversar‐
-ies drawn from outside the building team, and findings tracked as bugs with severities. An incident path that
-a stranger can follow at three in the morning: how a harm is reported, who triages, the kill switch or fallback
-to a previous model version or to rules, the user-notification decision, and a blameless post-mortem whose
-actions land in the backlog. The single best predictor of whether this works is whether the rollback is tested,
-not whether the document exists.
-Interview probe. You find that your production language model reproduces a customer&#x27;s support transcript ver‐
-batim when prompted with the first line. What do you do in the first hour and in the first month? Strong answer.
-First hour: quantify — how many transcripts, triggered how easily; block with an output filter matching against the
-corpus and rate-limit the exposing endpoint; open an incident and notify privacy and legal because this is likely a
-reportable disclosure. First month: deduplicate the corpus, remove the transcript class or scrub it, retrain, add a
-memorisation canary suite to the release gate — insert unique canary strings at known repetition counts and
-measure extraction rate — and consider DP fine-tuning on the sensitive slice. Red flag. Candidate proposes a
-prompt instructing the model not to reveal training data. Prompts are not a control against memorisation.
-</p><h3 id="ten-interview-questions-on-privacy-security-and-safety-674">Ten interview questions on privacy, security and safety</h3><p>
-Q. What exactly does -differential privacy promise?
-That the output distribution of training changes by at most a multiplicative factor, plus an additive ,
-when any single record is added or removed. It bounds every inference an adversary can make about that
-record&#x27;s presence, regardless of side information. It does not protect facts true of the population, and it says
-nothing about correctness or fairness.
-Q. Why is DP-SGD&#x27;s clipping per example rather than per batch?
-Sensitivity is defined over the change caused by one record. Clipping the batch gradient bounds nothing about
-an individual, because a single extreme example can still dominate the direction. Per-example clipping caps
-each record&#x27;s contribution at , which is what calibrates the noise scale.
-Q. Federated learning means the data never leaves the device, so it is private. Correct?
-No. The update leaves the device and is a function of the data; gradient inversion can reconstruct inputs from
-small batches. Federated learning removes the central raw store; secure aggregation hides individual updates
-from the server; only DP noise on the aggregate bounds what the released model reveals.
-Q. How would you satisfy a deletion request for data already baked into a model?
-Delete from the warehouse, feature store and any caches immediately; suppress the record at serving;
-schedule model influence removal at the next retrain within a published window; use sharded training or
-influence-based unlearning if the window must be shorter. Keep record identifiers in training snapshots so the
-corpus is filterable at all.
-Q. Why do adversarial examples exist even for well-generalising models?
-Because the model is locally near-linear in a very high-dimensional input space. A bounded per-coordinate
-perturbation aligned with the gradient sign changes the loss by the sum of absolute partial derivatives across
-552</p></section><section id="page-553"><small>Page 553</small><p>Chapter 22. Responsible Machine Learning
-all coordinates, which is large even when each coordinate moves imperceptibly. It is a property of the
-geometry, not a bug in the fit.
-Q. Distinguish evasion from poisoning.
-Evasion happens at inference on a fixed model: craft an input that is misclassified. Poisoning happens at
-training: modify data so the learned model is wrong in a way that persists. Evasion is fixed by robustness and
-by moving the boundary quickly; poisoning is fixed by data provenance and screening.
-Q. How do you detect a backdoor in a checkpoint you did not train?
-Evaluate on your own trusted set, then look for triggers: cluster penultimate activations per class and look for
-a tight secondary cluster, search for small input patches that flip predictions across many inputs, and check for
-classes with anomalously high confidence. If provenance is unverifiable, treat the checkpoint as untrusted and
-fine-tune on data you control while keeping it out of high-impact paths.
-Q. Your API returns full softmax probabilities. What is the risk and what is the fix?
-Probabilities amplify membership inference and make extraction cheap per query. Return top-k labels, round
-or omit scores, add rate limits and per-account query budgets, and monitor for synthetic query distributions.
-Weigh this against the legitimate consumers who need calibrated scores; give them a separate authenticated
-path.
-Q. Which memorisation signal would you monitor in a release gate for a generative model?
-Canary extraction: insert unique synthetic strings at controlled repetition counts into the corpus, then after
-training measure how often greedy or sampled continuations reproduce them, and how much lower their loss
-is than a reference model&#x27;s. It gives a monotone, comparable number across releases without needing real
-personal data.
-Q. Privacy and fairness sometimes conflict. Give a concrete example.
-DP-SGD&#x27;s clipping and noise disproportionately erase the gradient signal of small subgroups, so accuracy drops
-most where data is scarcest. Auditing fairness also requires demographic labels that privacy work would rather
-not collect. Both tensions are resolved by explicit decisions with stated trade-offs, not by pretending one
-constraint dominates.
-</p><h3 id="chapter-22-checklist-675">Chapter 22 checklist</h3><p>
-•
-•
-•
-•
-•
-•
-•
-Membership inference, model inversion, attribute inference and training-data extraction are the four
-privacy attacks; overfitting, small data, high capacity and repeated rare records raise all of them.
-Memorisation of rare sequences is the mechanism behind extraction, so deduplication is a privacy control
-and not just a data-quality chore.
-Differential privacy bounds how much one record changes the output distribution by ; DP-SGD deliv‐
-ers it via per-example gradient clipping plus calibrated Gaussian noise.
-State DP&#x27;s cost honestly: compute overhead, no batch normalisation, and accuracy loss concentrated on
-rare subgroups.
-Federated learning removes the central raw store; only secure aggregation hides individual updates and
-only DP bounds what the model reveals.
-Right to erasure means a filterable corpus, immediate serving-side suppression and a published retrain
-window; purpose limitation means consent scope is a column.
-Adversarial examples follow from local linearity in high dimension: the sign-of-gradient perturbation raises
-loss by the sum of absolute partials.
-553</p></section><section id="page-554"><small>Page 554</small><p>•
-•
-•
-•
-•
-Chapter 22. Responsible Machine Learning
-Always state the threat model — white-box or black-box, perturbation budget, query limit — before
-claiming robustness; adaptive evaluation or nothing.
-Production adversaries are economically motivated, so shorten the retraining loop, use features they
-cannot control, and never expose the score.
-Poisoning and backdoors are countered by provenance, training-data anomaly detection and a trusted
-holdout your own team curated.
-Model extraction is slowed by rate limits and coarse outputs; watermarking gives after-the-fact evidence,
-not prevention.
-Generative safety is layered: training-time alignment, input and output classifiers, and system-level
-constraints, with red teaming and a tested rollback before launch.
-554</p></section><footer><a href="../chapter-21-deployment-monitoring-and-the-model-lifecycle/">← Previous chapter</a><a href="../chapter-23-infrastructure-platforms-and-cost/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+               clip: float = 1.0, noise_mult: float = 1.0, lr: float = 0.1) -&gt; None:
+    &quot;&quot;&quot;Microbatch DP-SGD: clip each example&#x27;s gradient, then add Gaussian noise.&quot;&quot;&quot;
+    params = [p for p in model.parameters() if p.requires_grad]
+    accum = [torch.zeros_like(p) for p in params]
+    for i in range(xb.shape[0]):
+        model.zero_grad(set_to_none=True)
+        loss_fn(model(xb[i:i + 1]), yb[i:i + 1]).backward()
+        grads= [p.grad.detach() for p in params]
+        total = torch.sqrt(sum((g * g).sum() for g in grads))
+        scale = min(1.0, clip / (total.item() + 1e-6))
+        for a, g in zip(accum, grads):
+            a += g * scale
+    b = xb.shape[0]
+    with torch.no_grad():
+        for p, a in zip(params, accum):
+            noise = torch.normal(0.0, noise_mult * clip, size=a.shape, device=a.device)
+            p -= lr * (a + noise) / b</code></pre><p>The cost is real and should be stated plainly. Clipping biases the update towards the majority of the data, so rare subgroups lose the most accuracy — DP and fairness pull against each other. Noise per coordinate scales as , so useful privacy budgets force very large batches and many steps, and compute goes up several-fold; the per-example gradient requirement breaks batch normalisation, which must be swapped for group normalisation. At single-digit on rich tabular or text data, expect a visible utility drop; at in the tens the guarantee is weak in theory but still kills verbatim memorisation in practice, which is often the actual objective. DP fine-tuning of a model pretrained on public data is far cheaper in utility than DP pretraining, and is the usual deployment shape.</p><p>548</p></section><section id="page-549"><small>Page 549</small><p>Chapter 22. Responsible Machine Learning</p><p>Federated learning keeps raw examples on device and ships updates instead. It removes the central raw-data store and its breach surface, and shortens retention. It does not by itself give privacy: an update is a function of the data and is invertible, as gradient inversion shows. Secure aggregation fixes the honest-but-curious server by having devices add pairwise-cancelling masks so the server can decrypt only the sum over a cohort, never an individual update. Federated learning plus secure aggregation plus user-level DP noise on the aggregate is the full stack; each layer costs bandwidth, dropout handling, and utility. Attack What the adversary needs Primary defence Cost of the defence Membership in‐ ference Query access with scores Close the generalisation gap; DP-SGD; return coarse outputs Accuracy loss on rare subgroups; compute overhead Model inversion White-box weights or gradients Do not release weights; secure aggreg‐ ation; DP noise Blocks on-device and open- weights distribution</p><p>Attribute infer‐ ence Partial record plus query access Drop the correlated feature; DP Utility loss if the feature was pre‐ dictive</p><p>Training-data ex‐ traction Sampling access to a gen‐ erative model Deduplication; output filters against corpus; DP fine-tuning Preprocessing cost; filter latency and false positives</p><p>Adversarial eva‐ sion Input control at inference Adversarial training; sanitisation; ensembles; detection Clean-accuracy drop; training cost; still incomplete</p><p>Poisoning and backdoors Write access to a data source Provenance; anomaly screening; trusted holdout Slower data intake; screening in‐ frastructure Model extraction High-volume API access Rate limits; output truncation; water‐ marking Friction for legitimate heavy users</p><h2 id="regulation-as-an-architectural-constraint-669">Regulation as an architectural constraint</h2><p>Treat each obligation as an engineering requirement with a design consequence.</p><p>Right to erasure. Deleting a row from the warehouse does not delete its influence on a trained model. Three responses exist. Retraining from a cleaned corpus is exact and expensive, so teams batch deletions into the regular retraining cadence and publish a deletion service-level objective such as thirty days. Approximate unlearning — influence-function corrections, or sharded training where each shard is retrainable independ‐ ently so only the affected shard is redone — bounds cost but gives a weaker guarantee. The pragmatic policy most teams adopt is: delete from the serving store and all feature stores immediately, suppress the record at inference, and let the next scheduled retrain remove model influence, with a documented justification. Design for it by keeping stable record identifiers in your training snapshots; a corpus you cannot filter by user is a corpus you cannot comply with.</p><p>Purpose limitation. Data collected for one purpose cannot be silently reused for another. Consequence: consent scope becomes a column, joins are filtered on it, and lineage from feature to source is a hard requirement rather than documentation.</p><p>Automated decision-making. Where a decision has legal or similarly significant effect, rules commonly require meaningful information about the logic, a human review path and a contest mechanism. Consequence: log the exact model version, feature vector and score for every decision, so an explanation can be regenerated months later; build the reviewer queue and give reviewers something they can actually act on; and ensure the human is a decision-maker, not a rubber stamp.</p><p>549</p></section><section id="page-550"><small>Page 550</small><p>Chapter 22. Responsible Machine Learning</p><p>Sector regulation. Medical devices, credit, employment and insurance each add their own validation, adverse- action notice and record-keeping duties. The engineering consequence is release velocity: a model class under sector regulation gets a formal validation package and a slower cadence, so plan the roadmap around it.</p><h2 id="adversarial-robustness-670">Adversarial robustness</h2><p>Adversarial examples are inputs perturbed imperceptibly to flip the prediction. The reason is close to linear. Take a first-order expansion of the loss around for a perturbation : Maximise the increase subject to a bound on every coordinate. The maximiser aligns each coordinate with the sign of the gradient, giving the fast gradient sign method and a loss increase of . The sum has terms, so in high dimension a per-pixel change too small to see produces a large change in the logit. Projected gradient descent iterates this with small steps and re-projection into the ball, and is the standard strong white-box attack.</p><pre class="fde-code"><code>def pgd_attack(model, x: Tensor, y: Tensor, loss_fn, eps: float = 0.03,
+               step: float = 0.007, iters: int = 10) -&gt; Tensor:
+    x_adv= (x + torch.empty_like(x).uniform_(-eps, eps)).clamp(0, 1).detach()
+    for
+        _
+          in range(iters):
+        x_adv.requires_grad_(True)
+        grad= torch.autograd.grad(loss_fn(model(x_adv), y), x_adv)[0]
+        x_adv= x_adv.detach() + step * grad.sign()
+        x_adv= (x + (x_adv- x).clamp(-eps, eps)).clamp(0, 1).detach()
+    return x_adv</code></pre><p>The threat model decides everything. White-box means the adversary has weights and gradients — assume it whenever the model ships to a device or is open-weighted. Black-box means query access only; attacks then use finite-difference gradient estimates, or transfer from a surrogate the attacker trained themselves, which works well because decision boundaries of models trained on similar data align. Always state the perturbation budget, the attacker&#x27;s query limit and their knowledge before claiming robustness.</p><p>In production the interesting adversaries are economic, not academic. A fraud ring probes the scoring boundary with cheap transactions until it finds the amount and merchant pattern that scores below threshold, then scales. Spammers substitute homoglyphs, embed text in images, and split banned words. Here the per‐ turbation is not norm-bounded at all; it is anything the attacker can do while retaining the payoff, which is the real constraint. Defences that work in this setting are different: shorten the retraining loop so the boundary moves faster than the attacker can map it, use features the attacker cannot cheaply control such as device and account age, add rate limits that raise probing cost, and never expose the score.</p><p>Defences, honestly assessed. Adversarial training — generate PGD examples inside the training loop and min‐ imise loss on them — is the only method that has repeatedly survived adaptive evaluation, and it costs a multiple of training compute and several points of clean accuracy. Input sanitisation such as JPEG compres‐ sion, quantisation or normalisation defeats weak attacks and fails against attackers who differentiate through the transform. Ensembles raise cost but transfer attacks often hit all members. Detection of off-manifold in‐ puts is useful as a rate-limiting signal, less so as a hard gate. Robustness is unsolved: most published defences were broken by stronger adaptive attacks, so the correct posture is defence in depth plus monitoring, not a claim of immunity.</p><p>550</p></section><section id="page-551"><small>Page 551</small><p>Chapter 22. Responsible Machine Learning</p><p>Interview probe. A vendor claims their defence gives 95 percent robust accuracy. What do you ask? Strong an‐ swer. Which threat model and budget; whether the evaluation used an adaptive attack designed against this specific defence rather than transferred FGSM; whether gradients are obfuscated, which shows up as a black-box attack beating the white-box attack or as accuracy not going to zero as the budget grows; and what the clean accuracy cost is. Red flag. Candidate accepts a robustness number with no threat model, or proposes gradient masking as a defence.</p><h2 id="poisoning-backdoors-and-model-extraction-671">Poisoning, backdoors and model extraction</h2><p>Poisoning manipulates training data to degrade the model; a backdoor is the targeted form, where the model behaves normally except on inputs carrying a trigger, which it maps to the attacker&#x27;s chosen label. The mechanism is straightforward: gradient descent fits whatever correlation exists, and a trigger that perfectly predicts a label is the easiest feature in the dataset, so a small fraction of poisoned examples suffices. Exposure follows from where data comes from — user-generated content, feedback loops that ingest their own predic‐ tions, scraped corpora, labels from an outsourced vendor, and third-party pretrained checkpoints are all attacker-writable in principle. Defences: provenance so every training row has a traceable source that can be revoked wholesale; anomaly detection on training data, including clustering activations to find a suspiciously tight cluster spanning one label, and per-source loss statistics; rate-limiting how much any single account can contribute; and a trusted evaluation set curated by your own team and never sourced from the same pipeline, since a backdoored model looks perfect on a poisoned holdout.</p><p>Model extraction clones a model by querying it. With confidence vectors the attacker gets far more informa‐ tion per query than a label, so distillation into a student converges in a number of queries that can be small relative to the cost of collecting the original labels. Defences are partial: rate limiting and cost per query, returning top-k labels or rounded scores, detecting query distributions that look like a synthetic grid rather than organic traffic, and watermarking — training the model to produce a specific response on a secret trigger set, so a suspected clone can be tested. Watermarking gives evidence for a legal claim after the fact; it prevents nothing.</p><h2 id="safety-for-generative-models-672">Safety for generative models</h2><p>Two failure modes dominate. Harmful output: content that assists violence or abuse, harasses, or targets minors. Confident factual error: the model states an invented citation, dosage or legal deadline in fluent prose, which is more dangerous than a visible failure precisely because it is well formed. Mitigation is layered because no single layer holds.</p><p>•</p><p>•</p><p>• Training-time alignment — SFT on refusals and calibrated hedging, then RLHF or DPO against a preference model — moves the base rate but is bypassable by distribution shift and jailbreaks. Input and output classifiers run beside the model: an input classifier catches known attack patterns, an output classifier catches harmful completions the model produced anyway. Cheap, retrainable within hours of a new attack, and the layer you actually operate. Budget for their latency and their false-positive cost on legitimate users. System-level constraints do the heavy lifting: restrict the deployment to a narrow domain, ground answers in retrieved documents and refuse when retrieval returns nothing, require citation, and put a human in the loop for consequential outputs. Chapter 15 covers tool and agent security, including prompt injection through retrieved content and permission scoping for actions; do not conflate output safety with the authority an agent holds.</p><p>551</p></section><section id="page-552"><small>Page 552</small><p>Chapter 22. Responsible Machine Learning</p><h2 id="building-the-practice-into-the-workflow-673">Building the practice into the workflow</h2><p>Make the process proportionate. A risk assessment at design time, sized to impact: who is affected, what the worst plausible error is, whether the data is personal or special-category, whether decisions are automated and significant. Low-impact models get a one-page record; high-impact models get a review gate before launch, with fairness metrics, a privacy attack evaluation, a robustness evaluation against a stated threat model, and documented limitations. Red teaming before launch: a team incentivised to break the system, with adversar‐ ies drawn from outside the building team, and findings tracked as bugs with severities. An incident path that a stranger can follow at three in the morning: how a harm is reported, who triages, the kill switch or fallback to a previous model version or to rules, the user-notification decision, and a blameless post-mortem whose actions land in the backlog. The single best predictor of whether this works is whether the rollback is tested, not whether the document exists.</p><p>Interview probe. You find that your production language model reproduces a customer&#x27;s support transcript ver‐ batim when prompted with the first line. What do you do in the first hour and in the first month? Strong answer. First hour: quantify — how many transcripts, triggered how easily; block with an output filter matching against the corpus and rate-limit the exposing endpoint; open an incident and notify privacy and legal because this is likely a reportable disclosure. First month: deduplicate the corpus, remove the transcript class or scrub it, retrain, add a memorisation canary suite to the release gate — insert unique canary strings at known repetition counts and measure extraction rate — and consider DP fine-tuning on the sensitive slice. Red flag. Candidate proposes a prompt instructing the model not to reveal training data. Prompts are not a control against memorisation.</p><h2 id="ten-interview-questions-on-privacy-security-and-safety-674">Ten interview questions on privacy, security and safety</h2><p>Q. What exactly does -differential privacy promise? That the output distribution of training changes by at most a multiplicative factor, plus an additive , when any single record is added or removed. It bounds every inference an adversary can make about that record&#x27;s presence, regardless of side information. It does not protect facts true of the population, and it says nothing about correctness or fairness.</p><p>Q. Why is DP-SGD&#x27;s clipping per example rather than per batch?</p><p>Sensitivity is defined over the change caused by one record. Clipping the batch gradient bounds nothing about an individual, because a single extreme example can still dominate the direction. Per-example clipping caps each record&#x27;s contribution at , which is what calibrates the noise scale. Q. Federated learning means the data never leaves the device, so it is private. Correct?</p><p>No. The update leaves the device and is a function of the data; gradient inversion can reconstruct inputs from small batches. Federated learning removes the central raw store; secure aggregation hides individual updates from the server; only DP noise on the aggregate bounds what the released model reveals.</p><p>Q. How would you satisfy a deletion request for data already baked into a model?</p><p>Delete from the warehouse, feature store and any caches immediately; suppress the record at serving; schedule model influence removal at the next retrain within a published window; use sharded training or influence-based unlearning if the window must be shorter. Keep record identifiers in training snapshots so the corpus is filterable at all.</p><p>Q. Why do adversarial examples exist even for well-generalising models?</p><p>Because the model is locally near-linear in a very high-dimensional input space. A bounded per-coordinate perturbation aligned with the gradient sign changes the loss by the sum of absolute partial derivatives across</p><p>552</p></section><section id="page-553"><small>Page 553</small><p>Chapter 22. Responsible Machine Learning</p><p>all coordinates, which is large even when each coordinate moves imperceptibly. It is a property of the geometry, not a bug in the fit.</p><p>Q. Distinguish evasion from poisoning.</p><p>Evasion happens at inference on a fixed model: craft an input that is misclassified. Poisoning happens at training: modify data so the learned model is wrong in a way that persists. Evasion is fixed by robustness and by moving the boundary quickly; poisoning is fixed by data provenance and screening.</p><p>Q. How do you detect a backdoor in a checkpoint you did not train?</p><p>Evaluate on your own trusted set, then look for triggers: cluster penultimate activations per class and look for a tight secondary cluster, search for small input patches that flip predictions across many inputs, and check for classes with anomalously high confidence. If provenance is unverifiable, treat the checkpoint as untrusted and fine-tune on data you control while keeping it out of high-impact paths.</p><p>Q. Your API returns full softmax probabilities. What is the risk and what is the fix?</p><p>Probabilities amplify membership inference and make extraction cheap per query. Return top-k labels, round or omit scores, add rate limits and per-account query budgets, and monitor for synthetic query distributions. Weigh this against the legitimate consumers who need calibrated scores; give them a separate authenticated path.</p><p>Q. Which memorisation signal would you monitor in a release gate for a generative model?</p><p>Canary extraction: insert unique synthetic strings at controlled repetition counts into the corpus, then after training measure how often greedy or sampled continuations reproduce them, and how much lower their loss is than a reference model&#x27;s. It gives a monotone, comparable number across releases without needing real personal data.</p><p>Q. Privacy and fairness sometimes conflict. Give a concrete example.</p><p>DP-SGD&#x27;s clipping and noise disproportionately erase the gradient signal of small subgroups, so accuracy drops most where data is scarcest. Auditing fairness also requires demographic labels that privacy work would rather not collect. Both tensions are resolved by explicit decisions with stated trade-offs, not by pretending one constraint dominates.</p><h2 id="chapter-22-checklist-675">Chapter 22 checklist</h2><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>•</p><p>• Membership inference, model inversion, attribute inference and training-data extraction are the four privacy attacks; overfitting, small data, high capacity and repeated rare records raise all of them. Memorisation of rare sequences is the mechanism behind extraction, so deduplication is a privacy control and not just a data-quality chore. Differential privacy bounds how much one record changes the output distribution by ; DP-SGD deliv‐ ers it via per-example gradient clipping plus calibrated Gaussian noise. State DP&#x27;s cost honestly: compute overhead, no batch normalisation, and accuracy loss concentrated on rare subgroups. Federated learning removes the central raw store; only secure aggregation hides individual updates and only DP bounds what the model reveals. Right to erasure means a filterable corpus, immediate serving-side suppression and a published retrain window; purpose limitation means consent scope is a column. Adversarial examples follow from local linearity in high dimension: the sign-of-gradient perturbation raises loss by the sum of absolute partials.</p><p>553</p></section><section id="page-554"><small>Page 554</small><p>•</p><p>•</p><p>•</p><p>•</p><p>• Chapter 22. Responsible Machine Learning</p><p>Always state the threat model — white-box or black-box, perturbation budget, query limit — before claiming robustness; adaptive evaluation or nothing. Production adversaries are economically motivated, so shorten the retraining loop, use features they cannot control, and never expose the score. Poisoning and backdoors are countered by provenance, training-data anomaly detection and a trusted holdout your own team curated. Model extraction is slowed by rate limits and coarse outputs; watermarking gives after-the-fact evidence, not prevention. Generative safety is layered: training-time alignment, input and output classifiers, and system-level constraints, with red teaming and a tested rollback before launch.</p><p>554</p></section><footer><a href="../chapter-21-deployment-monitoring-and-the-model-lifecycle/">← Previous chapter</a><a href="../chapter-23-infrastructure-platforms-and-cost/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

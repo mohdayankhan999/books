@@ -1,947 +1,279 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 5. Hashing</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 5. Hashing</h1><a href="../../The-Coding-Interview-Guide.pdf#page=123">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#what-hashing-buys-you-181">What hashing buys you</a><a href="#the-internals-to-the-depth-you-will-be-probed-182">The internals, to the depth you will be probed</a><a href="#what-can-be-a-key-183">What can be a key</a><a href="#key-design-is-the-actual-skill-184">Key design is the actual skill</a><a href="#grouping-anagrams-sorted-string-versus-count-tuple-185">Grouping anagrams: sorted string versus count tuple</a><a href="#grouping-points-by-slope-the-precision-problem-186">Grouping points by slope: the precision problem</a><a href="#grouping-by-a-derived-invariant-187">Grouping by a derived invariant</a><a href="#sets-membership-deduplication-and-set-algebra-188">Sets: membership, deduplication and set algebra</a><a href="#counting-with-a-frequency-map-189">Counting with a frequency map</a><a href="#the-complement-pattern-190">The complement pattern</a><a href="#prefix-sum-plus-hash-map-191">Prefix sum plus hash map</a><a href="#when-a-hash-map-is-the-wrong-answer-192">When a hash map is the wrong answer</a><a href="#hashing-problems-193">Hashing problems</a><a href="#p1-two-sum-easy-194">P1. Two sum — Easy</a><a href="#p2-contains-a-duplicate-easy-195">P2. Contains a duplicate — Easy</a><a href="#p3-build-a-note-from-magazine-letters-easy-196">P3. Build a note from magazine letters — Easy</a><a href="#p4-intersection-of-two-arrays-easy-197">P4. Intersection of two arrays — Easy</a><a href="#p5-group-anagrams-medium-198">P5. Group anagrams — Medium</a><a href="#p6-isomorphic-strings-and-word-pattern-medium-199">P6. Isomorphic strings and word pattern — Medium</a><a href="#p7-top-k-frequent-elements-medium-200">P7. Top k frequent elements — Medium</a><a href="#p8-subarray-sum-equals-k-medium-201">P8. Subarray sum equals k — Medium</a><a href="#p9-longest-subarray-summing-to-zero-medium-202">P9. Longest subarray summing to zero — Medium</a><a href="#p10-count-subarrays-with-sum-divisible-by-k-medium-203">P10. Count subarrays with sum divisible by k — Medium</a><a href="#p11-four-sum-count-across-two-pairs-of-arrays-medium-204">P11. Four sum count across two pairs of arrays — Medium</a><a href="#p12-longest-consecutive-sequence-medium-205">P12. Longest consecutive sequence — Medium</a><a href="#p13-insert-delete-and-get-random-in-constant-time-medium-206">P13. Insert, delete and get random in constant time — Medium</a><a href="#p14-maximum-points-on-a-line-hard-207">P14. Maximum points on a line — Hard</a><a href="#six-questions-an-interviewer-will-ask-about-hashing-208">Six questions an interviewer will ask about hashing</a><a href="#chapter-5-checklist-209">Chapter 5 checklist</a></nav></details></aside><article><section id="page-123"><small>Page 123</small><p>Chapter 5. Hashing
-Chapter 5. Hashing
-This chapter gives you the single highest-leverage tool in the book: the hash map, the hash set, and the habit
-of designing a key so that a nested scan collapses into one pass. Something in this chapter appears in roughly
-half of all coding rounds, either as the whole answer or as the inner move inside a sliding window, a graph
-traversal or a dynamic programming memo. Part a covers the mental model, the internals an interviewer
-actually probes, key design, counting, the complement pattern and prefix sum plus hash map; part b works the
-problem set. Deliberately excluded: implementing a production hash table, perfect hashing, cuckoo hashing,
-consistent hashing and bloom filters, none of which show up in a coding round — consistent hashing belongs
-to the system design interview and is out of scope for this book.
-</p><h3 id="what-hashing-buys-you-181">What hashing buys you</h3><p>
-A hash map converts a scan into a lookup. That single sentence is the whole value proposition, and it is the
-reason so many interview answers have the shape &quot;brute force is O(n^2) because for every element I search
-the rest of the array; instead I remember what I have seen in a hash map and each search becomes O(1)&quot;.
-Learn to hear the trigger. Any of the following phrases in a problem statement should make you reach for a
-hash map before you reach for anything else:
-•
-•
-•
-•
-•
-&quot;has this appeared before&quot;, &quot;is there a duplicate&quot;, &quot;does the array contain&quot;
-&quot;group these&quot;, &quot;bucket these by&quot;, &quot;which ones are equivalent&quot;
-&quot;how many times does each&quot;, &quot;the most frequent&quot;, &quot;the first non-repeating&quot;
-&quot;does a pair or subarray exist that sums to a target&quot;
-&quot;map this to that&quot;, &quot;look up by identifier&quot;
-The cost is memory: you are trading O(n) extra space for a factor of n in time. Interviewers expect you to say
-that trade out loud rather than pretend it is free.
-Question Brute force With a hash structure
-Does the array contain a duplicate O(n^2) compare all pairs O(n) time, O(n) space with a set
-Does a pair sum to a target O(n^2) O(n) with a seen-map of complements
-Group anagrams O(n^2 m) compare each pair O(n m log m) by canonical key
-Count subarrays with a given sum O(n^2) all subarrays O(n) prefix sum plus map
-Intersection of two lists O(n m) O(n + m)
-First non-repeating character O(n^2) two passes, O(n)
-Interview probe. You said the hash map makes this O(n). Where did the O(n^2) go? Strong answer. The outer
-loop is unchanged — one pass over n elements. The inner linear search over &quot;everything I have already looked
-at&quot; is replaced by one dictionary lookup, which is O(1) on average. I paid O(n) memory for the map. Red flag.
-Candidate says &quot;dictionaries are fast&quot; without identifying which loop disappeared. They have memorised a
-solution, not a transformation.
-123</p></section><section id="page-124"><small>Page 124</small><p>Chapter 5. Hashing
-</p><h3 id="the-internals-to-the-depth-you-will-be-probed-182">The internals, to the depth you will be probed</h3><p>
-You will not be asked to write a hash table in a coding round. You will be asked three or four questions about
-how one works, usually as a sanity check that your O(1) claim is not superstition. Know exactly this much.
-A hash function maps a key to an integer, and that integer is reduced modulo the number of buckets to pick a
-slot in a backing array. Equal keys must hash equal; unequal keys may collide.
-Collision resolution comes in two flavours. Chaining stores a small list — or, for large chains in some imple‐
-mentations, a balanced tree — in each bucket, and a lookup scans that bucket&#x27;s chain. Open addressing stores
-entries directly in the array and, on collision, probes for the next free slot; linear probing steps by one, and
-Python&#x27;s dict uses a perturbed probe sequence. Open addressing is more cache-friendly and has no per-entry
-pointer overhead; chaining degrades more gracefully as the table fills.
-The load factor is entries divided by buckets. When it crosses a threshold — around 0.75 for a chaining table
-like Java&#x27;s HashMap, around two-thirds for Python&#x27;s dict — the table allocates a larger array and rehashes
-every entry. A single insert can therefore cost O(n), but that cost is spread across the n cheap inserts that led
-to it, so insertion is O(1) amortised. That word is what the interviewer is fishing for.
-Operation Average Worst case Note
-Lookup O(1) O(n) Worst case is every key in one bucket
-Insert O(1) amortised O(n) Resize rehashes everything
-Delete O(1) O(n) Open addressing needs tombstones
-Iterate all O(n) O(n) Order is insertion order in Python 3.7+
-The worst case is real but narrow. It requires many keys that hash to the same bucket. That happens when an
-adversary can choose your keys and can predict your hash function — the classic hash-flooding denial of
-service against web servers that key a map on request parameters. Modern runtimes defend with randomised
-hash seeds per process, and Java additionally converts long chains into red-black trees so a flooded bucket
-degrades to O(log n) rather than O(n). Note also that Python&#x27;s integer hash is the identity for small integers,
-so a crafted set of multiples of the table size can collide badly; this is a curiosity, not something you code
-around.
-In an interview, this is a discussion point, not a design constraint. Say &quot;average O(1), worst case O(n) if
-everything collides, which needs adversarial keys and is not a concern here&quot;, then move on. Do not volunteer a
-custom hash function unless the interviewer asks for one.
-Interview probe. Your solution is O(n) on average. Can you give me a worst case where it is O(n^2)? Strong an‐
-swer. Yes — if every key collides into one bucket, each lookup is O(n) and the total is O(n^2). Constructing such
-input requires knowing the hash seed, which is randomised per process in Python and Java, so it is not reachable
-from ordinary data. If the input were attacker-controlled I would use a keyed hash or a balanced tree map for a
-guaranteed O(log n). Red flag. Candidate insists hash maps are O(1) worst case, or cannot name what would
-have to be true for the worst case to happen.
-</p><h3 id="what-can-be-a-key-183">What can be a key</h3><p>
-A key must be hashable, which in practice means immutable and comparable by value. Its hash must not
-change while it sits in the map, because the map located it by that hash and will never find it again if it moves.
-•
-Usable directly: int, str, bytes, float (with care), bool, None, tuple of hashables, frozenset.
-124</p></section><section id="page-125"><small>Page 125</small><p>Chapter 5. Hashing
-•
-Not usable: list, dict, set, and any mutable object without an explicit __hash__.
-That gives you three constructions you will use constantly.
-Tuples as composite keys. When identity is &quot;these several fields together&quot;, make a tuple:
-counts[(row, col)] += 1, or seen[(char, parity)]. This is the idiomatic replacement for nesting diction‐
-aries inside dictionaries, and it is what you should write on a whiteboard because it reads in one line.
-Convert a list to a tuple. A list cannot be a key. tuple(row) can. For a grid of rows, tuple(tuple(r) for r
-in grid) gives a hashable snapshot — that is how you memoise a board state in backtracking.
-frozenset for an unordered composite key. When the key is a set of things and order must not matter,
-frozenset({&quot;a&quot;, &quot;b&quot;}) equals frozenset({&quot;b&quot;, &quot;a&quot;}). Use it for undirected edges keyed by endpoints, or
-for &quot;the set of distinct characters in this window&quot;.
-The generalisation of all three is the canonical signature: a deterministic function from an object to a key
-such that two objects should be grouped exactly when their signatures are equal. Once you have such a
-function, &quot;group these things&quot; is one pass — build the signature, append to groups[signature]. Sorted char‐
-acters, a count tuple, a lowercased and stripped string, a reduced fraction: each is a canonical signature for a
-different notion of equivalence.
-Interview probe. Why can a list not be a dictionary key, when a tuple can? Strong answer. A dictionary finds an
-entry by its hash. A list is mutable, so its hash would change when the list is mutated, and the entry would
-become unreachable — Python therefore refuses to define __hash__ for lists. A tuple of immutable elements has
-a stable hash, so it is safe. If I need a list as a key I convert it to a tuple, or to a canonical string if the elements are
-simple. Red flag. Candidate uses str(my_list) as a key without noticing that it collides between [1, 22] and
-[12, 2] under a sloppy separator, or that it is far slower than a tuple.
-</p><h3 id="key-design-is-the-actual-skill-184">Key design is the actual skill</h3><p>
-Choosing the right key is where interviews are won. Three worked examples cover most of what gets asked.
-</p><h3 id="grouping-anagrams-sorted-string-versus-count-tuple-185">Grouping anagrams: sorted string versus count tuple</h3><p>
-Two words are anagrams when their multisets of letters agree. Brute force compares every pair, O(n^2 m) for
-n words of length m. The insight is that a multiset has a canonical form, so grouping is a single pass.
-from collections import defaultdict
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 5. Hashing</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 5. Hashing</h1><a href="../../The-Coding-Interview-Guide.pdf#page=123">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a data-depth="1" href="#what-hashing-buys-you-181">What hashing buys you</a><a data-depth="1" href="#the-internals-to-the-depth-you-will-be-probed-182">The internals, to the depth you will be probed</a><a data-depth="1" href="#what-can-be-a-key-183">What can be a key</a><a data-depth="1" href="#key-design-is-the-actual-skill-184">Key design is the actual skill</a><a data-depth="2" href="#grouping-anagrams-sorted-string-versus-count-tuple-185">Grouping anagrams: sorted string versus count tuple</a><a data-depth="2" href="#grouping-points-by-slope-the-precision-problem-186">Grouping points by slope: the precision problem</a><a data-depth="2" href="#grouping-by-a-derived-invariant-187">Grouping by a derived invariant</a><a data-depth="1" href="#sets-membership-deduplication-and-set-algebra-188">Sets: membership, deduplication and set algebra</a><a data-depth="1" href="#counting-with-a-frequency-map-189">Counting with a frequency map</a><a data-depth="1" href="#the-complement-pattern-190">The complement pattern</a><a data-depth="1" href="#prefix-sum-plus-hash-map-191">Prefix sum plus hash map</a><a data-depth="1" href="#when-a-hash-map-is-the-wrong-answer-192">When a hash map is the wrong answer</a><a data-depth="1" href="#hashing-problems-193">Hashing problems</a><a data-depth="2" href="#p1-two-sum-easy-194">P1. Two sum — Easy</a><a data-depth="2" href="#p2-contains-a-duplicate-easy-195">P2. Contains a duplicate — Easy</a><a data-depth="2" href="#p3-build-a-note-from-magazine-letters-easy-196">P3. Build a note from magazine letters — Easy</a><a data-depth="2" href="#p4-intersection-of-two-arrays-easy-197">P4. Intersection of two arrays — Easy</a><a data-depth="2" href="#p5-group-anagrams-medium-198">P5. Group anagrams — Medium</a><a data-depth="2" href="#p6-isomorphic-strings-and-word-pattern-medium-199">P6. Isomorphic strings and word pattern — Medium</a><a data-depth="2" href="#p7-top-k-frequent-elements-medium-200">P7. Top k frequent elements — Medium</a><a data-depth="2" href="#p8-subarray-sum-equals-k-medium-201">P8. Subarray sum equals k — Medium</a><a data-depth="2" href="#p9-longest-subarray-summing-to-zero-medium-202">P9. Longest subarray summing to zero — Medium</a><a data-depth="2" href="#p10-count-subarrays-with-sum-divisible-by-k-medium-203">P10. Count subarrays with sum divisible by k — Medium</a><a data-depth="2" href="#p11-four-sum-count-across-two-pairs-of-arrays-medium-204">P11. Four sum count across two pairs of arrays — Medium</a><a data-depth="2" href="#p12-longest-consecutive-sequence-medium-205">P12. Longest consecutive sequence — Medium</a><a data-depth="2" href="#p13-insert-delete-and-get-random-in-constant-time-medium-206">P13. Insert, delete and get random in constant time — Medium</a><a data-depth="2" href="#p14-maximum-points-on-a-line-hard-207">P14. Maximum points on a line — Hard</a><a data-depth="1" href="#six-questions-an-interviewer-will-ask-about-hashing-208">Six questions an interviewer will ask about hashing</a><a data-depth="1" href="#chapter-5-checklist-209">Chapter 5 checklist</a></nav></details></aside><article><section id="page-123"><small>Page 123</small><p>Chapter 5. Hashing</p><p>Chapter 5. Hashing</p><p>This chapter gives you the single highest-leverage tool in the book: the hash map, the hash set, and the habit of designing a key so that a nested scan collapses into one pass. Something in this chapter appears in roughly half of all coding rounds, either as the whole answer or as the inner move inside a sliding window, a graph traversal or a dynamic programming memo. Part a covers the mental model, the internals an interviewer actually probes, key design, counting, the complement pattern and prefix sum plus hash map; part b works the problem set. Deliberately excluded: implementing a production hash table, perfect hashing, cuckoo hashing, consistent hashing and bloom filters, none of which show up in a coding round — consistent hashing belongs to the system design interview and is out of scope for this book.</p><h2 id="what-hashing-buys-you-181">What hashing buys you</h2><p>A hash map converts a scan into a lookup. That single sentence is the whole value proposition, and it is the reason so many interview answers have the shape &quot;brute force is O(n^2) because for every element I search the rest of the array; instead I remember what I have seen in a hash map and each search becomes O(1)&quot;.</p><p>Learn to hear the trigger. Any of the following phrases in a problem statement should make you reach for a hash map before you reach for anything else:</p><p>• • • • • &quot;has this appeared before&quot;, &quot;is there a duplicate&quot;, &quot;does the array contain&quot; &quot;group these&quot;, &quot;bucket these by&quot;, &quot;which ones are equivalent&quot; &quot;how many times does each&quot;, &quot;the most frequent&quot;, &quot;the first non-repeating&quot; &quot;does a pair or subarray exist that sums to a target&quot; &quot;map this to that&quot;, &quot;look up by identifier&quot;</p><p>The cost is memory: you are trading O(n) extra space for a factor of n in time. Interviewers expect you to say that trade out loud rather than pretend it is free. Question Brute force With a hash structure Does the array contain a duplicate O(n^2) compare all pairs O(n) time, O(n) space with a set Does a pair sum to a target O(n^2) O(n) with a seen-map of complements Group anagrams O(n^2 m) compare each pair O(n m log m) by canonical key Count subarrays with a given sum O(n^2) all subarrays O(n) prefix sum plus map Intersection of two lists O(n m) O(n + m) First non-repeating character O(n^2) two passes, O(n) Interview probe. You said the hash map makes this O(n). Where did the O(n^2) go? Strong answer. The outer loop is unchanged — one pass over n elements. The inner linear search over &quot;everything I have already looked at&quot; is replaced by one dictionary lookup, which is O(1) on average. I paid O(n) memory for the map. Red flag. Candidate says &quot;dictionaries are fast&quot; without identifying which loop disappeared. They have memorised a solution, not a transformation.</p><p>123</p></section><section id="page-124"><small>Page 124</small><p>Chapter 5. Hashing</p><h2 id="the-internals-to-the-depth-you-will-be-probed-182">The internals, to the depth you will be probed</h2><p>You will not be asked to write a hash table in a coding round. You will be asked three or four questions about how one works, usually as a sanity check that your O(1) claim is not superstition. Know exactly this much.</p><p>A hash function maps a key to an integer, and that integer is reduced modulo the number of buckets to pick a slot in a backing array. Equal keys must hash equal; unequal keys may collide.</p><p>Collision resolution comes in two flavours. Chaining stores a small list — or, for large chains in some imple‐ mentations, a balanced tree — in each bucket, and a lookup scans that bucket&#x27;s chain. Open addressing stores entries directly in the array and, on collision, probes for the next free slot; linear probing steps by one, and Python&#x27;s dict uses a perturbed probe sequence. Open addressing is more cache-friendly and has no per-entry pointer overhead; chaining degrades more gracefully as the table fills.</p><p>The load factor is entries divided by buckets. When it crosses a threshold — around 0.75 for a chaining table like Java&#x27;s HashMap, around two-thirds for Python&#x27;s dict — the table allocates a larger array and rehashes every entry. A single insert can therefore cost O(n), but that cost is spread across the n cheap inserts that led to it, so insertion is O(1) amortised. That word is what the interviewer is fishing for. Operation Average Worst case Note Lookup O(1) O(n) Worst case is every key in one bucket Insert O(1) amortised O(n) Resize rehashes everything Delete O(1) O(n) Open addressing needs tombstones Iterate all O(n) O(n) Order is insertion order in Python 3.7+ The worst case is real but narrow. It requires many keys that hash to the same bucket. That happens when an adversary can choose your keys and can predict your hash function — the classic hash-flooding denial of service against web servers that key a map on request parameters. Modern runtimes defend with randomised hash seeds per process, and Java additionally converts long chains into red-black trees so a flooded bucket degrades to O(log n) rather than O(n). Note also that Python&#x27;s integer hash is the identity for small integers, so a crafted set of multiples of the table size can collide badly; this is a curiosity, not something you code around.</p><p>In an interview, this is a discussion point, not a design constraint. Say &quot;average O(1), worst case O(n) if everything collides, which needs adversarial keys and is not a concern here&quot;, then move on. Do not volunteer a custom hash function unless the interviewer asks for one.</p><p>Interview probe. Your solution is O(n) on average. Can you give me a worst case where it is O(n^2)? Strong an‐ swer. Yes — if every key collides into one bucket, each lookup is O(n) and the total is O(n^2). Constructing such input requires knowing the hash seed, which is randomised per process in Python and Java, so it is not reachable from ordinary data. If the input were attacker-controlled I would use a keyed hash or a balanced tree map for a guaranteed O(log n). Red flag. Candidate insists hash maps are O(1) worst case, or cannot name what would have to be true for the worst case to happen.</p><h2 id="what-can-be-a-key-183">What can be a key</h2><p>A key must be hashable, which in practice means immutable and comparable by value. Its hash must not change while it sits in the map, because the map located it by that hash and will never find it again if it moves.</p><p>• Usable directly: int, str, bytes, float (with care), bool, None, tuple of hashables, frozenset.</p><p>124</p></section><section id="page-125"><small>Page 125</small><p>Chapter 5. Hashing</p><p>• Not usable: list, dict, set, and any mutable object without an explicit __hash__.</p><p>That gives you three constructions you will use constantly.</p><p>Tuples as composite keys. When identity is &quot;these several fields together&quot;, make a tuple: counts[(row, col)] += 1, or seen[(char, parity)]. This is the idiomatic replacement for nesting diction‐ aries inside dictionaries, and it is what you should write on a whiteboard because it reads in one line.</p><p>Convert a list to a tuple. A list cannot be a key. tuple(row) can. For a grid of rows, tuple(tuple(r) for r in grid) gives a hashable snapshot — that is how you memoise a board state in backtracking.</p><p>frozenset for an unordered composite key. When the key is a set of things and order must not matter, frozenset({&quot;a&quot;, &quot;b&quot;}) equals frozenset({&quot;b&quot;, &quot;a&quot;}). Use it for undirected edges keyed by endpoints, or for &quot;the set of distinct characters in this window&quot;.</p><p>The generalisation of all three is the canonical signature: a deterministic function from an object to a key such that two objects should be grouped exactly when their signatures are equal. Once you have such a function, &quot;group these things&quot; is one pass — build the signature, append to groups[signature]. Sorted char‐ acters, a count tuple, a lowercased and stripped string, a reduced fraction: each is a canonical signature for a different notion of equivalence.</p><p>Interview probe. Why can a list not be a dictionary key, when a tuple can? Strong answer. A dictionary finds an entry by its hash. A list is mutable, so its hash would change when the list is mutated, and the entry would become unreachable — Python therefore refuses to define __hash__ for lists. A tuple of immutable elements has a stable hash, so it is safe. If I need a list as a key I convert it to a tuple, or to a canonical string if the elements are simple. Red flag. Candidate uses str(my_list) as a key without noticing that it collides between [1, 22] and [12, 2] under a sloppy separator, or that it is far slower than a tuple.</p><h2 id="key-design-is-the-actual-skill-184">Key design is the actual skill</h2><p>Choosing the right key is where interviews are won. Three worked examples cover most of what gets asked.</p><h3 id="grouping-anagrams-sorted-string-versus-count-tuple-185">Grouping anagrams: sorted string versus count tuple</h3><p>Two words are anagrams when their multisets of letters agree. Brute force compares every pair, O(n^2 m) for n words of length m. The insight is that a multiset has a canonical form, so grouping is a single pass.</p><pre class="fde-code"><code>from collections import defaultdict
+
 def group_by_sorted(words: list[str]) -&gt; list[list[str]]:
-&quot;&quot;&quot;Group anagrams using the sorted characters as the key.&quot;&quot;&quot;
-groups: defaultdict[str, list[str]] = defaultdict(list)
-for word in words:
-groups[&quot;&quot;
-.join(sorted(word))].append(word)
-return list(groups.values())
+    &quot;&quot;&quot;Group anagrams using the sorted characters as the key.&quot;&quot;&quot;
+    groups: defaultdict[str, list[str]] = defaultdict(list)
+    for word in words:
+        groups[&quot;&quot;
+                 .join(sorted(word))].append(word)
+    return list(groups.values())
+
 def group_by_counts(words: list[str]) -&gt; list[list[str]]:
-&quot;&quot;&quot;Group anagrams using a 26-length count tuple as the key.&quot;&quot;&quot;
-groups: defaultdict[tuple[int, ...], list[str]] = defaultdict(list)
-for word in words:
-counts = [0] * 26
-for ch in word:
-counts[ord(ch) - ord(&quot;a&quot;)] += 1
-groups[tuple(counts)].append(word)
-return list(groups.values())
-125</p></section><section id="page-126"><small>Page 126</small><p>Chapter 5. Hashing
-if __name__ == &quot;__main__&quot;:
-assert group_by_sorted([]) == []
-assert group_by_sorted([&quot;a&quot;]) == [[&quot;a&quot;]]
-assert sorted(map(sorted, group_by_counts([&quot;eat&quot;, &quot;tea&quot;, &quot;tan&quot;, &quot;ate&quot;]))) == [
-[&quot;ate&quot;, &quot;eat&quot;, &quot;tea&quot;],
-[&quot;tan&quot;],
-]
-The sorted key costs O(m log m) per word and one short string. The count key costs O(m + A) per word
-where A is the alphabet size, but the key is always a 26-tuple, so hashing it is 26 integer operations regardless
-of m. The count tuple wins when words are long and the alphabet is small; the sorted key wins when words
-are short, when the alphabet is Unicode, and when you want one readable line. Say the trade out loud and
-write the sorted version unless the constraints push you the other way.
-</p><h3 id="grouping-points-by-slope-the-precision-problem-186">Grouping points by slope: the precision problem</h3><p>
-For &quot;the most points on a line through a fixed origin point&quot;, the natural key is the slope. Written as a float,
-dy / dx is wrong twice over: vertical lines divide by zero, and two collinear pairs can produce slopes that
-differ in the last bit, so they land in different buckets. The fix is a reduced fraction: divide dy and dx by their
-greatest common divisor and normalise the sign, then use the pair as the key.
-from collections import defaultdict
+    &quot;&quot;&quot;Group anagrams using a 26-length count tuple as the key.&quot;&quot;&quot;
+    groups: defaultdict[tuple[int, ...], list[str]] = defaultdict(list)
+    for word in words:
+        counts = [0] * 26
+        for ch in word:
+            counts[ord(ch) - ord(&quot;a&quot;)] += 1
+        groups[tuple(counts)].append(word)
+    return list(groups.values())</code></pre><p>125</p></section><section id="page-126"><small>Page 126</small><p>Chapter 5. Hashing</p><pre class="fde-code"><code>if __name__ == &quot;__main__&quot;:
+    assert group_by_sorted([]) == []
+    assert group_by_sorted([&quot;a&quot;]) == [[&quot;a&quot;]]
+    assert sorted(map(sorted, group_by_counts([&quot;eat&quot;, &quot;tea&quot;, &quot;tan&quot;, &quot;ate&quot;]))) == [
+        [&quot;ate&quot;, &quot;eat&quot;, &quot;tea&quot;],
+        [&quot;tan&quot;],
+    ]</code></pre><p>The sorted key costs O(m log m) per word and one short string. The count key costs O(m + A) per word where A is the alphabet size, but the key is always a 26-tuple, so hashing it is 26 integer operations regardless of m. The count tuple wins when words are long and the alphabet is small; the sorted key wins when words are short, when the alphabet is Unicode, and when you want one readable line. Say the trade out loud and write the sorted version unless the constraints push you the other way.</p><h3 id="grouping-points-by-slope-the-precision-problem-186">Grouping points by slope: the precision problem</h3><p>For &quot;the most points on a line through a fixed origin point&quot;, the natural key is the slope. Written as a float, dy / dx is wrong twice over: vertical lines divide by zero, and two collinear pairs can produce slopes that differ in the last bit, so they land in different buckets. The fix is a reduced fraction: divide dy and dx by their greatest common divisor and normalise the sign, then use the pair as the key.</p><pre class="fde-code"><code>from collections import defaultdict
 from math import gcd
+
 def max_points_through(origin: tuple[int, int], others: list[tuple[int, int]]) -&gt; int:
-&quot;&quot;&quot;Largest number of the given points that are collinear with origin.&quot;&quot;&quot;
-if not others:
-return 1
-slopes: defaultdict[tuple[int, int], int] = defaultdict(int)
-for x, y in others:
-dx, dy= x- origin[0], y- origin[1]
-if dx == 0 and dy== 0:
-continue
-g = gcd(abs(dx), abs(dy))
-dx, dy= dx // g, dy // g
-if dx &lt; 0 or (dx == 0 and dy &lt; 0):
-dx, dy= -dx,
--dy
-slopes[(dx, dy)] += 1
-return 1 + max(slopes.values(), default=0)
+    &quot;&quot;&quot;Largest number of the given points that are collinear with origin.&quot;&quot;&quot;
+    if not others:
+        return 1
+    slopes: defaultdict[tuple[int, int], int] = defaultdict(int)
+    for x, y in others:
+        dx, dy= x- origin[0], y- origin[1]
+        if dx == 0 and dy== 0:
+            continue
+        g = gcd(abs(dx), abs(dy))
+        dx, dy= dx // g, dy // g
+        if dx &lt; 0 or (dx == 0 and dy &lt; 0):
+            dx, dy= -dx,
+                          -dy
+        slopes[(dx, dy)] += 1
+    return 1 + max(slopes.values(), default=0)
+
 if __name__ == &quot;__main__&quot;:
-assert max_points_through((0, 0), []) == 1
-assert max_points_through((0, 0), [(1, 1), (2, 2), (3, 4)]) == 3
-assert max_points_through((0, 0), [(0, 1), (0, 5)]) == 3
-Two normalisations matter and candidates routinely miss the second. Dividing by the gcd makes (2, 4) and
-(1, 2) the same key. Fixing the sign makes (1, 2) and (-1, -2) the same key, which they must be because
-slope is direction-agnostic. Vertical lines fall out for free as (0, 1).
-</p><h3 id="grouping-by-a-derived-invariant-187">Grouping by a derived invariant</h3><p>
-Generalise: the key does not have to be the data, it has to be the invariant that makes two items equivalent.
-Once you see the invariant, the grouping is a one-liner.
-126</p></section><section id="page-127"><small>Page 127</small><p>Chapter 5. Hashing
-Question Invariant used as key Trade-off
-Group anagrams sorted characters O(m log m) per word, simple
-Group anagrams, long words 26-length count tuple fixed-size key, alphabet-bound
-Collinear points reduced fraction dy over dx exact, needs gcd and sign fix
-Pairs at a fixed difference value - k seen before direction matters, scan twice or check both
-Arithmetic triples value with index parity needs care with duplicates
-Points at a fixed ratio reduced fraction of the pair integers only, floats are unsafe
-Isomorphic strings pattern of first-occurrence indices one pass, both directions must be checked
-Board states in search tuple of tuples copies the state, O(cells) per key
-Equivalent sets frozenset of members order-free, drops duplicates
-The last column is the interview content. A key that is exact but expensive, and a key that is cheap but lossy,
-are both defensible; not knowing which one you picked is not.
-</p><h3 id="sets-membership-deduplication-and-set-algebra-188">Sets: membership, deduplication and set algebra</h3><p>
-A set is a hash map without values. Reach for it for three things: membership, deduplication, and set al‐
-gebra — &amp; for intersection, | for union, - for difference, ^ for symmetric difference, all linear in the sizes in‐
-volved.
-The single most common performance bug in interview code is testing membership against a list inside a loop.
-x in some_list is O(n); x in some_set is O(1). Convert once, outside the loop.
-def common_words(document: list[str], vocabulary: list[str]) -&gt; list[str]:
-&quot;&quot;&quot;Words of the document that are in the vocabulary, order preserved, no repeats.&quot;&quot;&quot;
-allowed = set(vocabulary) # build the set once
-emitted: set[str] = set()
-result: list[str] = []
-for word in document:
-if word in allowed and word not in emitted:
-emitted.add(word)
-result.append(word)
-return result
+    assert max_points_through((0, 0), []) == 1
+    assert max_points_through((0, 0), [(1, 1), (2, 2), (3, 4)]) == 3
+    assert max_points_through((0, 0), [(0, 1), (0, 5)]) == 3</code></pre><p>Two normalisations matter and candidates routinely miss the second. Dividing by the gcd makes (2, 4) and (1, 2) the same key. Fixing the sign makes (1, 2) and (-1, -2) the same key, which they must be because slope is direction-agnostic. Vertical lines fall out for free as (0, 1).</p><h3 id="grouping-by-a-derived-invariant-187">Grouping by a derived invariant</h3><p>Generalise: the key does not have to be the data, it has to be the invariant that makes two items equivalent. Once you see the invariant, the grouping is a one-liner.</p><p>126</p></section><section id="page-127"><small>Page 127</small><p>Chapter 5. Hashing Question Invariant used as key Trade-off Group anagrams sorted characters O(m log m) per word, simple Group anagrams, long words 26-length count tuple fixed-size key, alphabet-bound Collinear points reduced fraction dy over dx exact, needs gcd and sign fix Pairs at a fixed difference value - k seen before direction matters, scan twice or check both Arithmetic triples value with index parity needs care with duplicates Points at a fixed ratio reduced fraction of the pair integers only, floats are unsafe Isomorphic strings pattern of first-occurrence indices one pass, both directions must be checked Board states in search tuple of tuples copies the state, O(cells) per key Equivalent sets frozenset of members order-free, drops duplicates The last column is the interview content. A key that is exact but expensive, and a key that is cheap but lossy, are both defensible; not knowing which one you picked is not.</p><h2 id="sets-membership-deduplication-and-set-algebra-188">Sets: membership, deduplication and set algebra</h2><p>A set is a hash map without values. Reach for it for three things: membership, deduplication, and set al‐ gebra — &amp; for intersection, | for union, - for difference, ^ for symmetric difference, all linear in the sizes in‐ volved.</p><p>The single most common performance bug in interview code is testing membership against a list inside a loop. x in some_list is O(n); x in some_set is O(1). Convert once, outside the loop.</p><pre class="fde-code"><code>def common_words(document: list[str], vocabulary: list[str]) -&gt; list[str]:
+    &quot;&quot;&quot;Words of the document that are in the vocabulary, order preserved, no repeats.&quot;&quot;&quot;</code></pre><p>allowed = set(vocabulary) # build the set once</p><pre class="fde-code"><code>    emitted: set[str] = set()
+    result: list[str] = []
+    for word in document:
+        if word in allowed and word not in emitted:
+            emitted.add(word)
+            result.append(word)
+    return result
+
 if __name__ == &quot;__main__&quot;:
-assert common_words([], [&quot;a&quot;]) == []
-assert common_words([&quot;a&quot;, &quot;b&quot;, &quot;a&quot;], [&quot;a&quot;]) == [&quot;a&quot;]
-Note the second set. When the problem says &quot;distinct&quot; or &quot;without duplicates&quot; but also &quot;preserve order&quot;, the
-answer is a list for the output plus a set for the has-been-seen test. Do not sort, and do not scan the output list.
-</p><h3 id="counting-with-a-frequency-map-189">Counting with a frequency map</h3><p>
-collections.Counter is a frequency map with batteries. Build it in one pass, O(n) time and O(k) space for
-k distinct keys. Three follow-on moves cover almost every counting question.
-127</p></section><section id="page-128"><small>Page 128</small><p>Chapter 5. Hashing
-Find the extreme by value. max(counts, key=counts.get) gives the most frequent key in O(k). For the top
-m, counts.most_common(m) uses a heap and is O(k log m); full sorting is O(k log k) and is fine when k is
-small. Say which you chose.
-Bucket by count. Invert the map: build a list indexed by frequency, where entry f holds the keys occurring f
-times. Since no frequency exceeds n, this is an array of size n + 1, and walking it from the top gives the top
-m frequent elements in O(n) total, beating the heap. This is bucket sort applied to counts and it is the answer
-interviewers want when they push back on O(k log m).
-Compare two frequency maps. Equality of two Counters is anagram testing. Subtraction gives what is
-missing. A running count difference plus a &quot;number of keys currently mismatched&quot; integer is the core of the
-sliding window permutation problems, where you keep a single counter of unsatisfied characters instead of
-comparing whole maps each step.
-from collections import Counter
+    assert common_words([], [&quot;a&quot;]) == []
+    assert common_words([&quot;a&quot;, &quot;b&quot;, &quot;a&quot;], [&quot;a&quot;]) == [&quot;a&quot;]</code></pre><p>Note the second set. When the problem says &quot;distinct&quot; or &quot;without duplicates&quot; but also &quot;preserve order&quot;, the answer is a list for the output plus a set for the has-been-seen test. Do not sort, and do not scan the output list.</p><h2 id="counting-with-a-frequency-map-189">Counting with a frequency map</h2><p>collections.Counter is a frequency map with batteries. Build it in one pass, O(n) time and O(k) space for k distinct keys. Three follow-on moves cover almost every counting question.</p><p>127</p></section><section id="page-128"><small>Page 128</small><p>Chapter 5. Hashing</p><p>Find the extreme by value. max(counts, key=counts.get) gives the most frequent key in O(k). For the top m, counts.most_common(m) uses a heap and is O(k log m); full sorting is O(k log k) and is fine when k is small. Say which you chose.</p><p>Bucket by count. Invert the map: build a list indexed by frequency, where entry f holds the keys occurring f times. Since no frequency exceeds n, this is an array of size n + 1, and walking it from the top gives the top m frequent elements in O(n) total, beating the heap. This is bucket sort applied to counts and it is the answer interviewers want when they push back on O(k log m).</p><p>Compare two frequency maps. Equality of two Counters is anagram testing. Subtraction gives what is missing. A running count difference plus a &quot;number of keys currently mismatched&quot; integer is the core of the sliding window permutation problems, where you keep a single counter of unsatisfied characters instead of comparing whole maps each step.</p><pre class="fde-code"><code>from collections import Counter
+
 def top_k_frequent(nums: list[int], k: int) -&gt; list[int]:
-&quot;&quot;&quot;Top k elements by frequency, using bucket-by-count for O(n).&quot;&quot;&quot;
-if not nums or k &lt;= 0:
-return []
-counts = Counter(nums)
-buckets: list[list[int]] = [[] for
-_
-in range(len(nums) + 1)]
-for value, freq in counts.items():
-buckets[freq].append(value)
-result: list[int] = []
-for freq in range(len(nums), 0,
--1):
-for value in buckets[freq]:
-result.append(value)
-if len(result) == k:
-return result
-return result
+    &quot;&quot;&quot;Top k elements by frequency, using bucket-by-count for O(n).&quot;&quot;&quot;
+    if not nums or k &lt;= 0:
+        return []
+    counts = Counter(nums)
+    buckets: list[list[int]] = [[] for
+                                       _
+                                         in range(len(nums) + 1)]
+    for value, freq in counts.items():
+        buckets[freq].append(value)
+    result: list[int] = []
+    for freq in range(len(nums), 0,
+                                    -1):
+        for value in buckets[freq]:
+            result.append(value)
+            if len(result) == k:
+                return result
+    return result
+
 if __name__ == &quot;__main__&quot;:
-assert top_k_frequent([], 3) == []
-assert top_k_frequent([1], 1) == [1]
-assert set(top_k_frequent([1, 1, 1, 2, 2, 3], 2)) == {1, 2}
-</p><h3 id="the-complement-pattern-190">The complement pattern</h3><p>
-Here is the idea that generalises furthest in this chapter. While scanning, do not ask &quot;which later element pairs
-with this one&quot; — ask &quot;has the value that would complete the answer already been seen&quot;. The scan direc‐
-tion turns a search into a lookup because everything you might need is already in the map.
-Derive it on pair sum. Brute force checks all pairs for nums[i] + nums[j] == target, which is O(n^2). Fix j
-and rearrange: the partner you need is exactly target - nums[j], a value you can compute rather than
-search for. So walk left to right, and at each element look up its complement among the elements already
-stored. Store after looking up, and you never pair an element with itself.
-128</p></section><section id="page-129"><small>Page 129</small><p>Chapter 5. Hashing
-read next value v
-compute need equals
-target minus v
-is need in seen
-yes
-no
-answer found - return
-index of need and
-current index
-store v in seen with its
-index
-Figure 5.1 — The complement pattern
-def two_sum(nums: list[int], target: int) -&gt; tuple[int, int] | None:
-&quot;&quot;&quot;Indices of two values summing to target, or None.&quot;&quot;&quot;
-seen: dict[int, int] = {}
-for index, value in enumerate(nums):
-need = target- value
-if need in seen:
-return seen[need], index
-seen[value] = index # store after the lookup
-return None
+    assert top_k_frequent([], 3) == []
+    assert top_k_frequent([1], 1) == [1]
+    assert set(top_k_frequent([1, 1, 1, 2, 2, 3], 2)) == {1, 2}</code></pre><h2 id="the-complement-pattern-190">The complement pattern</h2><p>Here is the idea that generalises furthest in this chapter. While scanning, do not ask &quot;which later element pairs with this one&quot; — ask &quot;has the value that would complete the answer already been seen&quot;. The scan direc‐ tion turns a search into a lookup because everything you might need is already in the map.</p><p>Derive it on pair sum. Brute force checks all pairs for nums[i] + nums[j] == target, which is O(n^2). Fix j and rearrange: the partner you need is exactly target - nums[j], a value you can compute rather than search for. So walk left to right, and at each element look up its complement among the elements already stored. Store after looking up, and you never pair an element with itself.</p><p>128</p></section><section id="page-129"><small>Page 129</small><p>Chapter 5. Hashing</p><p>read next value v</p><p>compute need equals target minus v</p><p>is need in seen</p><p>yes no</p><p>answer found - return index of need and current index store v in seen with its index</p><p>Figure 5.1 — The complement pattern</p><pre class="fde-code"><code>def two_sum(nums: list[int], target: int) -&gt; tuple[int, int] | None:
+    &quot;&quot;&quot;Indices of two values summing to target, or None.&quot;&quot;&quot;
+    seen: dict[int, int] = {}
+    for index, value in enumerate(nums):
+        need = target- value
+        if need in seen:
+            return seen[need], index</code></pre><p>seen[value] = index # store after the lookup</p><pre class="fde-code"><code>    return None
+
 if __name__ == &quot;__main__&quot;:
-assert two_sum([], 5) is None
-assert two_sum([5], 5) is None
-assert two_sum([2, 7, 11, 15], 9) == (0, 1)
-assert two_sum([3, 3], 6) == (0, 1)
-Now name it. The complement pattern is: define a function of the current element that names the thing
-you need, then look it up in a map of what you have already processed. The family is large, and the only
-thing that changes is the complement function.
-Question Complement of the current element
-Pair with a given sum target - value
-Pair with a given difference value - k and value + k
-Subarray with a given sum prefix - target
-Subarray sum divisible by k prefix remainder equal to the current remainder
-Longest subarray with equal counts previous index with the same running balance
-Character seen before in a window last index of this character
-Complementary bitmask required mask of missing bits
-129</p></section><section id="page-130"><small>Page 130</small><p>Chapter 5. Hashing
-Every one of those is one pass, O(n) time, O(n) space. Recognising the family is more valuable than
-remembering any member of it.
-</p><h3 id="prefix-sum-plus-hash-map-191">Prefix sum plus hash map</h3><p>
-Compose the complement pattern with prefix sums and you get the standard answer to every &quot;count or find
-subarrays whose sum is X&quot; question. State the invariant precisely, because vagueness here is where the bugs
-live.
-Let P[i] be the sum of the first i elements, so P[0] = 0. The sum of the half-open range from i to j is
-P[j] - P[i]. A subarray ending at j has sum target exactly when P[i] = P[j] - target for some
-i &lt;= j. So scan, maintain the running prefix, and keep a map from prefix value to how many times it has
-occurred; at each step add the count of prefix - target.
-The initialisation is the classic bug. The map must start as {0: 1}, the zero-sum sentinel, standing for the
-empty prefix before the array begins. Without it you miss every subarray that starts at index 0, because those
-need P[i] = 0 with i = 0 and nothing has yet recorded that prefix. If instead you want the longest such
-subarray, store the first index at which each prefix appeared and initialise with {0: -1}.
-from collections import defaultdict
+    assert two_sum([], 5) is None
+    assert two_sum([5], 5) is None
+    assert two_sum([2, 7, 11, 15], 9) == (0, 1)
+    assert two_sum([3, 3], 6) == (0, 1)</code></pre><p>Now name it. The complement pattern is: define a function of the current element that names the thing you need, then look it up in a map of what you have already processed. The family is large, and the only thing that changes is the complement function. Question Complement of the current element Pair with a given sum target - value Pair with a given difference value - k and value + k Subarray with a given sum prefix - target Subarray sum divisible by k prefix remainder equal to the current remainder Longest subarray with equal counts previous index with the same running balance Character seen before in a window last index of this character Complementary bitmask required mask of missing bits 129</p></section><section id="page-130"><small>Page 130</small><p>Chapter 5. Hashing</p><p>Every one of those is one pass, O(n) time, O(n) space. Recognising the family is more valuable than remembering any member of it.</p><h2 id="prefix-sum-plus-hash-map-191">Prefix sum plus hash map</h2><p>Compose the complement pattern with prefix sums and you get the standard answer to every &quot;count or find subarrays whose sum is X&quot; question. State the invariant precisely, because vagueness here is where the bugs live.</p><p>Let P[i] be the sum of the first i elements, so P[0] = 0. The sum of the half-open range from i to j is P[j] - P[i]. A subarray ending at j has sum target exactly when P[i] = P[j] - target for some i &lt;= j. So scan, maintain the running prefix, and keep a map from prefix value to how many times it has occurred; at each step add the count of prefix - target.</p><p>The initialisation is the classic bug. The map must start as {0: 1}, the zero-sum sentinel, standing for the empty prefix before the array begins. Without it you miss every subarray that starts at index 0, because those need P[i] = 0 with i = 0 and nothing has yet recorded that prefix. If instead you want the longest such subarray, store the first index at which each prefix appeared and initialise with {0: -1}.</p><pre class="fde-code"><code>from collections import defaultdict
+
 def count_subarrays_with_sum(nums: list[int], target: int) -&gt; int:
-&quot;&quot;&quot;Number of contiguous subarrays summing to target. Works with negatives.&quot;&quot;&quot;
-seen: defaultdict[int, int] = defaultdict(int)
-seen[0] = 1 # the zero-sum sentinel
-prefix= 0
-total = 0
-for value in nums:
-prefix += value
-total += seen[prefix- target]
-seen[prefix] += 1
-return total
+    &quot;&quot;&quot;Number of contiguous subarrays summing to target. Works with negatives.&quot;&quot;&quot;
+    seen: defaultdict[int, int] = defaultdict(int)</code></pre><p>seen[0] = 1 # the zero-sum sentinel</p><pre class="fde-code"><code>    prefix= 0
+    total = 0
+    for value in nums:
+        prefix += value
+        total += seen[prefix- target]
+        seen[prefix] += 1
+    return total
+
 if __name__ == &quot;__main__&quot;:
-assert count_subarrays_with_sum([], 0) == 0
-assert count_subarrays_with_sum([3], 3) == 1
-assert count_subarrays_with_sum([1, 1, 1], 2) == 2
-assert count_subarrays_with_sum([1,
--1, 0], 0) == 3
-Trace nums = [1, 1, 1], target = 2.
-Step value prefix needed prefix matches added map after
-start — 0 — 0 {0: 1}
-1 1 1 -1 0 {0: 1, 1: 1}
-2 1 2 0 1 {0: 1, 1: 1, 2: 1}
-3 1 3 1 1 {0: 1, 1: 1, 2: 1, 3: 1}
-Total 2. Note that this works with negative numbers, which is precisely why it is not a sliding window: a
-window needs the sum to be monotonic in the window&#x27;s width, and negatives break that. If the array is
-guaranteed non-negative, a sliding window solves the same question in O(1) space and is the better answer;
-say which assumption you are relying on. Part b works the members of this family.
-130</p></section><section id="page-131"><small>Page 131</small><p>Chapter 5. Hashing
-</p><h3 id="when-a-hash-map-is-the-wrong-answer-192">When a hash map is the wrong answer</h3><p>
-A hash map is the default, not the universal answer. Four situations where reaching for one is a mistake, and
-what to reach for instead.
-Order matters. A hash map has no order beyond insertion order, and even that is a Python implementation
-guarantee you should not lean on in another language. If you need &quot;the smallest key greater than x&quot;, &quot;keys in
-sorted order&quot; or &quot;the k-th smallest&quot;, you want a balanced tree map — TreeMap in Java, std::map in C++, a
-sorted container or a heap in Python. Chapter 12 covers heaps.
-Range queries. &quot;Sum of values with keys between a and b&quot;, or &quot;how many values are less than x&quot;, cannot be
-answered from a hash map without touching every key. That is a prefix sum, a sorted array with binary search,
-or a Fenwick tree.
-Memory is constrained. A Python dict costs on the order of 50 to 100 bytes per entry once you count the
-object headers of the keys. At tens of millions of entries this matters, and an interviewer who mentions a
-memory limit is inviting you to use a sorted array, a bitset, or two pointers over sorted input instead.
-The keys are a small dense integer range. This is the most commonly missed one. If keys are characters a to
-z, digits, ASCII bytes, or indices 0 to n - 1, use a fixed-size list. counts = [0] * 26 is faster, smaller and
-simpler than a dict, needs no hashing, and iterates in a defined order for free. Interviewers notice when a
-candidate reaches for Counter on a lowercase-only string and then has to sort the keys to compare two
-counts.
-Interview probe. The input is lowercase letters only. Would you still use a dictionary? Strong answer. No — I
-would use a 26-length list indexed by ord(ch) - ord(&#x27;a&#x27;). It is O(1) per access with no hashing, the space is a
-constant 26 rather than proportional to the distinct characters, and comparing two of them is a direct list
-comparison. I would use a dictionary if the alphabet were Unicode or unknown. Red flag. Candidate cannot say
-what &quot;dense integer keys&quot; means, or claims the dict is asymptotically better. Both are O(1); the array wins on
-constants and simplicity.
-</p><h3 id="hashing-problems-193">Hashing problems</h3><p>
-Fourteen problems, rising in difficulty. Three of them share one template — prefix sum plus a hash map — and
-that template is written once, in P8. Two more share the complement template from P1. When a slicker
-solution exists but an interviewer expects the plainer one, the plainer one is the solution shown and the
-difference is stated.
-Assume from collections import Counter, defaultdict and from math import gcd where used.
-</p><h3 id="p1-two-sum-easy-194">P1. Two sum — Easy</h3><p>
-Pattern. Hash map complement lookup
-Frequency. Very common · every large technology company, phone screens and warm-ups
-Problem. Given nums: list[int] and target: int, return the indices of two distinct positions whose values
-sum to target, or None. Values may be negative and may repeat; assume at most one answer exists.
-Brute force. Two nested loops over all n(n-1)/2 pairs: O(n^2) time, O(1) space. Sorting then two pointers is
-O(n log n) but destroys the original indices.
-Insight. You do not need to search for a pair. Fix the second element and the first is determined: target - x.
-A hash map turns &quot;have I already seen that exact value&quot; into O(1).
-131</p></section><section id="page-132"><small>Page 132</small><p>Chapter 5. Hashing
-Solution.
-def two_sum(nums: list[int], target: int) -&gt; tuple[int, int] | None:
-seen: dict[int, int] = {}
-for i, x in enumerate(nums):
-j= seen.get(target- x)
-if j is not None:
-return j, i
-seen[x] = i
-return None
-Complexity. Time O(n), space O(n). The map dominates space; the single pass dominates time.
-Edge cases. Fewer than two elements; target equal to 2 * x where x occurs once — the &quot;check before in‐
-sert&quot; order is what prevents a value pairing with itself.
-Follow-ups.
-•
-•
-•
-Input is sorted: use two pointers from both ends for O(n) time and O(1) space. Say this out loud — the
-sorted variant is a two-pointer problem, not a hashing problem.
-Return all distinct pairs: count with a Counter, walk keys in sorted order, and handle x == target - x by
-requiring a count of at least two.
-Return all index pairs including duplicates: store a list of indices per value.
-def all_two_sum_pairs(nums: list[int], target: int) -&gt; list[tuple[int, int]]:
-freq= Counter(nums)
-out: list[tuple[int, int]] = []
-for x in sorted(freq):
-y = target- x
-if y &lt; x:
-continue
-if y == x:
-if freq[x] &gt;= 2:
-out.append((x, x))
-elif y in freq:
-out.append((x, y))
-return out
-</p><h3 id="p2-contains-a-duplicate-easy-195">P2. Contains a duplicate — Easy</h3><p>
-Pattern. Set membership
-Frequency. Very common · warm-up at all archetypes
-Problem. Return True if any value appears at least twice in nums.
-Brute force. Compare all pairs: O(n^2). Sorting and scanning adjacent pairs is O(n log n) time, O(1) extra
-space if the sort is in place.
-Insight. You only need membership, not order or counts, so a set answers it in one pass — and you can return
-early, which the sort cannot.
-Solution.
-def has_duplicate(nums: list[int]) -&gt; bool:
-seen: set[int] = set()
-for x in nums:
-if x in seen:
-return True
-132</p></section><section id="page-133"><small>Page 133</small><p>Chapter 5. Hashing
-seen.add(x)
-return False
-Complexity. Time O(n), space O(n). Early exit makes the expected cost far below n on adversarially duplic‐
-ate-heavy input.
-Edge cases. Empty and single-element lists return False.
-Follow-ups.
-•
-•
-Duplicate within distance k: keep a set holding only the last k values and evict as you advance. This is the
-hash-set-in-a-window idea; Chapter 13 develops windows with frequency maps properly.
-Duplicate within value distance t as well as index distance k: bucket values by t + 1 and check
-neighbouring buckets. This appears at a minority of companies and is safe to skip on a first pass.
-def duplicate_within_k(nums: list[int], k: int) -&gt; bool:
-if k &lt;= 0:
-return False
-window: set[int] = set()
-for i, x in enumerate(nums):
-if i &gt; k:
-window.discard(nums[i- k- 1])
-if x in window:
-return True
-window.add(x)
-return False
-</p><h3 id="p3-build-a-note-from-magazine-letters-easy-196">P3. Build a note from magazine letters — Easy</h3><p>
-Pattern. Frequency map containment
-Frequency. Common · retail, consumer, phone screens
-Problem. Given note and magazine, decide whether note can be assembled using letters of magazine, each
-magazine letter used at most once.
-Brute force. For each character of the note, scan the magazine for an unused copy and mark it: O(len(note)
-* len(magazine)).
-Insight. Order is irrelevant; only multiplicities matter. The question is multiset containment, which is one
-comparison per distinct character.
-Solution.
-def can_build(note: str, magazine: str) -&gt; bool:
-have = Counter(magazine)
-for ch, needed in Counter(note).items():
-if have[ch] &lt; needed:
-return False
-return True
-Complexity. Time O(n + m), space O(k) for k distinct characters — O(1) for a fixed alphabet.
-Edge cases. Empty note is always buildable; empty magazine with a non-empty note is not; case sensitivity
-and whitespace must be clarified.
-Follow-ups.
-•
-Whole family: valid anagram is the same code with equality instead of containment; &quot;can string A be a
-subsequence-free rearrangement of part of B&quot; is the same containment test.
-133</p></section><section id="page-134"><small>Page 134</small><p>•
-Chapter 5. Hashing
-Stream of magazines, fixed note: decrement a need map and track how many characters still have a
-positive deficit, so each update is O(1).
-</p><h3 id="p4-intersection-of-two-arrays-easy-197">P4. Intersection of two arrays — Easy</h3><p>
-Pattern. Set membership
-Frequency. Common · infrastructure, data platforms
-Problem. Return the distinct values present in both a and b, in any order.
-Brute force. For each element of a scan b: O(n * m).
-Insight. Hash the smaller array and stream the larger one past it. Which array you hash is the whole answer to
-the memory follow-up.
-Solution.
-def intersection(a: list[int], b: list[int]) -&gt; list[int]:
-if not a or not b:
-return []
-small, large= (a, b) if len(a) &lt;= len(b) else (b, a)
-probe= set(small)
-return list({x for x in large if x in probe})
-Complexity. Time O(n + m), space O(min(n, m)). Space is bounded by the smaller input, which is the point.
-Edge cases. Either side empty; duplicates within one side must not be emitted twice.
-Follow-ups.
-•
-One array is far larger: hash the small one, stream the large one from disk. Nothing changes but the choice
-above.
-•
-•
-Neither fits in memory: sort both externally and merge — the classic answer — or hash-partition both by
-hash(key) % p and intersect partition by partition, which is what a distributed join does.
-Duplicates should be kept with multiplicity: use a Counter on the smaller side and decrement as you
-match.
-Interview probe. Your intersection is O(n + m). Why is external sort-merge, at O(n log n), the better production
-answer when the inputs are terabytes? Strong answer. The hash side must fit in memory. Once it does not, the
-hash table spills and each probe costs a random disk seek, while sort-merge is sequential I/O throughout. Hash-
-partitioning restores the win because each partition&#x27;s build side fits again. Red flag. Candidate insists hashing is
-always faster because it is O(1) per lookup, without ever asking how large the inputs are.
-</p><h3 id="p5-group-anagrams-medium-198">P5. Group anagrams — Medium</h3><p>
-Pattern. Canonical key hashing
-Frequency. Very common · every archetype
-Problem. Given words: list[str], partition them into groups of mutual anagrams. Return the groups in any
-order.
-Brute force. Compare every pair with a character-count check: O(n^2 * L) for n words of length up to L.
-Insight. Anagram equivalence needs a canonical form — one representative per equivalence class — and
-then it is just a group-by. Sorted letters is that canonical form.
-Solution.
-134</p></section><section id="page-135"><small>Page 135</small><p>Chapter 5. Hashing
-def group_anagrams(words: list[str]) -&gt; list[list[str]]:
-groups: dict[tuple[str, ...], list[str]] = defaultdict(list)
-for w in words:
-groups[tuple(sorted(w))].append(w)
-return list(groups.values())
-Complexity. Time O(n * L log L), space O(n * L). The per-word sort dominates.
-Edge cases. Empty input; empty strings group together; unicode or mixed case must be clarified before you
-pick the key.
-Follow-ups.
-•
-•
-•
-Beat the sort: use a 26-length count vector as the key, giving O(n * L). Interviewers accept the sorted key
-as the expected answer; offer the count key as the optimisation and only write it if asked, since it is more
-code for a constant-factor-plus-log win.
-Streaming words: emit group ids incrementally by assigning each new key the next id.
-Group by &quot;same multiset of digits&quot; or &quot;same case-folded skeleton&quot;: identical template, different canonical
-key.
-</p><h3 id="p6-isomorphic-strings-and-word-pattern-medium-199">P6. Isomorphic strings and word pattern — Medium</h3><p>
-Pattern. Bidirectional map consistency
-Frequency. Common · consumer, enterprise, phone screens
-Problem. Two sequences are isomorphic if there is a one-to-one mapping from the symbols of the first onto
-the symbols of the second that transforms one into the other, position by position. Solve it for two strings and
-for a pattern string against a sentence of words.
-Brute force. Try all mappings: factorial and not worth stating beyond naming it as impossible.
-Insight. A single dictionary only guarantees a function, not an injection. &quot;foo&quot; against &quot;bar&quot; fails the for‐
-ward check, but &quot;bar&quot; against &quot;foo&quot; passes it — b and r both map to o. You need both directions, so keep
-two maps and require agreement in each.
-Solution.
-from typing import Hashable, Sequence
+    assert count_subarrays_with_sum([], 0) == 0
+    assert count_subarrays_with_sum([3], 3) == 1
+    assert count_subarrays_with_sum([1, 1, 1], 2) == 2
+    assert count_subarrays_with_sum([1,
+                                        -1, 0], 0) == 3</code></pre><p>Trace nums = [1, 1, 1], target = 2. Step value prefix needed prefix matches added map after start — 0 — 0 {0: 1} 1 1 1 -1 0 {0: 1, 1: 1} 2 1 2 0 1 {0: 1, 1: 1, 2: 1} 3 1 3 1 1 {0: 1, 1: 1, 2: 1, 3: 1} Total 2. Note that this works with negative numbers, which is precisely why it is not a sliding window: a window needs the sum to be monotonic in the window&#x27;s width, and negatives break that. If the array is guaranteed non-negative, a sliding window solves the same question in O(1) space and is the better answer; say which assumption you are relying on. Part b works the members of this family.</p><p>130</p></section><section id="page-131"><small>Page 131</small><p>Chapter 5. Hashing</p><h2 id="when-a-hash-map-is-the-wrong-answer-192">When a hash map is the wrong answer</h2><p>A hash map is the default, not the universal answer. Four situations where reaching for one is a mistake, and what to reach for instead.</p><p>Order matters. A hash map has no order beyond insertion order, and even that is a Python implementation guarantee you should not lean on in another language. If you need &quot;the smallest key greater than x&quot;, &quot;keys in sorted order&quot; or &quot;the k-th smallest&quot;, you want a balanced tree map — TreeMap in Java, std::map in C++, a sorted container or a heap in Python. Chapter 12 covers heaps.</p><p>Range queries. &quot;Sum of values with keys between a and b&quot;, or &quot;how many values are less than x&quot;, cannot be answered from a hash map without touching every key. That is a prefix sum, a sorted array with binary search, or a Fenwick tree.</p><p>Memory is constrained. A Python dict costs on the order of 50 to 100 bytes per entry once you count the object headers of the keys. At tens of millions of entries this matters, and an interviewer who mentions a memory limit is inviting you to use a sorted array, a bitset, or two pointers over sorted input instead.</p><p>The keys are a small dense integer range. This is the most commonly missed one. If keys are characters a to z, digits, ASCII bytes, or indices 0 to n - 1, use a fixed-size list. counts = [0] * 26 is faster, smaller and simpler than a dict, needs no hashing, and iterates in a defined order for free. Interviewers notice when a candidate reaches for Counter on a lowercase-only string and then has to sort the keys to compare two counts.</p><p>Interview probe. The input is lowercase letters only. Would you still use a dictionary? Strong answer. No — I would use a 26-length list indexed by ord(ch) - ord(&#x27;a&#x27;). It is O(1) per access with no hashing, the space is a constant 26 rather than proportional to the distinct characters, and comparing two of them is a direct list comparison. I would use a dictionary if the alphabet were Unicode or unknown. Red flag. Candidate cannot say what &quot;dense integer keys&quot; means, or claims the dict is asymptotically better. Both are O(1); the array wins on constants and simplicity.</p><h2 id="hashing-problems-193">Hashing problems</h2><p>Fourteen problems, rising in difficulty. Three of them share one template — prefix sum plus a hash map — and that template is written once, in P8. Two more share the complement template from P1. When a slicker solution exists but an interviewer expects the plainer one, the plainer one is the solution shown and the difference is stated.</p><p>Assume from collections import Counter, defaultdict and from math import gcd where used.</p><h3 id="p1-two-sum-easy-194">P1. Two sum — Easy</h3><p>Pattern. Hash map complement lookup</p><p>Frequency. Very common · every large technology company, phone screens and warm-ups</p><p>Problem. Given nums: list[int] and target: int, return the indices of two distinct positions whose values sum to target, or None. Values may be negative and may repeat; assume at most one answer exists.</p><p>Brute force. Two nested loops over all n(n-1)/2 pairs: O(n^2) time, O(1) space. Sorting then two pointers is O(n log n) but destroys the original indices.</p><p>Insight. You do not need to search for a pair. Fix the second element and the first is determined: target - x. A hash map turns &quot;have I already seen that exact value&quot; into O(1).</p><p>131</p></section><section id="page-132"><small>Page 132</small><p>Chapter 5. Hashing</p><p>Solution.</p><pre class="fde-code"><code>def two_sum(nums: list[int], target: int) -&gt; tuple[int, int] | None:
+    seen: dict[int, int] = {}
+    for i, x in enumerate(nums):
+        j= seen.get(target- x)
+        if j is not None:
+            return j, i
+        seen[x] = i
+    return None</code></pre><p>Complexity. Time O(n), space O(n). The map dominates space; the single pass dominates time.</p><p>Edge cases. Fewer than two elements; target equal to 2 * x where x occurs once — the &quot;check before in‐ sert&quot; order is what prevents a value pairing with itself.</p><p>Follow-ups.</p><p>•</p><p>•</p><p>• Input is sorted: use two pointers from both ends for O(n) time and O(1) space. Say this out loud — the sorted variant is a two-pointer problem, not a hashing problem. Return all distinct pairs: count with a Counter, walk keys in sorted order, and handle x == target - x by requiring a count of at least two. Return all index pairs including duplicates: store a list of indices per value.</p><pre class="fde-code"><code>def all_two_sum_pairs(nums: list[int], target: int) -&gt; list[tuple[int, int]]:
+    freq= Counter(nums)
+    out: list[tuple[int, int]] = []
+    for x in sorted(freq):
+        y = target- x
+        if y &lt; x:
+            continue
+        if y == x:
+            if freq[x] &gt;= 2:
+                out.append((x, x))
+        elif y in freq:
+            out.append((x, y))
+    return out</code></pre><h3 id="p2-contains-a-duplicate-easy-195">P2. Contains a duplicate — Easy</h3><p>Pattern. Set membership</p><p>Frequency. Very common · warm-up at all archetypes</p><p>Problem. Return True if any value appears at least twice in nums.</p><p>Brute force. Compare all pairs: O(n^2). Sorting and scanning adjacent pairs is O(n log n) time, O(1) extra space if the sort is in place.</p><p>Insight. You only need membership, not order or counts, so a set answers it in one pass — and you can return early, which the sort cannot.</p><p>Solution.</p><pre class="fde-code"><code>def has_duplicate(nums: list[int]) -&gt; bool:
+    seen: set[int] = set()
+    for x in nums:
+        if x in seen:
+            return True</code></pre><p>132</p></section><section id="page-133"><small>Page 133</small><p>Chapter 5. Hashing</p><pre class="fde-code"><code>        seen.add(x)
+    return False</code></pre><p>Complexity. Time O(n), space O(n). Early exit makes the expected cost far below n on adversarially duplic‐ ate-heavy input.</p><p>Edge cases. Empty and single-element lists return False.</p><p>Follow-ups.</p><p>•</p><p>• Duplicate within distance k: keep a set holding only the last k values and evict as you advance. This is the hash-set-in-a-window idea; Chapter 13 develops windows with frequency maps properly. Duplicate within value distance t as well as index distance k: bucket values by t + 1 and check neighbouring buckets. This appears at a minority of companies and is safe to skip on a first pass.</p><pre class="fde-code"><code>def duplicate_within_k(nums: list[int], k: int) -&gt; bool:
+    if k &lt;= 0:
+        return False
+    window: set[int] = set()
+    for i, x in enumerate(nums):
+        if i &gt; k:
+            window.discard(nums[i- k- 1])
+        if x in window:
+            return True
+        window.add(x)
+    return False</code></pre><h3 id="p3-build-a-note-from-magazine-letters-easy-196">P3. Build a note from magazine letters — Easy</h3><p>Pattern. Frequency map containment</p><p>Frequency. Common · retail, consumer, phone screens</p><p>Problem. Given note and magazine, decide whether note can be assembled using letters of magazine, each magazine letter used at most once.</p><p>Brute force. For each character of the note, scan the magazine for an unused copy and mark it: O(len(note) * len(magazine)).</p><p>Insight. Order is irrelevant; only multiplicities matter. The question is multiset containment, which is one comparison per distinct character.</p><p>Solution.</p><pre class="fde-code"><code>def can_build(note: str, magazine: str) -&gt; bool:
+    have = Counter(magazine)
+    for ch, needed in Counter(note).items():
+        if have[ch] &lt; needed:
+            return False
+    return True</code></pre><p>Complexity. Time O(n + m), space O(k) for k distinct characters — O(1) for a fixed alphabet.</p><p>Edge cases. Empty note is always buildable; empty magazine with a non-empty note is not; case sensitivity and whitespace must be clarified.</p><p>Follow-ups.</p><p>• Whole family: valid anagram is the same code with equality instead of containment; &quot;can string A be a subsequence-free rearrangement of part of B&quot; is the same containment test.</p><p>133</p></section><section id="page-134"><small>Page 134</small><p>• Chapter 5. Hashing</p><p>Stream of magazines, fixed note: decrement a need map and track how many characters still have a positive deficit, so each update is O(1).</p><h3 id="p4-intersection-of-two-arrays-easy-197">P4. Intersection of two arrays — Easy</h3><p>Pattern. Set membership</p><p>Frequency. Common · infrastructure, data platforms</p><p>Problem. Return the distinct values present in both a and b, in any order.</p><p>Brute force. For each element of a scan b: O(n * m).</p><p>Insight. Hash the smaller array and stream the larger one past it. Which array you hash is the whole answer to the memory follow-up.</p><p>Solution.</p><pre class="fde-code"><code>def intersection(a: list[int], b: list[int]) -&gt; list[int]:
+    if not a or not b:
+        return []
+    small, large= (a, b) if len(a) &lt;= len(b) else (b, a)
+    probe= set(small)
+    return list({x for x in large if x in probe})</code></pre><p>Complexity. Time O(n + m), space O(min(n, m)). Space is bounded by the smaller input, which is the point.</p><p>Edge cases. Either side empty; duplicates within one side must not be emitted twice.</p><p>Follow-ups.</p><p>• One array is far larger: hash the small one, stream the large one from disk. Nothing changes but the choice above. •</p><p>• Neither fits in memory: sort both externally and merge — the classic answer — or hash-partition both by hash(key) % p and intersect partition by partition, which is what a distributed join does. Duplicates should be kept with multiplicity: use a Counter on the smaller side and decrement as you match.</p><p>Interview probe. Your intersection is O(n + m). Why is external sort-merge, at O(n log n), the better production answer when the inputs are terabytes? Strong answer. The hash side must fit in memory. Once it does not, the hash table spills and each probe costs a random disk seek, while sort-merge is sequential I/O throughout. Hash- partitioning restores the win because each partition&#x27;s build side fits again. Red flag. Candidate insists hashing is always faster because it is O(1) per lookup, without ever asking how large the inputs are.</p><h3 id="p5-group-anagrams-medium-198">P5. Group anagrams — Medium</h3><p>Pattern. Canonical key hashing</p><p>Frequency. Very common · every archetype</p><p>Problem. Given words: list[str], partition them into groups of mutual anagrams. Return the groups in any order.</p><p>Brute force. Compare every pair with a character-count check: O(n^2 * L) for n words of length up to L.</p><p>Insight. Anagram equivalence needs a canonical form — one representative per equivalence class — and then it is just a group-by. Sorted letters is that canonical form.</p><p>Solution.</p><p>134</p></section><section id="page-135"><small>Page 135</small><p>Chapter 5. Hashing</p><pre class="fde-code"><code>def group_anagrams(words: list[str]) -&gt; list[list[str]]:
+    groups: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    for w in words:
+        groups[tuple(sorted(w))].append(w)
+    return list(groups.values())</code></pre><p>Complexity. Time O(n * L log L), space O(n * L). The per-word sort dominates.</p><p>Edge cases. Empty input; empty strings group together; unicode or mixed case must be clarified before you pick the key.</p><p>Follow-ups.</p><p>•</p><p>• • Beat the sort: use a 26-length count vector as the key, giving O(n * L). Interviewers accept the sorted key as the expected answer; offer the count key as the optimisation and only write it if asked, since it is more code for a constant-factor-plus-log win. Streaming words: emit group ids incrementally by assigning each new key the next id. Group by &quot;same multiset of digits&quot; or &quot;same case-folded skeleton&quot;: identical template, different canonical key.</p><h3 id="p6-isomorphic-strings-and-word-pattern-medium-199">P6. Isomorphic strings and word pattern — Medium</h3><p>Pattern. Bidirectional map consistency</p><p>Frequency. Common · consumer, enterprise, phone screens</p><p>Problem. Two sequences are isomorphic if there is a one-to-one mapping from the symbols of the first onto the symbols of the second that transforms one into the other, position by position. Solve it for two strings and for a pattern string against a sentence of words.</p><p>Brute force. Try all mappings: factorial and not worth stating beyond naming it as impossible.</p><p>Insight. A single dictionary only guarantees a function, not an injection. &quot;foo&quot; against &quot;bar&quot; fails the for‐ ward check, but &quot;bar&quot; against &quot;foo&quot; passes it — b and r both map to o. You need both directions, so keep two maps and require agreement in each.</p><p>Solution.</p><pre class="fde-code"><code>from typing import Hashable, Sequence
+
 def is_bijective(left: Sequence[Hashable], right: Sequence[Hashable]) -&gt; bool:
-if len(left) != len(right):
-return False
-forward: dict[Hashable, Hashable] = {}
-backward: dict[Hashable, Hashable] = {}
-for a, b in zip(left, right):
-if forward.setdefault(a, b) != b:
-return False
-if backward.setdefault(b, a) != a:
-return False
-return True
+    if len(left) != len(right):
+        return False
+    forward: dict[Hashable, Hashable] = {}
+    backward: dict[Hashable, Hashable] = {}
+    for a, b in zip(left, right):
+        if forward.setdefault(a, b) != b:
+            return False
+        if backward.setdefault(b, a) != a:
+            return False
+    return True
+
 def word_pattern(pattern: str, sentence: str) -&gt; bool:
-return is_bijective(pattern, sentence.split())
-Complexity. Time O(n), space O(k) in the number of distinct symbols. Same template for both problems;
-only the tokenisation differs.
-135</p></section><section id="page-136"><small>Page 136</small><p>Chapter 5. Hashing
-Edge cases. Different lengths; sentence.split() collapses runs of spaces, so a trailing space does not create
-a phantom empty word — but if the specification says split on single spaces exactly, use sentence.split(&quot; &quot;)
-and say why.
-Follow-ups.
-•
-Allow a non-injective mapping: drop the backward map and say explicitly that you have weakened it to a
-function.
-•
-Same template solves &quot;do these two sequences have the same repeat structure&quot; by normalising each to first-
-occurrence indices, which needs one map and no second pass.
-</p><h3 id="p7-top-k-frequent-elements-medium-200">P7. Top k frequent elements — Medium</h3><p>
-Pattern. Frequency map plus selection
-Frequency. Very common · search, ads, data platforms
-Problem. Given nums and k, return the k values with the highest counts, in any order. Assume k is at most
-the number of distinct values.
-Brute force. Count with a map, then sort the distinct values by count: O(d log d) for d distinct values,
-O(n + d) space. This is an acceptable answer and worth stating first.
-Insight. Counts are bounded by n, so they can be bucketed instead of compared. Bucketing by count turns
-selection into a walk down the buckets in O(n).
-Solution.
-def top_k_frequent(nums: list[int], k: int) -&gt; list[int]:
-if not nums or k &lt;= 0:
-return []
-freq= Counter(nums)
-if k &gt;= len(freq):
-return list(freq)
-buckets: list[list[int]] = [[] for
-_
-in range(len(nums) + 1)]
-for value, count in freq.items():
-buckets[count].append(value)
-out: list[int] = []
-for count in range(len(nums), 0,
--1):
-for value in buckets[count]:
-out.append(value)
-if len(out) == k:
-return out
-return out
-Complexity. Time O(n), space O(n). Building the bucket list is O(n), so the theoretical win over the heap is
-real but modest.
-Approach Time Space Wins when
-Sort distinct by count O(d log d) O(d) You want three lines and d is small
-Min-heap of size k O(d log k) O(d + k) k is small, or counts stream in and you cannot bucket
-Bucket by count O(n + d) O(n) All data is in memory and counts are bounded by n
-Quickselect on counts O(d) average O(d) Interviewer explicitly pushes past the heap
-Edge cases. k equal to the number of distinct values; ties in count, where any tie-break is acceptable unless
-specified.
-136</p></section><section id="page-137"><small>Page 137</small><p>Chapter 5. Hashing
-Follow-ups.
-•
-•
-Streaming with bounded memory: exact top k is impossible in sublinear space; name Count-Min Sketch or
-Space-Saving and stop there.
-Top k frequent words with lexicographic tie-break: the heap version handles it naturally by comparing
-count, word; the bucket version needs a sort inside each bucket.
-</p><h3 id="p8-subarray-sum-equals-k-medium-201">P8. Subarray sum equals k — Medium</h3><p>
-Pattern. Prefix sum plus hash map
-Frequency. Very common · every archetype
-Problem. Given nums: list[int] with possible negatives and an integer k, count the contiguous subarrays
-whose sum is exactly k.
-Brute force. All O(n^2) subarrays with a running sum: O(n^2) time, O(1) space. Negative values rule out a
-sliding window, and saying that unprompted earns credit.
-Insight. With P[j] the prefix sum of the first j elements, the sum of the segment ending at j and starting
-after i is P[j] - P[i]. So a segment sums to k exactly when P[i] == P[j] - k. Counting matches be‐
-comes a lookup of an already-seen prefix value.
-scan to index j
-running prefix equals Pj
-need earlier prefix
-equal to Pj minus k
-sentinel zero mapped to
-one
-map counts every prefix
-seen before j
-each hit is one subarray
-with sum k
-insert Pj into map then
-advance
-Figure 5.2 — P8. Subarray sum equals k — Medium
-137</p></section><section id="page-138"><small>Page 138</small><p>Chapter 5. Hashing
-Solution. This is the template. P9 and P10 are the same six lines with a different key.
-def count_subarrays_with_sum(nums: list[int], k: int) -&gt; int:
-counts: dict[int, int] = {0: 1}
-prefix= 0
-total = 0
-for x in nums:
-prefix += x
-total += counts.get(prefix- k, 0)
-counts[prefix] = counts.get(prefix, 0) + 1
-return total
-Complexity. Time O(n), space O(n). The map can hold n + 1 distinct prefixes.
-Edge cases. Empty input returns 0; k == 0 with zeros in the array, which the sentinel handles correctly;
-querying before inserting, so a prefix never matches itself and empty subarrays are never counted.
-Follow-ups.
-•
-Find one such subarray rather than count them: store the first index per prefix and return first[prefix -
-•
-•
-k] + 1, i.
-Longest such subarray: store the first index per prefix and never overwrite it.
-Count versus find is the only difference between a dict[int, int] of counts and a dict[int, int] of
-first indices. Decide which before you start typing.
-Interview probe. Why initialise the map with {0: 1} instead of an empty map? Strong answer. A prefix of the
-empty array is 0 and it has been &quot;seen&quot; before the scan starts. Without the sentinel you miss every subarray that
-starts at index 0, because for those the required earlier prefix is exactly 0. Red flag. Candidate patches the
-omission with a special case if prefix == k: total += 1 and then cannot explain what happens when the
-same prefix recurs.
-</p><h3 id="p9-longest-subarray-summing-to-zero-medium-202">P9. Longest subarray summing to zero — Medium</h3><p>
-Pattern. Prefix sum plus hash map
-Frequency. Common · enterprise, data platforms
-Problem. Return the length of the longest contiguous subarray with sum 0. Then solve the binary variant: the
-longest contiguous subarray containing equally many zeros and ones.
-Brute force. All subarrays with running sums: O(n^2).
-Insight. Sum zero means P[i] == P[j], so the answer is the largest gap between two equal prefix sums —
-store the first index of each prefix and never overwrite. For the binary variant, rewrite 0 as -1; then &quot;equal
-counts&quot; becomes &quot;sum zero&quot; and the problem is literally the previous one.
-Solution.
-def longest_zero_sum(nums: list[int]) -&gt; int:
-first_index: dict[int, int] = {0: -1}
-prefix= 0
-best = 0
-for i, x in enumerate(nums):
-prefix += x
-if prefix in first_index:
-best = max(best, i- first_index[prefix])
-else:
-first_index[prefix] = i
-return best
-138</p></section><section id="page-139"><small>Page 139</small><p>Chapter 5. Hashing
-def longest_balanced_binary(bits: list[int]) -&gt; int:
-return longest_zero_sum([1 if b == 1 else -1 for b in bits])
-Complexity. Time O(n), space O(n).
-Edge cases. The sentinel {0: -1} makes a prefix-length answer come out right; all-positive input returns 0;
-single element returns 0 unless it is itself zero.
-Follow-ups.
-•
-•
-Existence only: the same map, return early.
-Longest balanced substring over three or more symbol types: key on a tuple of pairwise count differences,
-normalised so translation does not matter. Hard to derive cold — memorise the transformation rather than
-the code.
-</p><h3 id="p10-count-subarrays-with-sum-divisible-by-k-medium-203">P10. Count subarrays with sum divisible by k — Medium</h3><p>
-Pattern. Prefix sum plus hash map
-Frequency. Common · quantitative shops, infrastructure
-Problem. Count contiguous subarrays whose sum is divisible by a positive integer k. Values may be negative.
-Brute force. All subarrays with a running sum and a modulo test: O(n^2).
-Insight. P[j] - P[i] is divisible by k exactly when P[j] and P[i] fall in the same residue class mod k. So
-key the map on the remainder, not the sum — and there are only k possible keys, so use an array.
-Solution.
-def count_subarrays_divisible_by_k(nums: list[int], k: int) -&gt; int:
-counts = [0] * k
-counts[0] = 1
-prefix= 0
-total = 0
-for x in nums:
-prefix= (prefix + x) % k
-total += counts[prefix]
-counts[prefix] += 1
-return total
-Complexity. Time O(n), space O(k). Space is independent of n, which is the nice part to point out.
-Edge cases. Negative values: Python&#x27;s % already returns a non-negative remainder, but in Java, C++, Go or
-Rust you must write ((prefix % k) + k) % k. Say this in the interview even in Python — it is the single most
-common bug in this problem.
-Follow-ups.
-•
-•
-Longest such subarray: switch the counts array to first-index-per-remainder.
-Any pair of prefixes with the same remainder proves existence, so for n &gt;= k + 1 an answer always exists
-by pigeonhole. Interviewers like this observation.
-</p><h3 id="p11-four-sum-count-across-two-pairs-of-arrays-medium-204">P11. Four sum count across two pairs of arrays — Medium</h3><p>
-Pattern. Hash map complement lookup
-Frequency. Occasional · quantitative shops, search
-139</p></section><section id="page-140"><small>Page 140</small><p>Chapter 5. Hashing
-Problem. Given four arrays a, b, c, d of length n, count tuples i, j, p, q with a[i] + b[j] + c[p] +
-d[q] == 0.
-Brute force. Four nested loops: O(n^4), which is 10^8 operations at n = 100 and hopeless beyond.
-Insight. Split four into two plus two. Count every a[i] + b[j] in a map, then for every c[p] + d[q] look up
-its negation. This is P1&#x27;s complement lookup with pair sums as the keys instead of single values.
-Solution.
-def four_sum_count(a: list[int], b: list[int], c: list[int], d: list[int]) -&gt; int:
-if not a or not b or not c or not d:
-return 0
-left = Counter(x + y for x in a for y in b)
-return sum(left[-(z + w)] for z in c for w in d)
-Complexity. Time O(n^2), space O(n^2). Building the map dominates both.
-Edge cases. Duplicate sums must be counted with multiplicity, so a Counter rather than a set; empty arrays
-give 0.
-Follow-ups.
-•
-•
-Four sum from one array returning distinct value quadruples: sort plus two nested loops plus two pointers
-is the expected O(n^3) answer, because the hashing version makes de-duplication painful. Say which you
-are choosing and why.
-k-sum split as k/2 plus k/2: same idea, O(n^{k/2}).
-</p><h3 id="p12-longest-consecutive-sequence-medium-205">P12. Longest consecutive sequence — Medium</h3><p>
-Pattern. Set membership plus run extension
-Frequency. Very common · every archetype
-Problem. Given an unsorted nums, return the length of the longest run of consecutive integers present, in any
-order and ignoring duplicates. Required in O(n).
-Brute force. Sort and scan adjacent values: O(n log n), and perfectly acceptable if the interviewer has not
-demanded linear time.
-Insight. Put everything in a set, then only start walking a run at a value x with x - 1 absent. That guard is
-the whole problem: without it each run is rewalked from every member and the worst case degrades to
-O(n^2); with it every value is visited at most twice overall, once by the outer loop and once as part of exactly
-one run.
-Solution.
-def longest_consecutive(nums: list[int]) -&gt; int:
-pool= set(nums)
-best = 0
-for x in pool:
-if x- 1 in pool:
-continue
-length= 1
-while x + length in pool:
-length += 1
-best = max(best, length)
-return best
-140</p></section><section id="page-141"><small>Page 141</small><p>Chapter 5. Hashing
-Complexity. Time O(n) amortised, space O(n). Be ready to defend the amortised claim — see the probe be‐
-low.
-Edge cases. Empty input returns 0; heavy duplicates collapse in the set; negative values need no special
-handling.
-Follow-ups.
-•
-•
-Return the actual run: track the starting value alongside the best length.
-Support insertions with queries of the longest run: union-find keyed by value, joining x with x - 1 and x
-+ 1. Chapter 24 covers union-find.
-Interview probe. Your inner while loop is nested inside a for. Why is this not O(n^2)? Strong answer. The in‐
-ner loop only runs when x is a run start, and each run start walks its own run once. Every value belongs to exactly
-one run, so the total inner work across all iterations is bounded by the number of distinct values. Two O(n)
-passes, not a product. Red flag. Candidate drops the x - 1 in pool guard and still claims O(n). Input 1..n in
-shuffled order then does quadratic work.
-</p><h3 id="p13-insert-delete-and-get-random-in-constant-time-medium-206">P13. Insert, delete and get random in constant time — Medium</h3><p>
-Pattern. Hash map plus array design
-Frequency. Common · infrastructure, consumer, systems-leaning loops
-Problem. Design a container supporting insert, remove and get_random in O(1) expected time, where
-get_random returns a uniformly chosen current member. insert and remove return whether the container
-changed.
-Brute force. A list gives O(1) append and O(1) random indexing but O(n) removal. A set gives O(1) insert
-and remove but no indexable random choice — sampling a Python set requires materialising it, which is O(n).
-Insight. Use both, and make removal cheap by refusing to preserve order: swap the doomed element with the
-last one, pop the tail, and fix the moved element&#x27;s stored index. Uniform sampling only needs contiguity, not
-order.
-Solution.
-import random
+    return is_bijective(pattern, sentence.split())</code></pre><p>Complexity. Time O(n), space O(k) in the number of distinct symbols. Same template for both problems; only the tokenisation differs.</p><p>135</p></section><section id="page-136"><small>Page 136</small><p>Chapter 5. Hashing</p><p>Edge cases. Different lengths; sentence.split() collapses runs of spaces, so a trailing space does not create a phantom empty word — but if the specification says split on single spaces exactly, use sentence.split(&quot; &quot;) and say why.</p><p>Follow-ups.</p><p>• Allow a non-injective mapping: drop the backward map and say explicitly that you have weakened it to a function. • Same template solves &quot;do these two sequences have the same repeat structure&quot; by normalising each to first- occurrence indices, which needs one map and no second pass.</p><h3 id="p7-top-k-frequent-elements-medium-200">P7. Top k frequent elements — Medium</h3><p>Pattern. Frequency map plus selection</p><p>Frequency. Very common · search, ads, data platforms</p><p>Problem. Given nums and k, return the k values with the highest counts, in any order. Assume k is at most the number of distinct values.</p><p>Brute force. Count with a map, then sort the distinct values by count: O(d log d) for d distinct values, O(n + d) space. This is an acceptable answer and worth stating first.</p><p>Insight. Counts are bounded by n, so they can be bucketed instead of compared. Bucketing by count turns selection into a walk down the buckets in O(n).</p><p>Solution.</p><pre class="fde-code"><code>def top_k_frequent(nums: list[int], k: int) -&gt; list[int]:
+    if not nums or k &lt;= 0:
+        return []
+    freq= Counter(nums)
+    if k &gt;= len(freq):
+        return list(freq)
+    buckets: list[list[int]] = [[] for
+                                       _
+                                         in range(len(nums) + 1)]
+    for value, count in freq.items():
+        buckets[count].append(value)
+    out: list[int] = []
+    for count in range(len(nums), 0,
+                                     -1):
+        for value in buckets[count]:
+            out.append(value)
+            if len(out) == k:
+                return out
+    return out</code></pre><p>Complexity. Time O(n), space O(n). Building the bucket list is O(n), so the theoretical win over the heap is real but modest. Approach Time Space Wins when Sort distinct by count O(d log d) O(d) You want three lines and d is small Min-heap of size k O(d log k) O(d + k) k is small, or counts stream in and you cannot bucket Bucket by count O(n + d) O(n) All data is in memory and counts are bounded by n Quickselect on counts O(d) average O(d) Interviewer explicitly pushes past the heap Edge cases. k equal to the number of distinct values; ties in count, where any tie-break is acceptable unless specified.</p><p>136</p></section><section id="page-137"><small>Page 137</small><p>Chapter 5. Hashing</p><p>Follow-ups.</p><p>•</p><p>• Streaming with bounded memory: exact top k is impossible in sublinear space; name Count-Min Sketch or Space-Saving and stop there. Top k frequent words with lexicographic tie-break: the heap version handles it naturally by comparing count, word; the bucket version needs a sort inside each bucket.</p><h3 id="p8-subarray-sum-equals-k-medium-201">P8. Subarray sum equals k — Medium</h3><p>Pattern. Prefix sum plus hash map</p><p>Frequency. Very common · every archetype</p><p>Problem. Given nums: list[int] with possible negatives and an integer k, count the contiguous subarrays whose sum is exactly k.</p><p>Brute force. All O(n^2) subarrays with a running sum: O(n^2) time, O(1) space. Negative values rule out a sliding window, and saying that unprompted earns credit.</p><p>Insight. With P[j] the prefix sum of the first j elements, the sum of the segment ending at j and starting after i is P[j] - P[i]. So a segment sums to k exactly when P[i] == P[j] - k. Counting matches be‐ comes a lookup of an already-seen prefix value.</p><p>scan to index j</p><p>running prefix equals Pj</p><p>need earlier prefix equal to Pj minus k sentinel zero mapped to one</p><p>map counts every prefix seen before j</p><p>each hit is one subarray with sum k</p><p>insert Pj into map then advance</p><p>Figure 5.2 — P8. Subarray sum equals k — Medium</p><p>137</p></section><section id="page-138"><small>Page 138</small><p>Chapter 5. Hashing</p><p>Solution. This is the template. P9 and P10 are the same six lines with a different key.</p><pre class="fde-code"><code>def count_subarrays_with_sum(nums: list[int], k: int) -&gt; int:
+    counts: dict[int, int] = {0: 1}
+    prefix= 0
+    total = 0
+    for x in nums:
+        prefix += x
+        total += counts.get(prefix- k, 0)
+        counts[prefix] = counts.get(prefix, 0) + 1
+    return total</code></pre><p>Complexity. Time O(n), space O(n). The map can hold n + 1 distinct prefixes.</p><p>Edge cases. Empty input returns 0; k == 0 with zeros in the array, which the sentinel handles correctly; querying before inserting, so a prefix never matches itself and empty subarrays are never counted.</p><p>Follow-ups.</p><p>• Find one such subarray rather than count them: store the first index per prefix and return first[prefix -</p><p>• • k] + 1, i. Longest such subarray: store the first index per prefix and never overwrite it. Count versus find is the only difference between a dict[int, int] of counts and a dict[int, int] of first indices. Decide which before you start typing.</p><p>Interview probe. Why initialise the map with {0: 1} instead of an empty map? Strong answer. A prefix of the empty array is 0 and it has been &quot;seen&quot; before the scan starts. Without the sentinel you miss every subarray that starts at index 0, because for those the required earlier prefix is exactly 0. Red flag. Candidate patches the omission with a special case if prefix == k: total += 1 and then cannot explain what happens when the same prefix recurs.</p><h3 id="p9-longest-subarray-summing-to-zero-medium-202">P9. Longest subarray summing to zero — Medium</h3><p>Pattern. Prefix sum plus hash map</p><p>Frequency. Common · enterprise, data platforms</p><p>Problem. Return the length of the longest contiguous subarray with sum 0. Then solve the binary variant: the longest contiguous subarray containing equally many zeros and ones.</p><p>Brute force. All subarrays with running sums: O(n^2).</p><p>Insight. Sum zero means P[i] == P[j], so the answer is the largest gap between two equal prefix sums — store the first index of each prefix and never overwrite. For the binary variant, rewrite 0 as -1; then &quot;equal counts&quot; becomes &quot;sum zero&quot; and the problem is literally the previous one.</p><p>Solution.</p><pre class="fde-code"><code>def longest_zero_sum(nums: list[int]) -&gt; int:
+    first_index: dict[int, int] = {0: -1}
+    prefix= 0
+    best = 0
+    for i, x in enumerate(nums):
+        prefix += x
+        if prefix in first_index:
+            best = max(best, i- first_index[prefix])
+        else:
+            first_index[prefix] = i
+    return best</code></pre><p>138</p></section><section id="page-139"><small>Page 139</small><p>Chapter 5. Hashing</p><pre class="fde-code"><code>def longest_balanced_binary(bits: list[int]) -&gt; int:
+    return longest_zero_sum([1 if b == 1 else -1 for b in bits])</code></pre><p>Complexity. Time O(n), space O(n).</p><p>Edge cases. The sentinel {0: -1} makes a prefix-length answer come out right; all-positive input returns 0; single element returns 0 unless it is itself zero.</p><p>Follow-ups.</p><p>• • Existence only: the same map, return early. Longest balanced substring over three or more symbol types: key on a tuple of pairwise count differences, normalised so translation does not matter. Hard to derive cold — memorise the transformation rather than the code.</p><h3 id="p10-count-subarrays-with-sum-divisible-by-k-medium-203">P10. Count subarrays with sum divisible by k — Medium</h3><p>Pattern. Prefix sum plus hash map</p><p>Frequency. Common · quantitative shops, infrastructure</p><p>Problem. Count contiguous subarrays whose sum is divisible by a positive integer k. Values may be negative.</p><p>Brute force. All subarrays with a running sum and a modulo test: O(n^2).</p><p>Insight. P[j] - P[i] is divisible by k exactly when P[j] and P[i] fall in the same residue class mod k. So key the map on the remainder, not the sum — and there are only k possible keys, so use an array.</p><p>Solution.</p><pre class="fde-code"><code>def count_subarrays_divisible_by_k(nums: list[int], k: int) -&gt; int:
+    counts = [0] * k
+    counts[0] = 1
+    prefix= 0
+    total = 0
+    for x in nums:
+        prefix= (prefix + x) % k
+        total += counts[prefix]
+        counts[prefix] += 1
+    return total</code></pre><p>Complexity. Time O(n), space O(k). Space is independent of n, which is the nice part to point out.</p><p>Edge cases. Negative values: Python&#x27;s % already returns a non-negative remainder, but in Java, C++, Go or Rust you must write ((prefix % k) + k) % k. Say this in the interview even in Python — it is the single most common bug in this problem.</p><p>Follow-ups.</p><p>• • Longest such subarray: switch the counts array to first-index-per-remainder. Any pair of prefixes with the same remainder proves existence, so for n &gt;= k + 1 an answer always exists by pigeonhole. Interviewers like this observation.</p><h3 id="p11-four-sum-count-across-two-pairs-of-arrays-medium-204">P11. Four sum count across two pairs of arrays — Medium</h3><p>Pattern. Hash map complement lookup</p><p>Frequency. Occasional · quantitative shops, search</p><p>139</p></section><section id="page-140"><small>Page 140</small><p>Chapter 5. Hashing</p><p>Problem. Given four arrays a, b, c, d of length n, count tuples i, j, p, q with a[i] + b[j] + c[p] + d[q] == 0.</p><p>Brute force. Four nested loops: O(n^4), which is 10^8 operations at n = 100 and hopeless beyond.</p><p>Insight. Split four into two plus two. Count every a[i] + b[j] in a map, then for every c[p] + d[q] look up its negation. This is P1&#x27;s complement lookup with pair sums as the keys instead of single values.</p><p>Solution.</p><pre class="fde-code"><code>def four_sum_count(a: list[int], b: list[int], c: list[int], d: list[int]) -&gt; int:
+    if not a or not b or not c or not d:
+        return 0
+    left = Counter(x + y for x in a for y in b)
+    return sum(left[-(z + w)] for z in c for w in d)</code></pre><p>Complexity. Time O(n^2), space O(n^2). Building the map dominates both.</p><p>Edge cases. Duplicate sums must be counted with multiplicity, so a Counter rather than a set; empty arrays give 0.</p><p>Follow-ups.</p><p>•</p><p>• Four sum from one array returning distinct value quadruples: sort plus two nested loops plus two pointers is the expected O(n^3) answer, because the hashing version makes de-duplication painful. Say which you are choosing and why. k-sum split as k/2 plus k/2: same idea, O(n^{k/2}).</p><h3 id="p12-longest-consecutive-sequence-medium-205">P12. Longest consecutive sequence — Medium</h3><p>Pattern. Set membership plus run extension</p><p>Frequency. Very common · every archetype</p><p>Problem. Given an unsorted nums, return the length of the longest run of consecutive integers present, in any order and ignoring duplicates. Required in O(n).</p><p>Brute force. Sort and scan adjacent values: O(n log n), and perfectly acceptable if the interviewer has not demanded linear time.</p><p>Insight. Put everything in a set, then only start walking a run at a value x with x - 1 absent. That guard is the whole problem: without it each run is rewalked from every member and the worst case degrades to O(n^2); with it every value is visited at most twice overall, once by the outer loop and once as part of exactly one run.</p><p>Solution.</p><pre class="fde-code"><code>def longest_consecutive(nums: list[int]) -&gt; int:
+    pool= set(nums)
+    best = 0
+    for x in pool:
+        if x- 1 in pool:
+            continue
+        length= 1
+        while x + length in pool:
+            length += 1
+        best = max(best, length)
+    return best</code></pre><p>140</p></section><section id="page-141"><small>Page 141</small><p>Chapter 5. Hashing</p><p>Complexity. Time O(n) amortised, space O(n). Be ready to defend the amortised claim — see the probe be‐ low.</p><p>Edge cases. Empty input returns 0; heavy duplicates collapse in the set; negative values need no special handling.</p><p>Follow-ups.</p><p>• • Return the actual run: track the starting value alongside the best length. Support insertions with queries of the longest run: union-find keyed by value, joining x with x - 1 and x + 1. Chapter 24 covers union-find.</p><p>Interview probe. Your inner while loop is nested inside a for. Why is this not O(n^2)? Strong answer. The in‐ ner loop only runs when x is a run start, and each run start walks its own run once. Every value belongs to exactly one run, so the total inner work across all iterations is bounded by the number of distinct values. Two O(n) passes, not a product. Red flag. Candidate drops the x - 1 in pool guard and still claims O(n). Input 1..n in shuffled order then does quadratic work.</p><h3 id="p13-insert-delete-and-get-random-in-constant-time-medium-206">P13. Insert, delete and get random in constant time — Medium</h3><p>Pattern. Hash map plus array design</p><p>Frequency. Common · infrastructure, consumer, systems-leaning loops</p><p>Problem. Design a container supporting insert, remove and get_random in O(1) expected time, where get_random returns a uniformly chosen current member. insert and remove return whether the container changed.</p><p>Brute force. A list gives O(1) append and O(1) random indexing but O(n) removal. A set gives O(1) insert and remove but no indexable random choice — sampling a Python set requires materialising it, which is O(n).</p><p>Insight. Use both, and make removal cheap by refusing to preserve order: swap the doomed element with the last one, pop the tail, and fix the moved element&#x27;s stored index. Uniform sampling only needs contiguity, not order.</p><p>Solution.</p><pre class="fde-code"><code>import random
+
 class RandomizedSet:
-def __init__(self) -&gt; None:
-self._items: list[int] = []
-self._index: dict[int, int] = {}
-def insert(self, value: int) -&gt; bool:
-if value in self._index:
-return False
-self._index[value] = len(self._items)
-self._items.append(value)
-return True
-def remove(self, value: int) -&gt; bool:
-position= self._index.pop(value, None)
-if position is None:
-return False
-last = self._items.pop()
-if position &lt; len(self._items):
-self._items[position] = last
-self._index[last] = position
-return True
-141</p></section><section id="page-142"><small>Page 142</small><p>Chapter 5. Hashing
-def get_random(self) -&gt; int:
-if not self._items:
-raise IndexError(&quot;empty set&quot;)
-return self._items[random.randrange(len(self._items))]
-Complexity. All three operations O(1) expected, O(n) space. Amortised list growth is the only non-constant
-piece.
-Edge cases. Removing the last element — the guard position &lt; len(self._items) prevents writing a stale
-index for an element that was itself popped; get_random on an empty container; re-inserting a removed value.
-Follow-ups.
-•
-•
-Allow duplicates: map each value to a set of positions and pop an arbitrary one; the swap must update the
-moved element&#x27;s position set, which is where candidates slip.
-Weighted random: prefix sums plus binary search, O(log n) per query. Chapter 15 covers the prefix sum
-machinery.
-Interview probe. Why does this design not preserve insertion order, and would you accept that in production?
-Strong answer. The swap-with-last removal permutes the array, so order is sacrificed to make deletion constant.
-It is fine when the only read path is random sampling; if callers also iterate in insertion order, you need an ordered
-structure and removal becomes O(log n) or you accept tombstones plus periodic compaction. Red flag. Can‐
-didate shifts the array after removal to keep order and still claims O(1).
-</p><h3 id="p14-maximum-points-on-a-line-hard-207">P14. Maximum points on a line — Hard</h3><p>
-Pattern. Canonical key hashing over pairs
-Frequency. Occasional · quantitative shops, graphics and mapping teams
-Problem. Given distinct integer points, return the maximum number that lie on one straight line.
-Brute force. Every triple, tested for collinearity: O(n^3).
-Insight. A line is determined by an anchor point plus a direction. Fix each anchor and group the other points
-by the direction to them; the largest group plus the anchor is the answer. The direction must be a canonical
-key, which is where the two pitfalls live.
-Solution.
-def max_points_on_a_line(points: list[tuple[int, int]]) -&gt; int:
-n = len(points)
-if n &lt;= 2:
-return n
-best = 1
-for i in range(n):
-x1, y1= points[i]
-directions: dict[tuple[int, int], int] = defaultdict(int)
-for j in range(i + 1, n):
-dx = points[j][0] - x1
-dy= points[j][1] - y1
-divisor = gcd(abs(dx), abs(dy))
-if divisor:
-dx //= divisor
-dy //= divisor
-if dx &lt; 0 or (dx == 0 and dy &lt; 0):
-dx, dy= -dx,
--dy
-directions[(dx, dy)] += 1
-142</p></section><section id="page-143"><small>Page 143</small><p>Chapter 5. Hashing
-best = max(best, directions[(dx, dy)] + 1)
-return best
-Complexity. Time O(n^2 log C) for coordinates bounded by C, from the gcd; space O(n) per anchor.
-Edge cases. Two pitfalls, and interviewers check both. First, never key on the float dy / dx: 1/3 and 2/6
-may or may not compare equal after rounding, and the failures are input-dependent and unreproducible in a
-whiteboard trace. The reduced integer pair is exact. Second, a vertical line makes dx == 0, so a slope-as-float
-key needs infinity as a sentinel; the pair key handles it as (0, 1) after normalisation. Sign normalisation is
-required so that (1, 2) and (-1, -2) are the same direction. Duplicate input points reduce to (0, 0); if the
-constraints allow duplicates, count them separately and add them to every line through that anchor.
-Follow-ups.
-•
-•
-Rational slope as a Fraction key: correct and slower; mention it as the &quot;no gcd by hand&quot; fallback.
-Maximum collinear points among floating-point inputs: there is no exact key, so you must quantise with a
-tolerance and say the answer becomes approximate.
-</p><h3 id="six-questions-an-interviewer-will-ask-about-hashing-208">Six questions an interviewer will ask about hashing</h3><p>
-Q. When does a hash map not help?
-When the query is about order or rank rather than identity — nearest smaller value, k-th smallest, range quer‐
-ies. Hashing destroys order, so those want a sorted structure, a heap, a monotonic stack or a tree. Also when
-keys are unhashable or expensive to hash, such as long strings hashed repeatedly inside a loop.
-Q. Why is O(1) lookup only expected, and does it matter in an interview?
-Worst case is O(n) per operation if every key collides. It matters when the interviewer asks about adversarial
-input: a service that hashes untrusted keys can be pushed into quadratic behaviour, which is why Python
-randomises string hashing per process. State the expected bound, note the worst case in one clause, and move
-on.
-Q. Prefix sum plus hash map, or sliding window?
-Sliding window needs monotonicity — all values non-negative for a sum target — so that shrinking the
-window is meaningful. If negatives are possible, the window breaks and prefix sum plus a hash map is the
-answer. Hearing &quot;may contain negative numbers&quot; in the constraints is the recognition signal.
-Q. Counts map or first-index map?
-Counting subarrays needs counts of each prefix value. Finding the longest or the first subarray needs the
-earliest index of each prefix value, stored once and never overwritten. Nothing else changes, and mixing them
-up is the most common failure in this family.
-Q. What makes a good hash key for a group-by problem?
-It must be canonical, immutable and cheap. Canonical means two equivalent inputs produce byte-identical
-keys — sorted letters, a reduced integer pair, a normalised count vector. Immutable rules out lists, so use
-tuples. Cheap matters because you compute it once per element.
-Q. Should you ever say &quot;just sort it&quot; in a hashing problem?
-Yes, as the stated baseline. Sorting is O(n log n), uses O(1) extra space in place, and is often good enough
-for duplicates, intersections and consecutive runs. Give it, give its complexity, then say what hashing buys —
-usually a factor of log n, early exit, or streamability — and let the interviewer choose.
-143</p></section><section id="page-144"><small>Page 144</small><p>Chapter 5. Hashing
-</p><h3 id="chapter-5-checklist-209">Chapter 5 checklist</h3><p>
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-•
-Complement lookup: for a pair with a fixed target, look up target - x and check before inserting.
-Group-by needs a canonical key: sorted letters, count vector, reduced integer direction pair. Tuples, never
-lists.
-Prefix sum plus hash map, memorised cold: counts = {0: 1}, add x, query prefix - k, then insert pre‐
-fix.
-Counts map counts subarrays; first-index map finds the longest or earliest one. Never overwrite a first in‐
-dex.
-Divisibility means key on the remainder, and in every language but Python fix the negative remainder.
-Sum zero over a two-symbol alphabet means map one symbol to -1 and reuse the zero-sum template.
-One-to-one mappings need two dictionaries; a single dictionary only enforces a function.
-Longest consecutive sequence is linear only because runs start where x - 1 is absent.
-Top k: heap when k is small or data streams, bucket by count when everything is in memory.
-Hash map plus array with swap-and-pop removal gives O(1) insert, delete and random sample, at the cost
-of order.
-&quot;May contain negative numbers&quot; rules out a sliding window and points at prefix sum plus hashing.
-Always state the sort-based baseline and its complexity before reaching for a hash map.
-144</p></section><footer><a href="../chapter-4-arrays-strings-and-matrices/">← Previous chapter</a><a href="../chapter-6-linked-lists/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
+    def __init__(self) -&gt; None:
+        self._items: list[int] = []
+        self._index: dict[int, int] = {}
+
+    def insert(self, value: int) -&gt; bool:
+        if value in self._index:
+            return False
+        self._index[value] = len(self._items)
+        self._items.append(value)
+        return True
+
+    def remove(self, value: int) -&gt; bool:
+        position= self._index.pop(value, None)
+        if position is None:
+            return False
+        last = self._items.pop()
+        if position &lt; len(self._items):
+            self._items[position] = last
+            self._index[last] = position
+        return True</code></pre><p>141</p></section><section id="page-142"><small>Page 142</small><p>Chapter 5. Hashing</p><pre class="fde-code"><code>    def get_random(self) -&gt; int:
+        if not self._items:
+            raise IndexError(&quot;empty set&quot;)
+        return self._items[random.randrange(len(self._items))]</code></pre><p>Complexity. All three operations O(1) expected, O(n) space. Amortised list growth is the only non-constant piece.</p><p>Edge cases. Removing the last element — the guard position &lt; len(self._items) prevents writing a stale index for an element that was itself popped; get_random on an empty container; re-inserting a removed value.</p><p>Follow-ups.</p><p>•</p><p>• Allow duplicates: map each value to a set of positions and pop an arbitrary one; the swap must update the moved element&#x27;s position set, which is where candidates slip. Weighted random: prefix sums plus binary search, O(log n) per query. Chapter 15 covers the prefix sum machinery.</p><p>Interview probe. Why does this design not preserve insertion order, and would you accept that in production? Strong answer. The swap-with-last removal permutes the array, so order is sacrificed to make deletion constant. It is fine when the only read path is random sampling; if callers also iterate in insertion order, you need an ordered structure and removal becomes O(log n) or you accept tombstones plus periodic compaction. Red flag. Can‐ didate shifts the array after removal to keep order and still claims O(1).</p><h3 id="p14-maximum-points-on-a-line-hard-207">P14. Maximum points on a line — Hard</h3><p>Pattern. Canonical key hashing over pairs</p><p>Frequency. Occasional · quantitative shops, graphics and mapping teams</p><p>Problem. Given distinct integer points, return the maximum number that lie on one straight line.</p><p>Brute force. Every triple, tested for collinearity: O(n^3).</p><p>Insight. A line is determined by an anchor point plus a direction. Fix each anchor and group the other points by the direction to them; the largest group plus the anchor is the answer. The direction must be a canonical key, which is where the two pitfalls live.</p><p>Solution.</p><pre class="fde-code"><code>def max_points_on_a_line(points: list[tuple[int, int]]) -&gt; int:
+    n = len(points)
+    if n &lt;= 2:
+        return n
+    best = 1
+    for i in range(n):
+        x1, y1= points[i]
+        directions: dict[tuple[int, int], int] = defaultdict(int)
+        for j in range(i + 1, n):
+            dx = points[j][0] - x1
+            dy= points[j][1] - y1
+            divisor = gcd(abs(dx), abs(dy))
+            if divisor:
+                dx //= divisor
+                dy //= divisor
+            if dx &lt; 0 or (dx == 0 and dy &lt; 0):
+                dx, dy= -dx,
+                              -dy
+            directions[(dx, dy)] += 1</code></pre><p>142</p></section><section id="page-143"><small>Page 143</small><p>Chapter 5. Hashing</p><pre class="fde-code"><code>            best = max(best, directions[(dx, dy)] + 1)
+    return best</code></pre><p>Complexity. Time O(n^2 log C) for coordinates bounded by C, from the gcd; space O(n) per anchor.</p><p>Edge cases. Two pitfalls, and interviewers check both. First, never key on the float dy / dx: 1/3 and 2/6 may or may not compare equal after rounding, and the failures are input-dependent and unreproducible in a whiteboard trace. The reduced integer pair is exact. Second, a vertical line makes dx == 0, so a slope-as-float key needs infinity as a sentinel; the pair key handles it as (0, 1) after normalisation. Sign normalisation is required so that (1, 2) and (-1, -2) are the same direction. Duplicate input points reduce to (0, 0); if the constraints allow duplicates, count them separately and add them to every line through that anchor.</p><p>Follow-ups.</p><p>• • Rational slope as a Fraction key: correct and slower; mention it as the &quot;no gcd by hand&quot; fallback. Maximum collinear points among floating-point inputs: there is no exact key, so you must quantise with a tolerance and say the answer becomes approximate.</p><h2 id="six-questions-an-interviewer-will-ask-about-hashing-208">Six questions an interviewer will ask about hashing</h2><p>Q. When does a hash map not help?</p><p>When the query is about order or rank rather than identity — nearest smaller value, k-th smallest, range quer‐ ies. Hashing destroys order, so those want a sorted structure, a heap, a monotonic stack or a tree. Also when keys are unhashable or expensive to hash, such as long strings hashed repeatedly inside a loop.</p><p>Q. Why is O(1) lookup only expected, and does it matter in an interview?</p><p>Worst case is O(n) per operation if every key collides. It matters when the interviewer asks about adversarial input: a service that hashes untrusted keys can be pushed into quadratic behaviour, which is why Python randomises string hashing per process. State the expected bound, note the worst case in one clause, and move on.</p><p>Q. Prefix sum plus hash map, or sliding window?</p><p>Sliding window needs monotonicity — all values non-negative for a sum target — so that shrinking the window is meaningful. If negatives are possible, the window breaks and prefix sum plus a hash map is the answer. Hearing &quot;may contain negative numbers&quot; in the constraints is the recognition signal.</p><p>Q. Counts map or first-index map?</p><p>Counting subarrays needs counts of each prefix value. Finding the longest or the first subarray needs the earliest index of each prefix value, stored once and never overwritten. Nothing else changes, and mixing them up is the most common failure in this family.</p><p>Q. What makes a good hash key for a group-by problem?</p><p>It must be canonical, immutable and cheap. Canonical means two equivalent inputs produce byte-identical keys — sorted letters, a reduced integer pair, a normalised count vector. Immutable rules out lists, so use tuples. Cheap matters because you compute it once per element.</p><p>Q. Should you ever say &quot;just sort it&quot; in a hashing problem?</p><p>Yes, as the stated baseline. Sorting is O(n log n), uses O(1) extra space in place, and is often good enough for duplicates, intersections and consecutive runs. Give it, give its complexity, then say what hashing buys — usually a factor of log n, early exit, or streamability — and let the interviewer choose.</p><p>143</p></section><section id="page-144"><small>Page 144</small><p>Chapter 5. Hashing</p><h2 id="chapter-5-checklist-209">Chapter 5 checklist</h2><p>• •</p><p>•</p><p>•</p><p>• • • • • •</p><p>• • Complement lookup: for a pair with a fixed target, look up target - x and check before inserting. Group-by needs a canonical key: sorted letters, count vector, reduced integer direction pair. Tuples, never lists. Prefix sum plus hash map, memorised cold: counts = {0: 1}, add x, query prefix - k, then insert pre‐ fix. Counts map counts subarrays; first-index map finds the longest or earliest one. Never overwrite a first in‐ dex. Divisibility means key on the remainder, and in every language but Python fix the negative remainder. Sum zero over a two-symbol alphabet means map one symbol to -1 and reuse the zero-sum template. One-to-one mappings need two dictionaries; a single dictionary only enforces a function. Longest consecutive sequence is linear only because runs start where x - 1 is absent. Top k: heap when k is small or data streams, bucket by count when everything is in memory. Hash map plus array with swap-and-pop removal gives O(1) insert, delete and random sample, at the cost of order. &quot;May contain negative numbers&quot; rules out a sliding window and points at prefix sum plus hashing. Always state the sort-based baseline and its complexity before reaching for a hash map.</p><p>144</p></section><footer><a href="../chapter-4-arrays-strings-and-matrices/">← Previous chapter</a><a href="../chapter-6-linked-lists/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
