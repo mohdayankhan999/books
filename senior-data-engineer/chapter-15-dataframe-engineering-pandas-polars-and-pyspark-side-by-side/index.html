@@ -1,0 +1,799 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=433">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#three-execution-models-and-why-the-difference-is-about-correctness-569">Three execution models, and why the difference is about correctness</a><a href="#the-same-twenty-operations-in-three-apis-570">The same twenty operations in three APIs</a><a href="#read-project-derive-571">Read, project, derive</a><a href="#filter-sort-deduplicate-nulls-cast-572">Filter, sort, deduplicate, nulls, cast</a><a href="#group-by-having-joins-573">Group by, having, joins</a><a href="#union-pivot-unpivot-windows-574">Union, pivot, unpivot, windows</a><a href="#explode-structs-strings-dates-write-575">Explode, structs, strings, dates, write</a><a href="#where-they-disagree-in-ways-that-cause-bugs-576">Where they disagree in ways that cause bugs</a><a href="#moving-between-them-arrow-and-when-to-pandas-is-wrong-577">Moving between them: Arrow, and when to_pandas() is wrong</a><a href="#ten-solved-dataframe-problems-578">Ten solved DataFrame problems</a><a href="#p1-latest-record-per-key-from-a-change-stream-easy-579">P1. Latest record per key from a change stream — Easy</a><a href="#p2-seven-day-rolling-metric-with-a-date-spine-medium-580">P2. Seven-day rolling metric with a date spine — Medium</a><a href="#p3-sessionize-events-with-a-30-minute-inactivity-gap-medium-581">P3. Sessionize events with a 30-minute inactivity gap — Medium</a><a href="#p4-point-in-time-join-to-a-versioned-dimension-hard-582">P4. Point-in-time join to a versioned dimension — Hard</a><a href="#p5-long-metrics-table-to-wide-easy-583">P5. Long metrics table to wide — Easy</a><a href="#p6-explode-array-of-structs-and-aggregate-back-medium-584">P6. Explode array-of-structs and aggregate back — Medium</a><a href="#p7-per-group-top-n-and-per-group-percentiles-medium-585">P7. Per-group top N and per-group percentiles — Medium</a><a href="#p8-detect-schema-drift-between-two-batches-medium-586">P8. Detect schema drift between two batches — Medium</a><a href="#p9-fact-to-dimension-join-small-then-large-hard-587">P9. Fact-to-dimension join, small then large — Hard</a><a href="#p10-weighted-average-and-a-correct-rate-metric-medium-588">P10. Weighted average and a correct rate metric — Medium</a><a href="#ten-gotchas-that-fail-candidates-589">Ten gotchas that fail candidates</a><a href="#chapter-15-checklist-590">Chapter 15 checklist</a></nav></details></aside><article><section id="page-433"><small>Page 433</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+Chapter 15. DataFrame Engineering: pandas,
+Polars and PySpark Side by Side
+This chapter gives you the translation table between the three DataFrame APIs a senior data engineer is
+expected to write fluently, plus the exact places where they disagree badly enough to produce silently wrong
+output. It is graded in two ways: some interviewers hand you a dataset and let you pick the tool, then judge
+whether your choice matches the data size and the latency target; others pin you to one API and watch
+whether you reach for its idioms or write translated pandas in it. Both are testable in forty minutes, which is
+why they get asked. Everything here assumes pandas 2.x on the Arrow-backed path, Polars 1.x, and Spark
+3.5/4.0.
+</p><h3 id="three-execution-models-and-why-the-difference-is-about-correctness-569">Three execution models, and why the difference is about correctness</h3><p>
+pandas is eager and indexed. Every line materialises a result immediately, and every frame carries an index
+that participates in alignment. df_a[&quot;amount&quot;] + df_b[&quot;amount&quot;] does not add row 0 to row 0; it aligns on
+index labels and produces NaN where labels do not match. That behaviour has no analogue in the other two
+libraries, and it is the single largest source of translated-pandas bugs. Eager execution also means peak
+memory is the sum of your intermediates, not the size of your result.
+Polars is expression-based. pl.col(&quot;amount_cents&quot;) / 100 is not a computation, it is a value describing a
+computation, and contexts ( select, with_columns, filter, group_by().agg) apply it to a frame. Because
+expressions are data, Polars can reorder and fuse them, run independent ones on separate threads, and — in
+the LazyFrame API — push projections and predicates into the Parquet reader so unwanted row groups are
+never decompressed. There is no index. Row order is deterministic and preserved by with_columns, filter,
+and joins with maintain_order set, which makes row-positional thinking safe in a way it is not in Spark.
+PySpark is lazy and distributed. Your calls build an unresolved logical plan; Catalyst resolves it against the
+catalog, optimises it, and produces physical stages that run on executors. Two consequences change what code
+is correct, not just what is fast. First, there is no stable row order unless you impose one — a sort followed by
+a withColumn and a shuffle can reorder rows, so a &quot;running total&quot; that relies on physical order is wrong; you
+need an explicit window with an ORDER BY. Second, non-deterministic expressions ( rand(), cur‐
+rent_timestamp(), monotonically_increasing_id()) can be evaluated more than once if a stage is retried
+or the plan is recomputed, so caching or checkpointing is a correctness tool, not only a performance one.
+433</p></section><section id="page-434"><small>Page 434</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+User Python code
+pandas eager op per
+statement Polars expression tree
+PySpark unresolved
+logical plan
+NumPy or Arrow buffers
+in process RAM LazyFrame logical plan
+Catalyst analyse and
+optimise
+Optimiser - projection
+and predicate pushdown
+Physical plan with
+whole-stage codegen
+Multi-threaded streaming
+engine on one host
+Tasks on executors
+across the cluster
+Figure 15.1 — Three execution models, and why the difference is about correctness
+Property pandas 2.x Polars 1.x PySpark 3.5/4.0
+Evaluation Eager, statement by state‐
+ment
+Eager DataFrame or lazy LazyFrame Lazy until an action
+Optimiser None Rule-based plus predicate/projection
+pushdown, slice pushdown, CSE
+Catalyst plus Adaptive Query
+Execution
+Parallelism Single-threaded core ops All cores, work-stealing Cluster of executors, one task
+per partition
+Memory
+ceiling
+Must fit in RAM, roughly 3-5x
+file size
+RAM, or larger via streaming engine Spills to disk, scales horizont‐
+ally
+Row identity Index labels, alignment on
+ops
+Positional, order preserved No order guarantee without
+orderBy
+Null model NaN and NA coexist, dtype-
+dependent
+Single null, distinct from NaN SQL NULL
+Type system NumPy or Arrow dtypes Arrow-native Spark SQL types on JVM
+Sweet spot Under ~1 GB, notebooks,
+sklearn handoff
+~1 GB to ~200 GB on one fat node Above that, or already-distrib‐
+uted storage
+Typical star‐
+tup
+Milliseconds Milliseconds Seconds to minutes for a
+cluster
+434</p></section><section id="page-435"><small>Page 435</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+Interview probe. You run the same aggregation over a 40 GB Parquet dataset in pandas and in Polars lazy mode
+on the same 64 GB machine. pandas OOMs, Polars finishes in two minutes. Why? Strong answer. pandas
+read_parquet materialises every requested column for every row group into memory before the first operation
+runs, so peak memory is decompressed column size plus intermediates, easily 3-5x the on-disk footprint. Polars&#x27;
+lazy plan pushes the projection and the filter into the Parquet scan, so it reads only the needed columns, skips
+row groups whose statistics cannot satisfy the predicate, and with the streaming engine processes in batches
+with bounded memory. The win is plan-level I/O elimination, not faster arithmetic. Red flag. Candidate says &quot;Po‐
+lars is written in Rust so it is faster.&quot; True and irrelevant at this scale difference.
+</p><h3 id="the-same-twenty-operations-in-three-apis-570">The same twenty operations in three APIs</h3><p>
+Throughout, the dataset is an orders table: order_id BIGINT, customer_id BIGINT, order_ts TIMESTAMP,
+status STRING, amount_cents BIGINT, currency STRING, region STRING, item_skus ARRAY&lt;STRING&gt;,
+ship_addr STRUCT&lt;city STRING, postcode STRING&gt;.
+</p><h3 id="read-project-derive-571">Read, project, derive</h3><p>
+# --- pandas
+import pandas as pd
+orders = pd.read_parquet(
+&quot;s3://lake/orders/&quot;, columns=[&quot;order_id&quot;, &quot;customer_id&quot;, &quot;order_ts&quot;, &quot;amount_cents&quot;, &quot;status&quot;],
+filters=[(&quot;region&quot;, &quot;==&quot;, &quot;EU&quot;)], # row-group pruning via pyarrow
+dtype_backend=&quot;pyarrow&quot;,
+)
+orders = orders.rename(columns={&quot;amount_cents&quot;: &quot;gross_cents&quot;})
+orders[&quot;gross_eur&quot;] = orders[&quot;gross_cents&quot;] / 100
+orders[&quot;tier&quot;] = pd.Series(
+[&quot;large&quot; if v &gt;= 50_000 else &quot;small&quot; for v in orders[&quot;gross_cents&quot;]], index=orders.index
+) # or np.where; np.select for &gt;2 branches
+# --- Polars
+import polars as pl
+orders = (
+pl.scan_parquet(&quot;s3://lake/orders/&quot;)
+.select(&quot;order_id&quot;, &quot;customer_id&quot;, &quot;order_ts&quot;, &quot;amount_cents&quot;, &quot;status&quot;, &quot;region&quot;)
+.filter(pl.col(&quot;region&quot;) == &quot;EU&quot;)
+.rename({&quot;amount_cents&quot;: &quot;gross_cents&quot;})
+.with_columns(
+(pl.col(&quot;gross_cents&quot;) / 100).alias(&quot;gross_eur&quot;),
+pl.when(pl.col(&quot;gross_cents&quot;) &gt;= 50_000).then(pl.lit(&quot;large&quot;))
+.otherwise(pl.lit(&quot;small&quot;)).alias(&quot;tier&quot;),
+)
+) # nothing has executed yet; .collect() runs it
+# --- PySpark
+from pyspark.sql import functions as F
+orders = (
+spark.read.parquet(&quot;s3://lake/orders/&quot;)
+.select(&quot;order_id&quot;, &quot;customer_id&quot;, &quot;order_ts&quot;, &quot;amount_cents&quot;, &quot;status&quot;, &quot;region&quot;)
+.where(F.col(&quot;region&quot;) == &quot;EU&quot;)
+.withColumnRenamed(&quot;amount_cents&quot;, &quot;gross_cents&quot;)
+.withColumn(&quot;gross_eur&quot;, F.col(&quot;gross_cents&quot;) / 100)
+.withColumn(&quot;tier&quot;, F.when(F.col(&quot;gross_cents&quot;) &gt;= 50_000, &quot;large&quot;).otherwise(&quot;small&quot;))
+)
+Semantic notes. pandas filters= only prunes row groups whose statistics exclude the predicate — it is not a
+guaranteed row filter for nested predicates, so treat it as an optimisation and re-filter if correctness depends on
+it. gross_cents / 100 yields float64 in pandas, Float64 in Polars, and DOUBLE in Spark; for money, divide in
+435</p></section><section id="page-436"><small>Page 436</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+Decimal or keep cents. Chained withColumn calls in Spark each add a plan node — building 200 of them is a
+known plan-explosion pattern; use one select with a list of columns.
+</p><h3 id="filter-sort-deduplicate-nulls-cast-572">Filter, sort, deduplicate, nulls, cast</h3><p>
+# --- pandas
+q = orders[(orders[&quot;status&quot;] == &quot;shipped&quot;) &amp; (orders[&quot;gross_cents&quot;] &gt; 0)]
+q = q.sort_values([&quot;customer_id&quot;, &quot;order_ts&quot;], ascending=[True, False], na_position=&quot;last&quot;,
+kind=&quot;stable&quot;)
+q = q.drop_duplicates(subset=[&quot;customer_id&quot;, &quot;order_ts&quot;], keep=&quot;first&quot;)
+q = q.assign(coupon=q[&quot;coupon&quot;].fillna(&quot;NONE&quot;)).dropna(subset=[&quot;customer_id&quot;])
+same = q[&quot;a&quot;].eq(q[&quot;b&quot;]) | (q[&quot;a&quot;].isna() &amp; q[&quot;b&quot;].isna()) # null-safe equality
+q[&quot;customer_id&quot;] = q[&quot;customer_id&quot;].astype(&quot;int64[pyarrow]&quot;)
+# --- Polars
+q = (
+orders.filter((pl.col(&quot;status&quot;) == &quot;shipped&quot;) &amp; (pl.col(&quot;gross_cents&quot;) &gt; 0))
+.sort([&quot;customer_id&quot;, &quot;order_ts&quot;], descending=[False, True], nulls_last=True)
+.unique(subset=[&quot;customer_id&quot;, &quot;order_ts&quot;], keep=&quot;first&quot;, maintain_order=True)
+.with_columns(pl.col(&quot;coupon&quot;).fill_null(&quot;NONE&quot;))
+.drop_nulls(subset=[&quot;customer_id&quot;])
+.with_columns(pl.col(&quot;a&quot;).eq_missing(pl.col(&quot;b&quot;)).alias(&quot;same&quot;),
+pl.col(&quot;customer_id&quot;).cast(pl.Int64, strict=False))
+)
+# --- PySpark
+q = (
+orders.where((F.col(&quot;status&quot;) == &quot;shipped&quot;) &amp; (F.col(&quot;gross_cents&quot;) &gt; 0))
+.orderBy(F.col(&quot;customer_id&quot;).asc(), F.col(&quot;order_ts&quot;).desc_nulls_last())
+.dropDuplicates([&quot;customer_id&quot;, &quot;order_ts&quot;]) # keeps an arbitrary row
+.fillna({&quot;coupon&quot;: &quot;NONE&quot;})
+.dropna(subset=[&quot;customer_id&quot;])
+.withColumn(&quot;same&quot;, F.col(&quot;a&quot;).eqNullSafe(F.col(&quot;b&quot;)))
+.withColumn(&quot;customer_id&quot;, F.col(&quot;customer_id&quot;).cast(&quot;bigint&quot;))
+)
+Semantic notes. Spark&#x27;s dropDuplicates has no keep argument and no ordering guarantee — the
+deterministic idiom is row_number() over a window ordered by a tiebreaker, then filter to 1. Polars&#x27; unique
+without maintain_order=True is faster but non-deterministic in which duplicate survives. Casting an out-of-
+range value gives NULL in Spark and Polars strict=False, but raises in Polars strict mode and can overflow
+silently in NumPy-backed pandas.
+</p><h3 id="group-by-having-joins-573">Group by, having, joins</h3><p>
+# --- pandas
+g = (orders.groupby(&quot;region&quot;, dropna=False, observed=True)
+.agg(order_count=(&quot;order_id&quot;, &quot;size&quot;),
+gross=(&quot;gross_cents&quot;, &quot;sum&quot;),
+uniq_customers=(&quot;customer_id&quot;, &quot;nunique&quot;))
+.reset_index())
+g = g[g[&quot;order_count&quot;] &gt;= 100]
+j= orders.merge(customers, on=&quot;customer_id&quot;, how=&quot;left&quot;, validate=&quot;m:1&quot;, indicator=True)
+anti = j.loc[j[&quot;_merge&quot;] == &quot;left_only&quot;].drop(columns=&quot;_merge&quot;)
+# --- Polars
+g = (orders.group_by(&quot;region&quot;)
+.agg(pl.len().alias(&quot;order_count&quot;),
+pl.col(&quot;gross_cents&quot;).sum().alias(&quot;gross&quot;),
+pl.col(&quot;customer_id&quot;).n_unique().alias(&quot;uniq_customers&quot;))
+.filter(pl.col(&quot;order_count&quot;) &gt;= 100))
+j= orders.join(customers, on=&quot;customer_id&quot;, how=&quot;left&quot;)
+436</p></section><section id="page-437"><small>Page 437</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+anti = orders.join(customers, on=&quot;customer_id&quot;, how=&quot;anti&quot;)
+semi = orders.join(customers, on=&quot;customer_id&quot;, how=&quot;semi&quot;)
+# --- PySpark
+g = (orders.groupBy(&quot;region&quot;)
+.agg(F.count(&quot;*&quot;).alias(&quot;order_count&quot;),
+F.sum(&quot;gross_cents&quot;).alias(&quot;gross&quot;),
+F.countDistinct(&quot;customer_id&quot;).alias(&quot;uniq_customers&quot;))
+.where(F.col(&quot;order_count&quot;) &gt;= 100))
+j= orders.join(customers, on=&quot;customer_id&quot;, how=&quot;left&quot;)
+anti = orders.join(customers, on=&quot;customer_id&quot;, how=&quot;left_anti&quot;)
+semi = orders.join(customers, on=&quot;customer_id&quot;, how=&quot;left_semi&quot;)
+pandas has no anti-join or semi-join primitive; indicator=True plus a filter is the correct idiom, and isin on
+the key is the fast alternative for a single key column. Joining on on=&quot;customer_id&quot; (a string, not two Column
+objects) is what keeps Spark from emitting two customer_id columns; orders.customer_id == custom‐
+ers.customer_id produces a duplicated name that then fails with AMBIGUOUS_REFERENCE. In Polars, semi and
+anti never duplicate rows even when the right side has duplicate keys — a left join does.
+</p><h3 id="union-pivot-unpivot-windows-574">Union, pivot, unpivot, windows</h3><p>
+# --- pandas
+u = pd.concat([eu_orders, us_orders], ignore_index=True) # union by name, missing cols -&gt; NaN
+p = orders.pivot_table(index=&quot;region&quot;, columns=&quot;status&quot;, values=&quot;gross_cents&quot;,
+aggfunc=&quot;sum&quot;, fill_value=0).reset_index()
+long= p.melt(id_vars=&quot;region&quot;, var_name=&quot;status&quot;, value_name=&quot;gross&quot;)
+w = orders.sort_values([&quot;customer_id&quot;, &quot;order_ts&quot;])
+w[&quot;rnk&quot;] = w.groupby(&quot;customer_id&quot;)[&quot;gross_cents&quot;].rank(method=&quot;dense&quot;, ascending=False)
+w[&quot;running&quot;] = w.groupby(&quot;customer_id&quot;)[&quot;gross_cents&quot;].cumsum()
+w[&quot;prev_ts&quot;] = w.groupby(&quot;customer_id&quot;)[&quot;order_ts&quot;].shift(1)
+# --- Polars
+u = pl.concat([eu_orders, us_orders], how=&quot;diagonal_relaxed&quot;) # fills missing cols with null
+p = orders.pivot(on=&quot;status&quot;, index=&quot;region&quot;, values=&quot;gross_cents&quot;, aggregate_function=&quot;sum&quot;)
+long= p.unpivot(index=&quot;region&quot;, variable_name=&quot;status&quot;, value_name=&quot;gross&quot;)
+w = orders.with_columns(
+pl.col(&quot;gross_cents&quot;).rank(&quot;dense&quot;, descending=True).over(&quot;customer_id&quot;).alias(&quot;rnk&quot;),
+pl.col(&quot;gross_cents&quot;).cum_sum().over(&quot;customer_id&quot;, order_by=&quot;order_ts&quot;).alias(&quot;running&quot;),
+pl.col(&quot;order_ts&quot;).shift(1).over(&quot;customer_id&quot;, order_by=&quot;order_ts&quot;).alias(&quot;prev_ts&quot;),
+)
+# --- PySpark
+from pyspark.sql import Window
+u = eu_orders.unionByName(us_orders, allowMissingColumns=True) # union() is positional
+p = orders.groupBy(&quot;region&quot;).pivot(&quot;status&quot;).agg(F.sum(&quot;gross_cents&quot;))
+long= orders.unpivot([&quot;region&quot;], [&quot;gross_cents&quot;, &quot;net_cents&quot;], &quot;metric&quot;, &quot;value&quot;)
+win = Window.partitionBy(&quot;customer_id&quot;).orderBy(&quot;order_ts&quot;)
+run = win.rowsBetween(Window.unboundedPreceding, Window.currentRow)
+w = (orders
+.withColumn(&quot;rnk&quot;, F.dense_rank().over(
+Window.partitionBy(&quot;customer_id&quot;).orderBy(F.col(&quot;gross_cents&quot;).desc())))
+.withColumn(&quot;running&quot;, F.sum(&quot;gross_cents&quot;).over(run))
+.withColumn(&quot;prev_ts&quot;, F.lag(&quot;order_ts&quot;, 1).over(win)))
+DataFrame.union in Spark matches columns by position, which is a classic production incident when two
+upstream jobs reorder a schema; always use unionByName. pivot without an explicit value list forces Spark to
+run a distinct query first, an extra job; pass pivot(&quot;status&quot;, [&quot;shipped&quot;, &quot;cancelled&quot;, &quot;pending&quot;]). Po‐
+lars pivot is eager only — on a LazyFrame you must collect() first, because the output schema is data-de‐
+pendent.
+437</p></section><section id="page-438"><small>Page 438</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+</p><h3 id="explode-structs-strings-dates-write-575">Explode, structs, strings, dates, write</h3><p>
+# --- pandas
+e = orders.explode(&quot;item_skus&quot;) # empty list -&gt; one NaN row
+city= orders[&quot;ship_addr&quot;].struct.field(&quot;city&quot;) # pyarrow-backed only
+m = orders[&quot;order_ref&quot;].str.extract(r&quot;^(?P&lt;channel&gt;[A-Z]{2})-(\d{6})$&quot;)
+d = pd.to_datetime(orders[&quot;order_ts_str&quot;], format=&quot;%Y-%m-%d %H:%M:%S&quot;, utc=True, errors=&quot;coerce&quot;)
+day= d.dt.floor(&quot;D&quot;)
+nxt = d + pd.Timedelta(days=7)
+orders.to_parquet(&quot;s3://lake/curated/&quot;, partition_cols=[&quot;region&quot;, &quot;dt&quot;], index=False)
+# --- Polars
+e = orders.explode(&quot;item_skus&quot;)
+city= pl.col(&quot;ship_addr&quot;).struct.field(&quot;city&quot;)
+m = pl.col(&quot;order_ref&quot;).str.extract_groups(r&quot;^([A-Z]{2})-(\d{6})$&quot;)
+d = pl.col(&quot;order_ts_str&quot;).str.to_datetime(&quot;%Y-%m-%d %H:%M:%S&quot;, time_zone=&quot;UTC&quot;, strict=False)
+day= pl.col(&quot;order_ts&quot;).dt.truncate(&quot;1d&quot;)
+nxt = pl.col(&quot;order_ts&quot;).dt.offset_by(&quot;7d&quot;)
+orders.write_parquet(&quot;s3://lake/curated/&quot;, partition_by=[&quot;region&quot;, &quot;dt&quot;])
+# --- PySpark
+e = orders.select(&quot;order_id&quot;, F.explode_outer(&quot;item_skus&quot;).alias(&quot;sku&quot;))
+city= F.col(&quot;ship_addr.city&quot;)
+m = F.regexp_extract(&quot;order_ref&quot;, r&quot;^([A-Z]{2})-(\d{6})$&quot;, 1)
+d = F.to_timestamp(&quot;order_ts_str&quot;, &quot;yyyy-MM-dd HH:mm:ss&quot;)
+day= F.date_trunc(&quot;day&quot;, F.col(&quot;order_ts&quot;))
+nxt = F.date_add(F.col(&quot;order_ts&quot;), 7)
+orders.write.mode(&quot;overwrite&quot;).partitionBy(&quot;region&quot;, &quot;dt&quot;).parquet(&quot;s3://lake/curated/&quot;)
+explode drops rows whose array is empty or null in Spark and Polars-with- null; explode_outer keeps them
+with a NULL value, and pandas explode keeps them as NaN. Spark date format strings are Java SimpleDate‐
+Format-style ( yyyy-MM-dd), Polars and pandas are strftime-style ( %Y-%m-%d); mixing them gives a parse
+failure or, worse for Spark under spark.sql.legacy.timeParserPolicy=LEGACY, a wrong date. Spark&#x27;s
+partitionBy with mode(&quot;overwrite&quot;) deletes the whole table path unless
+spark.sql.sources.partitionOverwriteMode=dynamic is set.
+Interview probe. A nightly Spark job writes region=EU/dt=2026-08-31 with mode(&quot;overwrite&quot;) and the next
+morning the other 40 regions are gone. What happened and what is the fix? Strong answer. Static overwrite
+mode deletes every file under the table root before writing. Fix is
+spark.sql.sources.partitionOverwriteMode=dynamic, which only replaces partitions present in the output, or
+move to an Apache Iceberg or Delta Lake table where a partition-scoped MERGE/ REPLACE WHERE is transactional
+and the old snapshot is recoverable. Red flag. Candidate proposes writing to a temp path and renaming — on
+object storage that is a non-atomic copy, and it does not survive a partial failure.
+438</p></section><section id="page-439"><small>Page 439</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+</p><h3 id="where-they-disagree-in-ways-that-cause-bugs-576">Where they disagree in ways that cause bugs</h3><p>
+Behaviour pandas Polars PySpark
+null == null False ( NaN), NA for pd.NA null NULL
+Null-safe compare .eq() plus isna() guard eq_missing eqNullSafe ( &lt;=&gt;)
+sum of all nulls 0.0 0 NULL
+Nulls in groupby key dropped unless dropna=False kept as a group kept as a group
+Join on null key NaN keys do not match; pd.NA may do not match do not match
+Sort null placement na_position=&quot;last&quot; default nulls_last=False de‐
+fault
+nulls first ascending
+Sort stability stable with kind=&quot;stable&quot; stable by default not stable across partitions
+Integer overflow int64 wraps silently (NumPy) raises or upcasts wraps silently
+Empty group after filter absent unless categorical ob‐
+served=False
+absent absent
+count(col) vs
+count(*)
+size counts nulls, count does not pl.len() vs .count() count(&quot;*&quot;) vs
+count(col)
+Three of these deserve emphasis because they change results rather than raising. First, SUM over an all-null
+group returns NULL in Spark and 0 in pandas: a revenue rollup migrated from pandas to Spark will turn zeros
+into nulls, and any downstream WHERE revenue &gt; 0 will silently drop rows. Wrap with COALESCE. Second,
+sort stability: pandas&#x27; default kind=&quot;quicksort&quot; is not stable, and Spark&#x27;s orderBy gives a total order on the
+sort keys only, so two rows with equal keys may swap between runs. Any &quot;pick the latest row per key&quot; logic
+must include a deterministic tiebreaker such as order_id. Third, integer overflow: amount_cents summed
+across a billion rows in Spark BIGINT wraps at 9.2e18 without error, and NumPy int64 does the same; Polars
+raises on strict overflow. Sum money in DECIMAL(38, 2) when the row count is large.
+Interview probe. In pandas your groupby(&quot;region&quot;).sum() returns 12 regions; the identical Spark job returns 13.
+Nothing else changed. Why? Strong answer. pandas drops null grouping keys by default ( dropna=True); Spark
+keeps NULL as its own group. The 13th row is the null-region bucket. The fix is to decide explicitly — either
+dropna=False in pandas or a WHERE region IS NOT NULL in Spark — and to assert group counts in a test so the
+choice is pinned. Red flag. Candidate blames floating-point differences without checking the group count.
+</p><h3 id="moving-between-them-arrow-and-when-to-pandas-is-wrong-577">Moving between them: Arrow, and when to_pandas() is wrong</h3><p>
+All three speak Apache Arrow, so conversions can be zero-copy or near it, but only in specific directions. Polars
+is backed by Arrow arrays natively, so df.to_arrow() is a metadata operation and pl.from_arrow(tbl) like‐
+wise. pandas with dtype_backend=&quot;pyarrow&quot; shares buffers with Arrow; NumPy-backed pandas does not, and
+to_pandas() copies and converts, which also loses nullability (int64 with nulls becomes float64). The rule:
+keep the whole hop Arrow-typed or expect a full materialisation plus a dtype downgrade.
+Spark is different in kind. spark_df.toPandas() collects every partition to the driver JVM, serialises it, and
+rebuilds it in the driver&#x27;s Python process — three copies of the data in one process that was sized for
+coordination, not for data. It is correct only after an aggregation has cut the result to something you would
+happily print. Use spark.sql.execution.arrow.pyspark.enabled=true to make the transfer columnar and
+roughly an order of magnitude faster, and set spark.driver.maxResultSize to a value that fails fast rather
+439</p></section><section id="page-440"><small>Page 440</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+than OOMing. For row-wise Python on a distributed frame, do not collect at all — use mapInPandas or apply‐
+InPandas, which ship Arrow batches to the executors and run your pandas function there.
+def score_partition(batches: &quot;Iterator[pd.DataFrame]&quot;) -&gt; &quot;Iterator[pd.DataFrame]&quot;:
+model = load_model() # once per partition, not per row
+for pdf in batches:
+pdf[&quot;risk&quot;] = model.predict(pdf[[&quot;gross_cents&quot;, &quot;item_count&quot;]])
+yield pdf
+scored = orders.mapInPandas(score_partition, schema=&quot;order_id bigint, risk double&quot;)
+Interview probe. When is toPandas() on a Spark DataFrame defensible in production code? Strong answer.
+When the frame is already reduced to a bounded size — a few thousand rows of aggregates for a report, a model
+coefficient table, a config lookup — and you can state the bound from the query, not from today&#x27;s data volume.
+Otherwise use mapInPandas/ applyInPandas to push pandas to the executors, or write to Parquet and let a single-
+node Polars process read it. The tell for a bad toPandas() is that no LIMIT, aggregation or key filter precedes it.
+Red flag. Candidate says &quot;it is fine, we enabled Arrow.&quot; Arrow makes the transfer faster; it does not stop the
+driver from holding the entire dataset.
+</p><h3 id="ten-solved-dataframe-problems-578">Ten solved DataFrame problems</h3><p>
+Every problem below is one an interviewer can pose in fifteen minutes and grade in three. The grading signal
+is rarely &quot;did it run&quot; — it is whether you picked an API whose cost model matches the data size, and whether
+your answer is deterministic.
+</p><h3 id="p1-latest-record-per-key-from-a-change-stream-easy-579">P1. Latest record per key from a change stream — Easy</h3><p>
+Asked at. Large e-commerce, fintech CDC platforms, ride-hailing.
+Problem. A CDC topic has been landed as files. Collapse it to one row per customer_id: the newest change,
+with a deterministic tiebreaker when two changes share a timestamp, and with deletes removed.
+Schema. customer_id BIGINT, op CHAR(1), lsn BIGINT, updated_at TIMESTAMP, email STRING, tier
+STRING
+Solution.
+import polars as pl
+latest = (
+changes
+.sort([&quot;customer_id&quot;, &quot;updated_at&quot;, &quot;lsn&quot;])
+.group_by(&quot;customer_id&quot;, maintain_order=True)
+.last()
+.filter(pl.col(&quot;op&quot;) != &quot;D&quot;)
+)
+PySpark for the same logic at lake scale:
+from pyspark.sql import Window, functions as F
+w = Window.partitionBy(&quot;customer_id&quot;).orderBy(F.col(&quot;updated_at&quot;).desc(), F.col(&quot;lsn&quot;).desc())
+latest = (
+changes.withColumn(&quot;rn&quot;, F.row_number().over(w))
+.filter(&quot;rn = 1 AND op &lt;&gt; &#x27;D&#x27;&quot;)
+440</p></section><section id="page-441"><small>Page 441</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+.drop(&quot;rn&quot;)
+)
+Why it works. lsn (the source log sequence number) is the tiebreaker that makes the result reproducible;
+timestamps in CDC collide constantly because the source commits many rows in one transaction. dropDuplic‐
+ates([&quot;customer_id&quot;]) and drop_duplicates(keep=&quot;first&quot;) without a prior sort are both non-determinist‐
+ic — Spark keeps whichever row an arbitrary partition surfaces first.
+Complexity / cost. One shuffle by key plus a sort within partition, O(n log n). Polars does this in memory
+single-node; Spark is right past roughly 50 GB of change data.
+Follow-ups they add.
+•
+•
+Delete tombstones must survive as anti-join keys against the target table — how?
+Do it incrementally: only keys touched in this batch, then MERGE INTO Iceberg.
+</p><h3 id="p2-seven-day-rolling-metric-with-a-date-spine-medium-580">P2. Seven-day rolling metric with a date spine — Medium</h3><p>
+Asked at. Subscription analytics, marketplaces, ad tech.
+Problem. Daily active minutes per store, as a trailing 7-day sum. Days with no events must appear with zero,
+not be skipped.
+Schema. store_id INT, event_date DATE, minutes DOUBLE
+Solution.
+spine= spark.sql(&quot;&quot;&quot;
+SELECT store_id, d AS event_date
+FROM (SELECT DISTINCT store_id FROM events)
+LATERAL VIEW explode(sequence(DATE&#x27;2026-01-01&#x27;, DATE&#x27;2026-03-31&#x27;, INTERVAL 1 DAY)) t AS d
+&quot;&quot;&quot;)
+daily= events.groupBy(&quot;store_id&quot;, &quot;event_date&quot;).agg(F.sum(&quot;minutes&quot;).alias(&quot;minutes&quot;))
+filled = spine.join(daily, [&quot;store_id&quot;, &quot;event_date&quot;], &quot;left&quot;).fillna(0.0, [&quot;minutes&quot;])
+w7 = Window.partitionBy(&quot;store_id&quot;).orderBy(&quot;event_date&quot;).rowsBetween(-6, 0)
+rolling= filled.withColumn(&quot;minutes_7d&quot;, F.sum(&quot;minutes&quot;).over(w7))
+In Polars the spine is optional if you only need the sum, because the rolling window is defined in time, not in
+rows:
+rolling= daily.sort(&quot;event_date&quot;).rolling(
+index_column=&quot;event_date&quot;, period=&quot;7d&quot;, group_by=&quot;store_id&quot;
+).agg(pl.col(&quot;minutes&quot;).sum().alias(&quot;minutes_7d&quot;))
+Why it works. rowsBetween(-6, 0) counts rows, so a missing day silently widens the window to 7 observed
+days — a real reporting bug. The spine converts a ragged series into a dense one so row offsets equal day off‐
+sets. rangeBetween on a numeric day key is the other fix.
+Complexity / cost. Spine is a broadcast-sized cross join; the window costs one shuffle by store_id. Watch for
+one giant store: a partition holding 200M rows will spill.
+Follow-ups they add.
+•
+•
+Same metric per store per calendar week, aligned to Monday.
+Backfill three years without recomputing the whole window each run.
+441</p></section><section id="page-442"><small>Page 442</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+</p><h3 id="p3-sessionize-events-with-a-30-minute-inactivity-gap-medium-581">P3. Sessionize events with a 30-minute inactivity gap — Medium</h3><p>
+Asked at. Streaming media, ad tech, large search.
+Problem. Assign session ids per user: a new session starts when the gap from the previous event exceeds 30
+minutes.
+Schema. user_id BIGINT, event_ts TIMESTAMP, page STRING
+Solution.
+w = Window.partitionBy(&quot;user_id&quot;).orderBy(&quot;event_ts&quot;)
+gap_s = F.unix_timestamp(&quot;event_ts&quot;) - F.unix_timestamp(F.lag(&quot;event_ts&quot;).over(w))
+is_new= (gap_s.isNull() | (gap_s &gt; 1800)).cast(&quot;int&quot;)
+sessions = (
+events
+.withColumn(&quot;session_idx&quot;, F.sum(is_new).over(w.rowsBetween(Window.unboundedPreceding, 0)))
+.withColumn(&quot;session_id&quot;, F.concat_ws(&quot;-&quot;
+, &quot;user_id&quot;, &quot;session_idx&quot;))
+)
+Polars is the same three steps and reads better for a single-node job:
+sessions = events.sort(&quot;user_id&quot;, &quot;event_ts&quot;).with_columns(
+((pl.col(&quot;event_ts&quot;).diff().dt.total_seconds() &gt; 1800)
+| pl.col(&quot;event_ts&quot;).diff().is_null())
+.cum_sum().over(&quot;user_id&quot;).alias(&quot;session_idx&quot;)
+)
+Why it works. A running sum over a boolean gap flag is the canonical gaps-and-islands trick: each flag
+increments a counter that is constant inside a session. No self-join, one pass after the sort.
+Complexity / cost. One shuffle plus a per-partition sort. The default ordered window frame in Spark is RANGE
+BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW, which ties rows with equal timestamps together — state
+the frame explicitly.
+Follow-ups they add.
+•
+•
+Cap sessions at 4 hours regardless of activity.
+Do it in Structured Streaming with session_window and watermarks.
+</p><h3 id="p4-point-in-time-join-to-a-versioned-dimension-hard-582">P4. Point-in-time join to a versioned dimension — Hard</h3><p>
+Asked at. Fintech, ride-hailing pricing, large retail.
+Problem. Attribute each event to the dimension row that was current when the event happened. The
+dimension is an SCD Type 2 with valid_from and valid_to.
+Schema. events(event_id, driver_id, event_ts) and driver_scd(driver_id, region, valid_from
+TIMESTAMP, valid_to TIMESTAMP)
+Solution. Single node, this is a one-liner because both libraries have an as-of join:
+attributed = events.sort(&quot;event_ts&quot;).join_asof(
+driver_scd.sort(&quot;valid_from&quot;),
+left_on=&quot;event_ts&quot;, right_on=&quot;valid_from&quot;, by=&quot;driver_id&quot;, strategy=&quot;backward&quot;,
+)
+Spark has no as-of join. The naive form is the trap:
+442</p></section><section id="page-443"><small>Page 443</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+-- Naive: correct result, catastrophic plan
+SELECT e.event_id, d.region
+FROM events e JOIN driver_scd d
+ON e.driver_id= d.driver_id
+AND e.event_ts &gt;= d.valid_from AND e.event_ts &lt; d.valid_to
+The equality on driver_id gives a hash/sort-merge join, but the range predicate is a residual applied after
+pairing, so every event is materialised against every version of its driver. With 5B events and an average of 40
+versions per driver, that is 200B intermediate rows, and any driver with thousands of versions turns one task
+into a multi-hour straggler.
+The scalable fix is to make the range explicit as an equality on a coarse bucket:
+dim_days= driver_scd.withColumn(
+&quot;day&quot;, F.explode(F.sequence(F.to_date(&quot;valid_from&quot;), F.to_date(F.col(&quot;valid_to&quot;) -
+F.expr(&quot;INTERVAL 1 SECOND&quot;)), F.expr(&quot;INTERVAL 1 DAY&quot;)))
+)
+attributed = (
+events.withColumn(&quot;day&quot;, F.to_date(&quot;event_ts&quot;))
+.join(dim_days, [&quot;driver_id&quot;, &quot;day&quot;])
+.filter((F.col(&quot;event_ts&quot;) &gt;= &quot;valid_from&quot;) &amp; (F.col(&quot;event_ts&quot;) &lt; &quot;valid_to&quot;))
+)
+events 5B rows
+driver
+_
+scd 40 versions
+per driver
+add day bucket
+naive equi join on
+driver
+id
+_
+expand version to one
+row per valid day
+equi join on driver
+id
+_
+and day
+200B paired rows then
+range filter
+residual filter on exact
+timestamp
+Figure 15.2 — P4. Point-in-time join to a versioned dimension — Hard
+Why it works. Bucket expansion trades a bounded increase in dimension rows (versions times days of valid‐
+ity) for an equi-join key with high cardinality, so the shuffle spreads and the residual filter runs on a small
+candidate set. If the dimension fits in a few hundred MB, skip all of it and broadcast(driver_scd) with the
+range predicate inline — a broadcast nested loop over a small side is fine. On Databricks Runtime the
+RANGE_JOIN hint with a bin size does the bucketing for you.
+Complexity / cost. Bucketed version is two shuffles and near-linear in event count. Guard against open-ended
+valid_to values such as 9999-12-31, which would expand one version into three million day rows — clamp
+to the batch window.
+443</p></section><section id="page-444"><small>Page 444</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+Follow-ups they add.
+•
+•
+Late-arriving dimension rows invalidate yesterday&#x27;s attribution. How do you correct it?
+Both sides are streams: what does the watermark on each side have to be?
+Interview probe. Your point-in-time join has one task running for two hours while 1,999 finished in a minute. What
+is happening and what do you change? Strong answer. A single key holds most of the candidate pairs — one
+driver with thousands of versions, or a null/sentinel driver_id. I check the Spark UI stage summary for max
+versus median shuffle read bytes, filter or salt the sentinel key, clamp the expansion, and verify AQE skew join is
+on. If the dimension is small I force a broadcast so there is no shuffle to skew. Red flag. Candidate raises
+spark.sql.shuffle.partitions to 20,000 and calls it done. More partitions never splits one key.
+</p><h3 id="p5-long-metrics-table-to-wide-easy-583">P5. Long metrics table to wide — Easy</h3><p>
+Asked at. BI platform teams, observability, large SaaS.
+Problem. Pivot (entity_id, metric_name, value) into one column per metric — first for a fixed metric list,
+then when the list is discovered at runtime.
+Solution.
+FIXED = [&quot;latency_p50&quot;, &quot;latency_p99&quot;, &quot;error_rate&quot;]
+wide = metrics.groupBy(&quot;entity_id&quot;).pivot(&quot;metric_name&quot;, FIXED).agg(F.first(&quot;value&quot;))
+names = [r[0] for r in metrics.select(&quot;metric_name&quot;).distinct().collect()] # extra job
+wide_dyn= metrics.groupBy(&quot;entity_id&quot;).pivot(&quot;metric_name&quot;, sorted(names)).agg(F.first(&quot;value&quot;))
+Polars, where the fixed/dynamic distinction disappears because the frame is already local:
+wide = metrics.pivot(on=&quot;metric_name&quot;, index=&quot;entity_id&quot;, values=&quot;value&quot;, aggregate_function=&quot;first&quot;)
+Why it works. Passing the value list to pivot lets Spark plan a single aggregation. Omitting it forces a col‐
+lect of distinct values — an extra job — and makes the output schema data-dependent, which breaks down‐
+stream contracts the first day a new metric appears. Pin the list, and route unknown metrics to a quarantine
+table.
+Complexity / cost. One shuffle. Cardinality is the risk: a pivot over 5,000 metric names creates 5,000 columns
+and a plan the analyzer struggles with.
+Follow-ups they add.
+•
+•
+Unpivot back with stack or Polars unpivot.
+Two rows for the same (entity_id, metric_name) — is first acceptable?
+</p><h3 id="p6-explode-array-of-structs-and-aggregate-back-medium-584">P6. Explode array-of-structs and aggregate back — Medium</h3><p>
+Asked at. E-commerce order pipelines, logistics, payments.
+Problem. orders.items is array&lt;struct&lt;sku:string, qty:int, unit_price:decimal(10,2)&gt;&gt;. Produce or‐
+der-level item count and gross merchandise value, plus a flat line-item table.
+Solution.
+lines = (
+orders.select(&quot;order_id&quot;, F.posexplode_outer(&quot;items&quot;).alias(&quot;line_no&quot;, &quot;item&quot;))
+.select(&quot;order_id&quot;, &quot;line_no&quot;, &quot;item.sku&quot;, &quot;item.qty&quot;, &quot;item.unit_price&quot;)
+)
+444</p></section><section id="page-445"><small>Page 445</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+per_order= lines.groupBy(&quot;order_id&quot;).agg(
+F.count(&quot;*&quot;).alias(&quot;line_count&quot;),
+F.sum(F.col(&quot;qty&quot;) * F.col(&quot;unit_price&quot;)).alias(&quot;gmv&quot;),
+)
+If you only need the aggregate, do not explode at all:
+per_order= orders.withColumn(
+&quot;gmv&quot;, F.aggregate(&quot;items&quot;, F.lit(0.0).cast(&quot;decimal(18,2)&quot;),
+lambda acc, x: acc + x.qty * x.unit_price)
+).withColumn(&quot;line_count&quot;, F.size(&quot;items&quot;))
+Why it works. explode drops rows whose array is null or empty — explode_outer keeps them with nulls,
+which is what &quot;count orders&quot; needs. Exploding then regrouping costs a full shuffle on order_id; the higher-or‐
+der aggregate stays inside the row and needs no shuffle at all. Polars mirrors this: .ex‐
+plode(&quot;items&quot;).unnest(&quot;items&quot;) versus pl.col(&quot;items&quot;).list.eval(...).
+Complexity / cost. Explode-then-group: one shuffle, output fan-out equal to average array length. Higher-
+order function: zero shuffle, one pass.
+Follow-ups they add.
+•
+Preserve line order after a shuffle.
+•
+Arrays average 200 elements and one order has 500,000. What breaks?
+</p><h3 id="p7-per-group-top-n-and-per-group-percentiles-medium-585">P7. Per-group top N and per-group percentiles — Medium</h3><p>
+Asked at. Search ranking, marketplaces, gaming.
+Problem. Top 3 products by revenue per category, and the p50/p95 revenue per category.
+Solution.
+w = Window.partitionBy(&quot;category_id&quot;).orderBy(F.col(&quot;revenue&quot;).desc(), F.col(&quot;product_id&quot;))
+top3= sales.withColumn(&quot;rnk&quot;, F.row_number().over(w)).filter(&quot;rnk &lt;= 3&quot;)
+pcts= sales.groupBy(&quot;category_id&quot;).agg(
+F.expr(&quot;percentile_approx(revenue, array(0.5, 0.95), 10000)&quot;).alias(&quot;p50_p95&quot;)
+)
+Why it works. row_number gives exactly N rows; rank returns more than N under ties and dense_rank re‐
+turns a different set again — pick deliberately and add a tiebreaker column so reruns match. percent‐
+ile_approx uses a GK sketch with bounded error controlled by the accuracy argument (default 10,000,
+roughly 0.01% relative error) and is partial-aggregable; exact percentile sorts every group and is only safe
+for small groups.
+Complexity / cost. Both are one shuffle by category_id. Approximate percentiles aggregate map-side; exact
+ones do not.
+Follow-ups they add.
+•
+•
+Top N per group without a window function.
+p95 across a full year without rescanning history each day.
+</p><h3 id="p8-detect-schema-drift-between-two-batches-medium-586">P8. Detect schema drift between two batches — Medium</h3><p>
+Asked at. Platform and data quality teams, ingestion frameworks.
+445</p></section><section id="page-446"><small>Page 446</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+Problem. Compare yesterday&#x27;s landed batch schema to today&#x27;s and emit a reconciliation report classifying
+each difference as compatible or breaking.
+Solution.
+from pyspark.sql.types import StructType, StructField
+def flatten(schema: StructType, prefix: str = &quot;&quot;) -&gt; dict[str, tuple[str, bool]]:
+out: dict[str, tuple[str, bool]] = {}
+for f in schema.fields:
+name = f&quot;{prefix}{f.name}&quot;
+if isinstance(f.dataType, StructType):
+out |= flatten(f.dataType, f&quot;{name}.&quot;)
+else:
+out[name] = (f.dataType.simpleString(), f.nullable)
+return out
+WIDENING = {(&quot;int&quot;, &quot;bigint&quot;), (&quot;float&quot;, &quot;double&quot;), (&quot;date&quot;, &quot;timestamp&quot;)}
+def drift(old: StructType, new: StructType) -&gt; list[dict[str, str]]:
+a, b = flatten(old), flatten(new)
+rows: list[dict[str, str]] = []
+for col in sorted(a.keys() | b.keys()):
+if col not in a:
+rows.append({&quot;column&quot;: col, &quot;change&quot;: &quot;added&quot;, &quot;severity&quot;: &quot;compatible&quot;})
+elif col not in b:
+rows.append({&quot;column&quot;: col, &quot;change&quot;: &quot;removed&quot;, &quot;severity&quot;: &quot;breaking&quot;})
+elif a[col][0] != b[col][0]:
+ok = (a[col][0], b[col][0]) in WIDENING
+rows.append({&quot;column&quot;: col, &quot;change&quot;: f&quot;{a[col][0]} -&gt; {b[col][0]}&quot;
+,
+&quot;severity&quot;: &quot;compatible&quot; if ok else &quot;breaking&quot;})
+elif a[col][1] and not b[col][1]:
+rows.append({&quot;column&quot;: col, &quot;change&quot;: &quot;now required&quot;, &quot;severity&quot;: &quot;breaking&quot;})
+return rows
+Why it works. Drift detection has to be structural, not string comparison of printSchema output: nested
+fields, nullability and safe widening all need separate verdicts. Reading two Parquet footers or two Iceberg
+snapshot schemas is metadata-only, so the check costs milliseconds and belongs in the ingest task, before any
+write.
+Complexity / cost. O(number of columns). No data scan.
+Follow-ups they add.
+•
+•
+Wire the verdict to Schema Registry compatibility mode.
+Column renamed rather than dropped plus added — how would you detect that?
+</p><h3 id="p9-fact-to-dimension-join-small-then-large-hard-587">P9. Fact-to-dimension join, small then large — Hard</h3><p>
+Asked at. Every large technology company.
+Problem. Join a 4 TB clicks fact to a 40 MB campaign dimension, then to a 900 GB user_profile dimen‐
+sion where 3% of clicks carry user_id = -1.
+Solution.
+enriched = clicks.join(F.broadcast(campaigns), &quot;campaign_id&quot;, &quot;left&quot;)
+salted = (
+clicks.withColumn(&quot;salt&quot;, F.when(F.col(&quot;user_id&quot;) == -1,
+(F.rand() * 64).cast(&quot;int&quot;)).otherwise(F.lit(0)))
+)
+446</p></section><section id="page-447"><small>Page 447</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+profiles_x= profiles.join(
+spark.range(64).withColumnRenamed(&quot;id&quot;, &quot;salt&quot;),
+F.col(&quot;user_id&quot;) == F.lit(-1), &quot;left&quot;
+).na.fill({&quot;salt&quot;: 0})
+final = salted.join(profiles_x, [&quot;user_id&quot;, &quot;salt&quot;], &quot;left&quot;)
+Situation Strategy Key knob Failure mode
+Dimension under
+~10 MB
+Broadcast hash join spark.sql.autoBroadcastJoinThreshold (10 MB) Driver OOM if the es‐
+timate is stale
+Dimension 10 MB
+to a few GB
+Broadcast via hint or
+AQE promotion
+spark.sql.adaptive.autoBroadcastJoinThreshold Executor memory pres‐
+sure per task
+Both sides large,
+keys even
+Sort-merge join spark.sql.shuffle.partitions plus AQE coalescing Spill if partitions are too
+few
+Both sides large,
+moderate skew
+Sort-merge plus AQE
+skew split
+spark.sql.adaptive.skewJoin.skewedPartitionFactor
+(5)
+Only splits the probe
+side
+One key domin‐
+ates
+Salt the hot key, rep‐
+licate its dim rows
+Salt cardinality Silent duplication if the
+dim is not replicated
+Repeated joins
+on same key
+Bucketed or Z-
+ordered tables
+bucketBy on write Rewrite cost, bucket
+count is permanent
+Why it works. Broadcast eliminates the shuffle of the 4 TB side entirely — the only cost is shipping 40 MB to
+every executor. For the large-large case AQE (default on in Spark 3.5/4.0) splits partitions exceeding both the
+median times the factor and 256 MB, which handles ordinary skew. It cannot help when one key is 3% of 4 TB
+in a single partition, so you salt: the fact gets a random salt on that key only, the dimension row for that key is
+replicated across all salt values, and the join stays correct. Chapter 17 covers skew diagnosis in depth.
+Complexity / cost. Broadcast join is one map-only stage. Salted join is one shuffle whose largest partition is
+roughly hot_key_bytes / 64.
+Follow-ups they add.
+•
+•
+Prove the salted join produces identical row counts to the naive one.
+The dimension is 40 MB compressed but 900 MB in memory. Does the threshold still apply?
+Interview probe. Why did a join that broadcast fine last month suddenly start shuffling? Strong answer. The size
+estimate comes from table statistics or file sizes. The dimension grew past the threshold, or statistics went stale
+after a rewrite, or a filter Spark cannot estimate sits above it. I check the physical plan for BroadcastHashJoin
+versus SortMergeJoin, run ANALYZE TABLE ... COMPUTE STATISTICS, and if the table genuinely must be broad‐
+cast I use an explicit hint rather than trusting the estimator. Red flag. Candidate sets autoBroadcastJoin‐
+Threshold to 2 GB globally.
+</p><h3 id="p10-weighted-average-and-a-correct-rate-metric-medium-588">P10. Weighted average and a correct rate metric — Medium</h3><p>
+Asked at. Ad tech, payments, marketplaces.
+Problem. Report the company-wide click-through rate and average order value from per-store daily aggreg‐
+ates.
+Solution. The wrong answer first, because interviewers plant it:
+wrong = daily.groupBy(&quot;store_id&quot;).agg((F.sum(&quot;clicks&quot;) / F.sum(&quot;impressions&quot;)).alias(&quot;ctr&quot;)) \
+.agg(F.avg(&quot;ctr&quot;).alias(&quot;company_ctr&quot;)) # average of averages
+447</p></section><section id="page-448"><small>Page 448</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+right= daily.agg(
+(F.sum(&quot;clicks&quot;) / F.sum(&quot;impressions&quot;)).alias(&quot;company_ctr&quot;),
+(F.sum(&quot;order_value&quot;) / F.sum(&quot;orders&quot;)).alias(&quot;company_aov&quot;),
+)
+weighted_ctr_by_region= daily.groupBy(&quot;region&quot;).agg(
+(F.sum(F.col(&quot;ctr&quot;) * F.col(&quot;impressions&quot;)) / F.sum(&quot;impressions&quot;)).alias(&quot;ctr&quot;)
+)
+Why it works. A ratio is not additive; its numerator and denominator are. Averaging per-store CTR gives every
+store equal weight, so a store with 12 impressions and one click moves the company number as much as a
+store with 12 million — this is Simpson&#x27;s paradox in production. Store the additive numerator and denominat‐
+or in your aggregate tables and divide only at read time; then any rollup composes correctly. If you are forced
+to start from a ratio, weight it by its own denominator, exactly as in the region example.
+Complexity / cost. Identical to the naive version — this is a correctness fix, not a performance one.
+Follow-ups they add.
+•
+•
+A store has zero impressions. What should its CTR be in the output?
+Model this as a semi-additive measure in a dbt metrics layer.
+</p><h3 id="ten-gotchas-that-fail-candidates-589">Ten gotchas that fail candidates</h3><p>
+# 1. Chained assignment. Wrong: may write to a copy; raises under pandas 3 copy-on-write.
+df[df.tier == &quot;gold&quot;][&quot;discount&quot;] = 0.2
+# Fix:
+df.loc[df[&quot;tier&quot;] == &quot;gold&quot;, &quot;discount&quot;] = 0.2
+# 2. apply where a vectorised expression exists. Wrong: per-row Python, ~100x slower.
+df[&quot;net&quot;] = df.apply(lambda r: r[&quot;gross&quot;] * (1 - r[&quot;discount&quot;]), axis=1)
+# Fix:
+df[&quot;net&quot;] = df[&quot;gross&quot;] * (1 - df[&quot;discount&quot;])
+# 3. groupby.apply returning inconsistent shapes. Wrong: sometimes Series, sometimes DataFrame.
+out = df.groupby(&quot;store_id&quot;).apply(lambda g: g.head(1) if len(g) &gt; 3 else g[&quot;revenue&quot;].sum())
+# Fix: one shape per call, or use a named aggregation.
+out = df.groupby(&quot;store_id&quot;).agg(revenue=(&quot;revenue&quot;, &quot;sum&quot;), n=(&quot;revenue&quot;, &quot;size&quot;))
+# 4. Silent merge fan-out. Wrong: dim has duplicate keys, fact row count quietly triples.
+enriched = fact.merge(dim, on=&quot;product_id&quot;, how=&quot;left&quot;)
+# Fix: assert the cardinality; raises MergeError if dim keys are not unique.
+enriched = fact.merge(dim, on=&quot;product_id&quot;, how=&quot;left&quot;, validate=&quot;many_to_one&quot;)
+# 5. Mixing tz-aware and naive timestamps. Wrong: TypeError, or a silent 8-hour offset.
+df[&quot;lag_h&quot;] = (pd.Timestamp(&quot;2026-09-01&quot;) - df[&quot;event_ts_utc&quot;]).dt.total_seconds() / 3600
+# Fix: normalise everything to UTC-aware at the boundary.
+df[&quot;event_ts_utc&quot;] = pd.to_datetime(df[&quot;event_ts&quot;], utc=True)
+# 6. Float equality and rounding. Wrong: sums of floats are order-dependent across partitions.
+assert total_revenue== expected
+# Fix: money is decimal; comparisons are tolerant.
+assert abs(total_revenue- expected) &lt; 0.01 # or store DECIMAL(18,2), not DOUBLE
+448</p></section><section id="page-449"><small>Page 449</small><p>Chapter 15. DataFrame Engineering: pandas, Polars and PySpark Side by Side
+# 7. Python UDF where a built-in exists. Wrong: serialisation plus opaque to Catalyst.
+upper_udf= F.udf(lambda s: s.upper() if s else None, &quot;string&quot;)
+df = df.withColumn(&quot;code&quot;, upper_udf(&quot;code&quot;))
+# Fix: built-in stays in the JVM, gets pushed down and whole-stage codegen&#x27;d.
+df = df.withColumn(&quot;code&quot;, F.upper(&quot;code&quot;))
+# 8. collect() on a large DataFrame. Wrong: pulls every row to the driver, OOM.
+rows = enriched.collect()
+# Fix: bound it, or write and read back.
+sample= enriched.limit(1000).toPandas()
+# 9. Repeated count() on an uncached DataFrame. Wrong: three full recomputations of the lineage.
+if df.count() &gt; 0: log.info(&quot;rows=%s&quot;
+, df.count())
+# Fix: materialise once.
+df.cache(); n = df.count()
+# 10. Relying on incidental ordering. Wrong: a shuffle or file-listing change reorders output.
+top= df.filter(&quot;rank_score &gt; 0.9&quot;).limit(100)
+# Fix: order explicitly, with a tiebreaker for determinism.
+top= df.orderBy(F.col(&quot;rank_score&quot;).desc(), F.col(&quot;doc_id&quot;)).limit(100)
+Interview probe. You replaced a Python UDF with a built-in and runtime dropped from 40 minutes to 4. Why so
+large a gap? Strong answer. The UDF forces every row out of the JVM into a Python worker and back, pickling on
+both sides, and it is a black box to Catalyst so no predicate pushdown, no codegen, no constant folding. A built-
+in runs in generated JVM bytecode over the columnar batch. When a UDF is genuinely unavoidable I use a
+pandas UDF so the crossing is Arrow batches, not rows. Red flag. Candidate says UDFs are fine because Spark
+parallelises them anyway.
+</p><h3 id="chapter-15-checklist-590">Chapter 15 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Deduplicate with a window plus an explicit tiebreaker column; never trust dropDuplicates for &quot;latest&quot;.
+Row-based rolling windows lie when days are missing — build a date spine or use a time-based window.
+Gaps-and-islands: flag the gap, cumulative-sum the flag, and you have a session id in one pass.
+Point-in-time joins need an as-of join single-node and a bucketed equi-join plus residual filter in Spark.
+Pin the pivot value list; a dynamic pivot means a data-dependent schema and an extra job.
+Prefer higher-order array functions over explode-then-regroup when you only need the aggregate.
+row_number for exactly N, percentile_approx for scale, exact percentiles only for small groups.
+Schema drift checks are metadata-only, so run them before every write, and classify widening as compat‐
+ible.
+Broadcast under 10 MB, sort-merge above, salt when one key dominates and AQE skew split is not enough.
+Ratios are not additive: keep numerator and denominator, divide at read time, never average averages.
+Every reported number must be reproducible: no unordered limit, no float equality, no non-deterministic
+tiebreak.
+449</p></section><footer><a href="../chapter-14-the-python-coding-round/">← Previous chapter</a><a href="../chapter-16-apache-spark-architecture-and-internals/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

@@ -1,0 +1,1210 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 10. LLM Application Architecture</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI Forward Deployed Engineer · All chapters</a><h1>Chapter 10. LLM Application Architecture</h1><a href="../../The-AI-Forward-Deployed-Engineer-Interview-Guide.pdf#page=266">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#four-reference-architectures-308">Four reference architectures</a><a href="#architecture-1-the-thin-wrapper-309">Architecture 1: the thin wrapper</a><a href="#architecture-2-the-rag-application-310">Architecture 2: the RAG application</a><a href="#architecture-3-the-agentic-application-311">Architecture 3: the agentic application</a><a href="#architecture-4-the-platform-312">Architecture 4: the platform</a><a href="#the-components-that-recur-313">The components that recur</a><a href="#the-model-gateway-314">The model gateway</a><a href="#session-and-conversation-state-315">Session and conversation state</a><a href="#multi-tenancy-from-the-first-line-of-code-316">Multi-tenancy from the first line of code</a><a href="#configuration-as-the-fde-s-main-product-surface-317">Configuration as the FDE&#x27;s main product surface</a><a href="#synchronous-streaming-and-asynchronous-execution-318">Synchronous, streaming and asynchronous execution</a><a href="#the-central-design-constraint-319">The central design constraint</a><a href="#design-for-verification-not-trust-320">Design for verification, not trust</a><a href="#communicating-uncertainty-without-becoming-useless-321">Communicating uncertainty without becoming useless</a><a href="#latency-as-a-design-material-322">Latency as a design material</a><a href="#failure-states-and-the-actual-copy-323">Failure states and the actual copy</a><a href="#feedback-and-the-correction-path-324">Feedback and the correction path</a><a href="#human-handoff-that-arrives-with-context-325">Human handoff that arrives with context</a><a href="#narrow-the-scope-in-the-interface-itself-326">Narrow the scope in the interface itself</a><a href="#the-trust-ramp-327">The trust ramp</a><a href="#one-customer-pays-you-the-product-keeps-you-328">One customer pays you, the product keeps you</a><a href="#four-levers-for-handling-variation-329">Four levers for handling variation</a><a href="#designing-the-configuration-surface-330">Designing the configuration surface</a><a href="#extension-points-that-survive-331">Extension points that survive</a><a href="#recognising-the-pattern-the-third-customer-332">Recognising the pattern: the third customer</a><a href="#upgrades-across-a-fleet-333">Upgrades across a fleet</a><a href="#the-handoff-334">The handoff</a><a href="#deciding-what-not-to-build-335">Deciding what not to build</a><a href="#architecture-interview-questions-336">Architecture interview questions</a><a href="#chapter-10-checklist-337">Chapter 10 checklist</a></nav></details></aside><article><section id="page-266"><small>Page 266</small><p>Chapter 10. LLM Application Architecture
+Chapter 10. LLM Application Architecture
+This chapter gives you the shapes that LLM systems actually take in production, the components you will
+assemble every time regardless of shape, and the seams you must cut on day one so that customer number
+three does not require a rewrite. Architecture is graded heavily in forward deployed engineer loops because it
+is the part of the job that cannot be delegated: you are usually the only engineer in the room when a customer
+asks for something the current design cannot express. Interviewers are not looking for a novel design. They are
+looking for whether you know which of four well-worn architectures fits the problem, what forces the move to
+the next one, and where per-customer variation is going to land. Get the boundaries right and configuration
+absorbs the variation; get them wrong and every customer becomes a branch.
+</p><h3 id="four-reference-architectures-308">Four reference architectures</h3><p>
+There are essentially four. Almost every production LLM system is one of them, or one of them mid-migration
+to the next.
+</p><h3 id="architecture-1-the-thin-wrapper-309">Architecture 1: the thin wrapper</h3><p>
+A prompt template, a model call, and a response renderer. No retrieval, no tools, no persisted state beyond
+whatever your existing product already stores.
+Components: a prompt template with typed inputs, a model client, output parsing and validation, and logging
+of the request and response.
+This is appropriate far more often than experienced engineers expect. Summarise this ticket. Rewrite this
+email in our house style. Classify this support message into one of eleven queues. Extract a structured order
+from this PDF. These are real features that generate real revenue and they need no retrieval, because the entire
+relevant context arrives with the request. A single engineer operates this. Latency is one model call. Cost is one
+model call. When a customer says &quot;the model is wrong&quot;, you can reproduce it from a single logged payload.
+The first thing that breaks is output contract drift. You parse JSON from the model, the model occasionally
+returns prose around it, and you discover you never validated. The second is prompt sprawl: the prompt lives
+in a string literal, three people edit it, and nobody can say which version produced last Tuesday&#x27;s bad output.
+The forcing function to move on is when the answer depends on knowledge the request does not carry — the
+customer&#x27;s own documents, policies, or records.
+</p><h3 id="architecture-2-the-rag-application-310">Architecture 2: the RAG application</h3><p>
+Add an ingestion pipeline, an index, a retriever, and citation. The request now carries a question; the system
+finds the evidence.
+Components: connectors that pull source documents, a chunking and embedding pipeline, a vector or hybrid
+index with metadata, a retrieval service that filters by tenant and permissions, a reranker, prompt assembly
+that injects the retrieved passages, and a citation path that maps generated claims back to chunk identifiers.
+Two to four engineers operate this comfortably. The system is now stateful in a way the thin wrapper was not:
+the index is a derived asset that goes stale, and staleness is invisible until a user asks about last week&#x27;s policy
+change.
+266</p></section><section id="page-267"><small>Page 267</small><p>Chapter 10. LLM Application Architecture
+The first thing that breaks is retrieval quality, and specifically your inability to distinguish retrieval failure
+from generation failure. Users report &quot;wrong answer&quot;. You need to know whether the right chunk was in the
+top-k and the model ignored it, or the right chunk never surfaced. If you did not log retrieved chunk identifiers
+and scores alongside the generation, you cannot tell, and you will spend two weeks tuning the prompt for a
+chunking bug. The second is permissions: the index answers questions the asking user was not entitled to ask.
+The forcing function to move on is when the answer requires an action, a multi-step lookup, or a decision
+about which source to consult.
+Interview probe. Why does adding retrieval often make answer quality worse before it gets better, and how would
+you detect that you are in that phase? Strong answer. Retrieval injects tokens that compete with the instruction
+and with the model&#x27;s own reliable parametric knowledge. Irrelevant or partially relevant chunks are actively
+harmful: the model anchors on retrieved text because you told it to, so a mediocre retriever converts a question
+the model could answer from general knowledge into a confidently wrong grounded answer. You detect it by eval‐
+uating with retrieval ablated — same golden set, once with retrieval and once without — and by logging retrieved
+chunk identifiers so you can compute recall at k against known-good passages. If no-retrieval beats retrieval on a
+slice, that slice should not be retrieving. Red flag. Candidate says the fix is a better embedding model, without
+proposing any measurement that separates retrieval recall from generation faithfulness.
+</p><h3 id="architecture-3-the-agentic-application-311">Architecture 3: the agentic application</h3><p>
+Add tools, a loop, durable state, and human checkpoints. The model now decides what to do next rather than
+only what to say.
+Components: everything from RAG, plus a tool registry with schemas, a tool executor with timeouts and
+permission checks, an orchestration loop with a step budget and stopping conditions, a state store holding the
+run so it can survive a process restart, and checkpoint points where a human approves before a side effect oc‐
+curs.
+Four to twelve engineers. The step change is not the loop — the loop is thirty lines. It is that failures are now
+non-deterministic across multiple steps and side effects are real. A retried step can double-charge a customer.
+An agent that loops on a failing tool burns tokens for ninety seconds before anyone notices.
+The first thing that breaks is cost and latency variance. A p50 of eight seconds and a p99 of four minutes is
+not a tuning problem, it is an architecture problem: nothing bounded the loop. Right behind it is tool error
+handling — the model receives a raw stack trace as a tool result, decides the tool is broken, and either retries
+identically forever or apologises to the user and stops. The forcing function to move on is the second and third
+customer, each with different tools, different corpora, different policy, and a demand for their own dashboards.
+Here is the reference shape, with the gateway and telemetry drawn in because they are the two components
+teams add last and should add first.
+267</p></section><section id="page-268"><small>Page 268</small><p>Chapter 10. LLM Application Architecture
+Client app
+Orchestration API
+Tenant config store
+State store Agent loop
+Safety layer Model gateway
+Tool registry and
+executor
+Provider A Provider B Telemetry pipeline
+Retrieval service Customer systems of
+record
+Eval service
+Figure 10.1 — Architecture 3: the agentic application
+</p><h3 id="architecture-4-the-platform-312">Architecture 4: the platform</h3><p>
+Add a gateway you actually enforce, hard multi-tenancy, an eval service that runs on every change, and per-
+customer configuration as a first-class artefact with its own lifecycle.
+Components: everything above, plus an admin surface for configuration, a config validation and promotion
+path (draft, staged, live), a per-tenant secret store, quota and rate limiting per tenant, cost attribution down to
+the tenant and feature, and an eval service that can replay production traffic against a candidate prompt or
+model.
+Twelve engineers and up, split into a platform team and deployment teams. The FDEs work almost entirely in
+configuration and connectors; the platform team owns the loop and the gateway.
+The first thing that breaks is configuration drift between environments — a customer&#x27;s staging config di‐
+verges from live, an incident is unreproducible, and nobody can diff the two because config is spread across
+environment variables, a database table and a YAML file in a private repository.
+268</p></section><section id="page-269"><small>Page 269</small><p>Chapter 10. LLM Application Architecture
+Thin wrapper RAG Agentic Platform
+Added compon‐
+ents
+Prompt, model client Ingestion, index, retriever,
+citations
+Tools, loop, state,
+checkpoints
+Gateway, tenancy, eval
+service, config store
+Team that can op‐
+erate it
+1 engineer 2 to 4 4 to 12 12 and up, split platform
+and deployment
+Latency profile One call, predictable Retrieval plus one call Unbounded without a
+step budget
+Same, plus gateway hop
+First thing that
+breaks
+Output contract drift Cannot separate retrieval
+from generation failure
+Cost and latency vari‐
+ance
+Config drift across envir‐
+onments
+Forcing function
+to move on
+Answer needs cus‐
+tomer knowledge
+Answer needs an action or
+multi-hop
+Second and third cus‐
+tomer
+Nothing above it; you re‐
+factor in place
+</p><h3 id="the-components-that-recur-313">The components that recur</h3><p>
+Every one of the four architectures is a subset of the same component list. Name them explicitly even when a
+component is fifty lines in a single file, because these are exactly the places per-customer variation lands.
+Component Responsibility Interface it exposes
+Model gateway All provider traffic, credentials, fallback, ac‐
+counting
+complete, stream, embed, count_tokens
+Prompt and config store Versioned prompts and tenant settings resolve(tenant_id, key) -&gt; versioned value
+Retrieval service Query to ranked, permission-filtered passages search(tenant_id, query, filters, k)
+Tool registry and ex‐
+ecutor
+Tool schemas, permission checks, execution list_tools(tenant_id), invoke(name, args,
+ctx)
+Orchestration layer The loop, step budget, stopping conditions run(request) -&gt; events
+State store Turns, runs, checkpoints, resumability append_turn, load_session, checkpoint
+Safety layer Input and output classification, redaction check_input, check_output -&gt; verdict
+Telemetry pipeline Structured traces of every step fire-and-forget emit(event)
+Eval service Score a config against a golden set run_eval(config_ref, suite) -&gt; scores
+The argument for keeping these as boundaries in a small codebase is not aesthetic. It is that a boundary is
+where you can insert a per-customer override without editing shared logic. When a customer needs their own
+reranker, the retrieval service is one implementation swap. When a customer&#x27;s legal team requires that no
+prompt leaves their VPC, the gateway is one implementation swap. If retrieval is inlined in your prompt-
+building function, both of those become forks of the application.
+</p><h3 id="the-model-gateway-314">The model gateway</h3><p>
+The gateway is the highest-leverage single component in an LLM system, and it is the one most teams add
+after their first painful incident rather than before. It centralises: provider credentials, so no application code
+holds an API key; retry with jitter and fallback across providers, so a provider incident degrades rather than
+fails; per-tenant rate limiting; response and prompt-prefix caching; token accounting and cost attribution; full
+269</p></section><section id="page-270"><small>Page 270</small><p>Chapter 10. LLM Application Architecture
+request and response logging with redaction; model version pinning; and a mapping from a logical purpose to
+a concrete model, so you change models by changing config.
+That last point is the whole game. Application code should never name a model. It should name a purpose —
+triage, answer_drafting, citation_check, judge — and the gateway resolves purpose plus tenant to a
+pinned model identifier.
+from dataclasses import dataclass, field
+from typing import AsyncIterator, Literal, Protocol
+@dataclass(frozen=True)
+class GatewayRequest:
+tenant_id: str
+purpose: str # &quot;triage&quot;, &quot;answer_drafting&quot;, &quot;judge&quot;
+messages: list[dict[str, object]]
+system: str | None = None
+tools: list[dict[str, object]] = field(default_factory=list)
+max_output_tokens: int = 1024
+temperature: float = 0.0
+cache: Literal[&quot;off&quot;, &quot;read&quot;, &quot;read_write&quot;] = &quot;read_write&quot;
+idempotency_key: str | None = None
+trace_id: str = &quot;&quot;
+deadline_ms: int = 30_000
+@dataclass(frozen=True)
+class Usage:
+input_tokens: int
+output_tokens: int
+cached_input_tokens: int
+cost_usd: float
+@dataclass(frozen=True)
+class GatewayResponse:
+text: str
+tool_calls: list[dict[str, object]]
+stop_reason: Literal[&quot;end_turn&quot;, &quot;tool_use&quot;, &quot;max_tokens&quot;, &quot;refusal&quot;]
+model_id: str # concrete pinned id actually served
+provider: str
+usage: Usage
+from_cache: bool
+attempts: int
+class ModelGateway(Protocol):
+async def complete(self, req: GatewayRequest) -&gt; GatewayResponse: ...
+async def stream(self, req: GatewayRequest) -&gt; AsyncIterator[dict[str, object]]: ...
+async def embed(self, tenant_id: str, texts: list[str], purpose: str) -&gt; list[list[float]]: ...
+def count_tokens(self, model_purpose: str, messages: list[dict[str, object]]) -&gt; int: ...
+Note what the response carries that a raw provider SDK does not: the concrete model_id served, provider,
+attempts, from_cache, and a cost figure. Without those four fields on every response you cannot answer &quot;was
+this bad answer produced by the fallback model?&quot; — a question you will be asked during an incident, by a
+customer, in the meeting.
+Routing config lives beside it, not in code:
+purposes:
+answer_drafting:
+primary: { provider: anthropic, model: &quot;&lt;pinned-frontier-id&gt;&quot;, max_output_tokens: 2048 }
+fallback: [{ provider: openai, model: &quot;&lt;pinned-frontier-id&gt;&quot; }]
+timeout_ms: 25000
+triage:
+primary: { provider: anthropic, model: &quot;&lt;pinned-fast-id&gt;&quot; }
+timeout_ms: 4000
+270</p></section><section id="page-271"><small>Page 271</small><p>Chapter 10. LLM Application Architecture
+tenant_overrides:
+acme-health:
+answer_drafting:
+fallback: [] primary: { provider: bedrock, model: &quot;&lt;pinned-frontier-id&gt;&quot;, region: us-east-1 }
+# contractual: no cross-provider failover
+Interview probe. Your gateway caches model responses to cut cost. Why is that dangerous in a multi-tenant
+deployment, and how do you key the cache? Strong answer. A naive cache keyed on the rendered prompt leaks
+across tenants the moment two tenants share a prompt template but not their data — and with retrieved context
+in the prompt, a cache hit can return one customer&#x27;s document text to another. The key must include tenant_id,
+the resolved model identifier, the prompt template version, decoding parameters, and a hash of the full rendered
+messages including retrieved context. Cache only deterministic calls, meaning temperature = 0; anything
+sampled should be cache: off or read-only. Separately, distinguish exact-response caching from provider-side
+prompt-prefix caching, which is a latency and cost optimisation on the shared system prompt and carries no
+cross-tenant risk if the prefix contains no tenant data. Red flag. Candidate proposes semantic caching on em‐
+bedding similarity as the default, with no discussion of the false-hit rate or of what happens when two similar
+questions have different correct answers.
+</p><h3 id="session-and-conversation-state-315">Session and conversation state</h3><p>
+A turn is the unit you persist. It is not just the user text and the assistant text. A production turn record
+contains: turn id, session id, tenant id, actor, timestamp, the user message, the resolved config snapshot
+reference, every model call with its usage and model id, every tool call with arguments, result and duration,
+retrieved chunk ids with scores, safety verdicts, the final rendered assistant message, and any human approval
+events.
+{
+&quot;turn_id&quot;: &quot;trn_01J8Z&quot;, &quot;session_id&quot;: &quot;ses_4kq&quot;, &quot;tenant_id&quot;: &quot;acme-health&quot;,
+&quot;config_version&quot;: &quot;cfg_2026_08_14_3&quot;,
+&quot;user_message&quot;: {&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Is the Q3 refund policy still 30 days?&quot;},
+&quot;steps&quot;: [
+{&quot;kind&quot;: &quot;model&quot;, &quot;purpose&quot;: &quot;answer_drafting&quot;, &quot;model_id&quot;: &quot;&lt;pinned&gt;&quot;,
+&quot;usage&quot;: {&quot;input_tokens&quot;: 4210, &quot;output_tokens&quot;: 180, &quot;cost_usd&quot;: 0.021},
+&quot;stop_reason&quot;: &quot;tool_use&quot;},
+{&quot;kind&quot;: &quot;tool&quot;, &quot;name&quot;: &quot;policy_search&quot;, &quot;args&quot;: {&quot;q&quot;: &quot;refund window&quot;},
+&quot;chunk_ids&quot;: [&quot;doc_88#c12&quot;, &quot;doc_91#c03&quot;], &quot;latency_ms&quot;: 340, &quot;status&quot;: &quot;ok&quot;}
+],
+&quot;assistant_message&quot;: {&quot;role&quot;: &quot;assistant&quot;, &quot;content&quot;: &quot;...&quot;, &quot;citations&quot;: [&quot;doc_88#c12&quot;]},
+&quot;created_at&quot;: &quot;2026-08-21T09:14:02Z&quot;
+}
+History is stored append-only and trimmed at render time, never at write time. The stored transcript is the
+record of truth for debugging and for audit; what you send to the model is a projection of it. Typical
+projection: keep the system prompt, the last N turns verbatim, a rolling summary of everything older, and drop
+tool result payloads older than a few turns down to a one-line stub, because stale tool output is the largest and
+least useful thing in a long context. Trim by token budget, not turn count, using count_tokens from the gate‐
+way.
+Resuming a conversation means rehydrating that projection plus any in-flight run state. This is where the
+distinction that interviewers push on lives: conversation state is the transcript of one session, scoped to it,
+discarded or archived when it ends. Long-term memory is a curated, tenant-scoped store of durable facts —
+the user&#x27;s role, their preferred report format, an entity resolution the agent learned — written deliberately by
+an extraction step, retrieved like any other corpus, and individually deletable. Conflating them produces two
+271</p></section><section id="page-272"><small>Page 272</small><p>Chapter 10. LLM Application Architecture
+failure modes: a context window that grows until every request is expensive, and a system that &quot;remembers&quot; a
+correction the user made once, in a different context, forever.
+Interview probe. A customer opens a conversation from three weeks ago and asks a follow-up. What breaks?
+Strong answer. Four things. The config has moved, so replaying the stored transcript under today&#x27;s prompt and
+tool set can produce inconsistent behaviour — that is why the turn record pins config_version. Retrieved chunks
+referenced in history may no longer exist or may have changed, so citations resolve to nothing. Permissions may
+have been revoked, meaning history contains content the user can no longer see, and you must re-check entitle‐
+ment on rehydration rather than trusting the transcript. And the summary of old turns was written by a model
+version you no longer run. The honest design is to rehydrate a summarised, permission-rechecked projection and
+tell the user the conversation was resumed. Red flag. Candidate just says &quot;load the messages from the data‐
+base&quot; and never mentions re-checking permissions.
+</p><h3 id="multi-tenancy-from-the-first-line-of-code-316">Multi-tenancy from the first line of code</h3><p>
+Retrofitting tenancy is the most common expensive rewrite in this business. The cost of doing it on day one is
+a parameter; the cost of doing it in month nine is an audit of every query in the codebase.
+Thread a tenant_id through every call — not from a thread-local or a global, but as an explicit field on a
+request context that no function can access data without. Every retrieval query filters by it. Every tool
+invocation carries it. Every cache key includes it. Every telemetry event tags it. Every gateway call attributes
+cost to it.
+Per-tenant, these vary: prompts and prompt fragments, corpora and connector credentials, which tools are
+enabled and with what argument constraints, model choice per purpose, token and request limits, safety
+thresholds, retention period, and locale. Data isolation ranges from a shared table with a tenant column and
+row-level security, through a schema or index per tenant, to a fully separate deployment. Shared with row-
+level filters is cheapest and is where most systems should start; a per-tenant index is the usual next step
+because it also removes the noisy-neighbour problem in vector search and makes deletion of a departing
+customer a drop rather than a delete-scan. Cost accounting comes free once every gateway response carries
+usage and a tenant tag: sum cost_usd grouped by tenant and purpose, and you can answer &quot;which customer
+is unprofitable&quot; and &quot;which feature is expensive&quot; from the same table.
+</p><h3 id="configuration-as-the-fde-s-main-product-surface-317">Configuration as the FDE&#x27;s main product surface</h3><p>
+For an FDE, configuration is the product. Your daily work is expressing a customer&#x27;s requirement as a config
+change, and the quality of your architecture is measured by how often you can.
+What a customer may change should be an explicit, versioned schema: system prompt fragments and tone,
+enabled tools and their scopes, corpora and refresh cadence, retrieval parameters within bounds, model tier
+per purpose, escalation and human-approval rules, output format and branding, and limits. What they may not
+change is the loop, the safety floor, and the tool implementations.
+tenant: acme-health
+version: 12
+prompt:
+persona_fragment: &quot;You are Acme Health&#x27;s benefits assistant.&quot;
+refusal_style: cite_policy
+retrieval:
+corpora: [benefits_2026, hr_handbook]
+top_k: 20 # schema bound: 5..50
+rerank: true
+272</p></section><section id="page-273"><small>Page 273</small><p>Chapter 10. LLM Application Architecture
+tools:
+enabled: [policy_search, eligibility_lookup]
+eligibility_lookup:
+requires_human_approval: false
+max_calls_per_turn: 3
+escalation:
+on_low_confidence: route_to_human
+limits:
+max_turn_cost_usd: 0.75
+Store it versioned and diffable — a row per version in your own database, or a file in a repository the platform
+reads, but one place and one format, never split across environment variables and a UI. Validate on write
+against a JSON Schema, then validate semantically: do the named corpora exist for this tenant, are the named
+tools permitted by contract, is top_k within bounds. Then run the tenant&#x27;s eval suite against the candidate
+config before promotion, because a prompt edit is a code change with no compiler.
+When a customer asks &quot;can we make it do X&quot;, the answer should be configuration in roughly nine cases out of
+ten. A fork is correct only when X changes the loop&#x27;s control flow or requires a genuinely new integration —
+and then the right move is to build it as a new tool or a new orchestration mode behind a flag, available to
+everyone, off by default. Every fork you accept is a customer whose deployment stops receiving your improve‐
+ments.
+Interview probe. A design partner wants the agent to always call their ticketing system before answering. Config
+or code? Strong answer. Config, expressed as a declarative pre-step in the tenant&#x27;s orchestration profile — a list
+of tools to invoke unconditionally before the first model call — because &quot;always call tool T first&quot; is a general
+pattern several customers will want. If instead they want a bespoke three-stage approval chain with their own
+state machine, that is a new orchestration mode in shared code behind a config flag, not a branch of the reposit‐
+ory. The test I apply is whether the requirement can be named generically without the customer&#x27;s name in it. Red
+flag. Candidate says &quot;just add an if-statement on tenant id&quot; and does not recognise that as the first line of a fork.
+</p><h3 id="synchronous-streaming-and-asynchronous-execution-318">Synchronous, streaming and asynchronous execution</h3><p>
+Three execution modes, and product experience determines which.
+Mode Client sees Right for Cost of choosing wrong
+Synchron‐
+ous
+One response after com‐
+pletion
+Classification, extraction, sub-second tools,
+server-to-server calls
+A chat UI that appears frozen for 12
+seconds
+Streaming Tokens and step events as
+they occur
+Chat, drafting, any agent a human watches Complexity of partial-output safety
+and resumption
+Asynchron‐
+ous
+Job id, then a webhook or
+poll
+Batch enrichment, long research runs,
+document pipelines
+A user staring at a spinner for four
+minutes
+Streaming is what makes an eight-second agent feel acceptable, because perceived latency is governed by
+TTFT rather than total duration. Stream step events, not only tokens: &quot;searching the benefits handbook&quot;,
+&quot;checking eligibility&quot;. Two consequences follow. First, output safety checks that need the complete response
+cannot run before the first token is shown, so you either check on a buffered window or accept retraction.
+Second, a dropped connection must not kill the run — the orchestration API writes to the state store and the
+stream is a subscriber, so a reconnect resumes from the last emitted event rather than re-running the agent.
+Asynchronous mode needs the state store to be authoritative and the API to be idempotent on a client-supplied
+key, so that a retried submission joins the existing run instead of starting a second one. In practice a mature
+273</p></section><section id="page-274"><small>Page 274</small><p>Chapter 10. LLM Application Architecture
+system supports all three over one orchestration core: run() yields events, and the synchronous path simply
+drains them, the streaming path forwards them, and the async path persists them.
+</p><h3 id="the-central-design-constraint-319">The central design constraint</h3><p>
+Every component described so far has a property that no other part of your stack has: it is right most of the
+time. Not right, not deterministic-and-occasionally-buggy, but statistically right with a residual error rate you
+can measure but not eliminate. A retriever that returns the correct passage in 90 percent of queries, feeding a
+model that grounds correctly in 95 percent of those, gives you an end-to-end accuracy around 0.85. That is a
+good system. It is also a system that is wrong roughly once every seven answers.
+The design question is not &quot;how do we get to 100 percent&quot;. It is &quot;what does the product look like such that
+being wrong once every seven answers is acceptable, detectable and cheap&quot;. Almost every AI product that fails
+in an enterprise fails here, not at the model. The model was fine. The interface presented a probabilistic
+output with the visual authority of a database read, the user believed it, it was wrong on something that
+mattered, and the champion lost the room.
+An FDE is judged in a design interview on exactly this. A backend engineer will describe the retrieval pipeline.
+An FDE will describe the retrieval pipeline and then say what the user sees when the retrieval misses. That
+second half is the job.
+Two framings to carry into the interview:
+•
+•
+The unit of value is a completed task, not a generated answer. If the user has to independently re-de‐
+rive the answer to trust it, you have added latency and removed nothing.
+Error cost is asymmetric and workflow-specific. In a support deflection product, a wrong answer costs a
+re-contact and some annoyance. In a contract review product, a missed indemnity clause costs a lawsuit.
+Design intensity should track the cost of being wrong, not the coolness of the feature.
+Interview probe. Your RAG assistant is measured at 85 percent answer accuracy in offline evals and the
+customer says it is &quot;not trustworthy&quot;. What do you change? Strong answer. Nothing about the model first. Ninety
+percent of the perceived-trust gap is that users cannot tell which 15 percent is wrong, so they discount all of it. I
+would make every answer verifiable in under ten seconds — inline citations that deep-link to the exact passage,
+the retrieved chunks visible on demand, and abstention when retrieval is weak. Then I would measure the real
+metric: fraction of answers the user acts on without leaving the product. Accuracy improvements come after, and I
+would target them at the query classes the feedback data says are failing. Red flag. Candidate immediately pro‐
+poses fine-tuning, a bigger model, or a second model to check the first, without asking what the user does with
+the answer.
+</p><h3 id="design-for-verification-not-trust-320">Design for verification, not trust</h3><p>
+An unverifiable correct answer is worth less to an enterprise than a verifiable one, and this is not a soft claim.
+In a regulated or high-stakes workflow, the user is personally accountable for the decision. If they cannot show
+their work, they cannot use your output, no matter how right it is. A claims adjuster who tells an auditor &quot;the
+assistant said so&quot; has no defence. A claims adjuster who attaches the policy clause the assistant surfaced has a
+complete one. The product&#x27;s job is to make that attachment automatic.
+Verification affordances, in rough order of value per unit of engineering effort:
+•
+Span-level citations, not document-level. &quot;Source: Employee Handbook 2024&quot; is nearly useless — it is a
+200-page PDF. A citation must resolve to a page, section and character offset, and clicking it must scroll
+274</p></section><section id="page-275"><small>Page 275</small><p>Chapter 10. LLM Application Architecture
+•
+•
+•
+and highlight. That means your ingestion pipeline has to preserve offsets and a stable locator through
+chunking, which is a decision you make in the ingestion code long before the UI exists.
+Show the retrieved context on demand. A collapsed &quot;Sources used: 4&quot; panel that expands into the actual
+chunk text lets a sceptical user audit the whole basis of the answer. It also turns your users into free
+retrieval evaluators — when they open it, something felt wrong.
+Sentence-to-source binding. Attach each claim in the answer to the chunk it came from, so hovering a
+sentence highlights its evidence. This is what makes verification a ten-second scan rather than a five-
+minute reading exercise.
+Structure the output for checkability. A table of extracted fields with a source link per row is verifiable at
+a glance. The same information as a paragraph is not. When the task is extraction, never render prose.
+The implementation constraint is that models are unreliable at emitting citation markers that actually
+correspond to the text they used. Asking for [1] markers in free prose gives you plausible-looking but some‐
+times fabricated attribution. The more robust pattern is to make the citation a structural part of the output and
+then verify it post-hoc against the retrieved text.
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class Chunk:
+chunk_id: str
+doc_id: str
+page: int
+char_start: int
+text: str
+@dataclass(frozen=True)
+class Claim:
+text: str
+chunk_ids: list[str]
+support: float # lexical overlap with cited chunks, 0..1
+def verify_citations(
+claims: list[Claim],
+chunks: dict[str, Chunk],
+min_support: float = 0.35,
+) -&gt; tuple[list[Claim], list[Claim]]:
+&quot;&quot;&quot;Split model claims into supported and unsupported.
+Unsupported claims are not silently dropped: the UI renders them
+without a citation chip and with an &#x27;unverified&#x27; marker, so the
+user knows which sentence to check by hand.
+&quot;&quot;&quot;
+supported: list[Claim] = []
+unsupported: list[Claim] = []
+for claim in claims:
+cited = [chunks[cid].text for cid in claim.chunk_ids if cid in chunks]
+if not cited:
+unsupported.append(claim)
+continue
+score = max(token_overlap(claim.text, passage) for passage in cited)
+(supported if score &gt;= min_support else unsupported).append(claim)
+return supported, unsupported
+Lexical overlap is a crude support signal and will flag correct paraphrases; an entailment check with a small
+model is better and costs an extra call per claim. Measure the false-flag rate on your golden set before
+choosing. The point is that the interface never shows a citation chip that has not been checked against the text
+it points at.
+275</p></section><section id="page-276"><small>Page 276</small><p>Chapter 10. LLM Application Architecture
+User question
+Retriever plus reranker
+Retrieval score
+above floor
+no
+yes
+Abstain panel with
+nearest documents and a
+search box
+Model answers with
+structured claims
+Citation verifier checks
+each claim against cited
+chunk
+Answer surface
+Claim with citation chip
+that deep links and
+highlights
+Unverified claim marked
+and demoted
+Sources panel showing
+retrieved chunk text
+Inline feedback and
+edit-in-place correction
+Feedback store keyed by
+query and chunk ids
+Figure 10.2 — Design for verification, not trust
+</p><h3 id="communicating-uncertainty-without-becoming-useless-321">Communicating uncertainty without becoming useless</h3><p>
+Abstention is a feature, and it is the cheapest trust purchase available. &quot;I could not find anything about
+parental leave for contractors in the documents I have access to&quot; is a good answer. It is falsifiable, it tells the
+user where to go next, and after three of them users start believing the non-abstentions.
+The trap is hedging. An answer wrapped in &quot;it appears that, based on available information, you may possibly
+be entitled to&quot; is worse than either a confident answer or a clean abstention, because it transfers the decision
+back to the user while still consuming their time. Design a binary: either answer with citations, or abstain with
+a next step. Reserve the middle only for a genuinely partial answer — &quot;I found the policy for full-time
+employees but nothing covering contractors&quot; — which is informative because it names the gap.
+You cannot get the confidence signal by asking the model. Verbalised confidence from an LLM is poorly
+calibrated and systematically overconfident; it also correlates with fluency rather than correctness, which is
+276</p></section><section id="page-277"><small>Page 277</small><p>Chapter 10. LLM Application Architecture
+exactly backwards, because fluent hallucinations are the dangerous ones. Token log-probabilities are better
+than nothing but measure surface certainty about the next token, not factual grounding.
+What actually works is a composite of signals you own:
+Signal What it measures Cost Failure mode
+Top-1 reranker score below
+floor
+Whether the corpus contains the
+answer at all
+Free, already computed Threshold drifts per custom‐
+er corpus
+Score gap between top-1
+and top-5
+Whether retrieval is confident or dif‐
+fuse
+Free Duplicated documents
+flatten the gap
+Citation support check Whether the answer is grounded in
+what was retrieved
+One cheap model call or
+lexical
+Penalises valid paraphrase
+Self-consistency across
+samples
+Model stability on the query N times the generation
+cost
+Consistently wrong stays
+consistent
+Query classifier on out-of-
+scope intents
+Whether the question is even the
+product&#x27;s job
+One small-model call,
+low latency
+Needs per-customer training
+examples
+Model-verbalised confid‐
+ence
+Fluency, mostly Free Overconfident and badly
+calibrated
+Combine two or three cheap signals into an abstention gate, then tune the threshold against the customer&#x27;s
+error cost. Calibrate it on a golden set: plot precision of answered queries against answer rate, and pick the
+operating point with the customer in the room. That conversation — &quot;at this setting we answer 78 percent of
+questions and are wrong on 4 percent of those; at this one we answer 55 percent and are wrong on 1 percent&quot;
+— is one of the highest-leverage things an FDE does. It converts a vague trust complaint into a dial the
+customer chooses.
+Interview probe. Why can you not just ask the model &quot;how confident are you from 0 to 100&quot; and abstain below
+70? Strong answer. Verbalised confidence is not calibrated. The number tracks how fluent and typical the com‐
+pletion is, so confident hallucinations score high and correct-but-awkward answers score low; the distribution also
+clumps at round numbers like 80 and 90, so the threshold has almost no resolution. I would build the gate from
+signals outside the generation — reranker score and score gap, a grounding check of claims against retrieved
+text, and optionally self-consistency across samples — then calibrate the threshold on a golden set against the
+customer&#x27;s cost of a wrong answer versus a non-answer. Red flag. Candidate says the model &quot;knows when it
+does not know&quot;, or proposes asking a second LLM the same way and treating its confidence as independent.
+</p><h3 id="latency-as-a-design-material-322">Latency as a design material</h3><p>
+Users do not perceive total latency. They perceive time to first token, whether the thing appears to be working,
+and whether the wait was proportionate to the task. A twelve-second agentic run with visible intermediate
+steps feels faster than a four-second blank spinner, and it is far easier to debug in front of a customer.
+Practical rules with their conditions:
+•
+•
+Stream everything user-facing. TTFT under roughly a second reads as instant. If your pipeline does re‐
+trieval, reranking and generation, the retrieval phase is dead air — fill it by streaming the retrieval status
+and the document titles you are about to read as soon as you have them.
+Progressive disclosure for long outputs. Emit the direct answer first, then the supporting detail. Prompt
+for that ordering explicitly; a model left to itself will preamble.
+277</p></section><section id="page-278"><small>Page 278</small><p>Chapter 10. LLM Application Architecture
+•
+•
+•
+Show agent steps, not a spinner. &quot;Searching policy documents&quot; then &quot;Reading 3 documents&quot; then &quot;Check‐
+ing effective dates&quot; gives the user a mental model, a place to interrupt, and a way to report failures
+precisely. It also makes the demo self-explaining.
+Skeleton states for structured output. If the result is a five-row table, render five empty rows with
+shimmering cells the moment the schema is known. The layout stops jumping and perceived latency drops.
+A slow correct answer beats a fast wrong one when the user cannot cheaply check it. For extraction
+into a filing, take the extra reranking pass and the verification call. For interactive drafting where the user
+reads every word anyway, optimise for TTFT and let the human catch errors. Decide this per surface, not
+per product.
+One caveat that catches teams out: streaming and output validation conflict. If you stream JSON you cannot
+validate the schema before the user sees it. Either stream prose and validate structure separately, or stream
+into a partial-JSON parser and only render fields that have closed. Do not stream raw tool-call arguments to a
+user-visible surface.
+</p><h3 id="failure-states-and-the-actual-copy-323">Failure states and the actual copy</h3><p>
+The failure states are the product. Write them before the happy path, because they are what the customer&#x27;s
+sceptics will find in week one. Every state needs three things: what the user sees, what they can do next, and
+what you log.
+Failure User-facing behaviour Copy Logged
+Retrieval finds
+nothing above
+floor
+Abstain panel with a keyword
+search box and the three
+nearest documents
+&quot;I could not find anything about this in your Confluence
+spaces or the policy library. Here are the closest docu‐
+ments I found — or try different wording.&quot;
+Query, top
+scores, corpus
+version
+Answer likely
+but ungrounded
+Answer rendered with unveri‐
+fied claims marked
+&quot;I could not verify the highlighted sentence against a
+source document. Check it before relying on it.&quot;
+Claim text, failed
+chunk ids
+Tool call fails Step shown as failed inline,
+rest of answer preserved
+&quot;I could not reach Salesforce just now, so account
+status is missing. Everything else below came from your
+documents.&quot;
+Tool name,
+status code,
+trace id
+Tool returns
+empty
+Distinguish from failure expli‐
+citly
+&quot;Salesforce returned no open cases for this account.&quot; Query params,
+empty result
+Out of scope Refuse fast and route &quot;I only cover HR policy and benefits. For payroll ques‐
+tions, the payroll team is at this link.&quot;
+Classifier label,
+query
+Rate limited up‐
+stream
+Queue with position and a real
+estimate
+&quot;High demand right now — your answer is queued,
+roughly 30 seconds. It will appear here; you can keep
+working.&quot;
+Provider, retry-
+after, queue
+depth
+Model timeout
+or provider 5xx
+Automatic single retry, then
+honest failure
+&quot;Something went wrong generating this answer. I have
+logged it with reference INC-4821. Try again, or send
+this to a specialist.&quot;
+Provider error,
+prompt hash,
+trace id
+Partial agent
+completion
+Show completed steps as
+done, stop clearly
+&quot;I created the ticket but could not attach the diagnostics
+file. The ticket is here — you may want to attach it
+manually.&quot;
+Step states, side
+effects taken
+Two principles inside that table. First, never invent a reassuring generic error; name the subsystem, because a
+user who knows Salesforce is down will come back in an hour instead of churning. Second, always preserve
+278</p></section><section id="page-279"><small>Page 279</small><p>Chapter 10. LLM Application Architecture
+partial work. An agent that took three of five actions must say precisely which three, because the user now
+owns the remaining side effects.
+Interview probe. Your agent creates a ticket, then the attachment upload fails. What does the user see, and what
+does the system do? Strong answer. The user sees the ticket link and an explicit statement that the attachment
+failed, with a one-click retry for just that step. The system does not roll back the ticket, because a silently deleted
+ticket is worse than an incomplete one, and it does not re-run the whole plan on retry, because that would create
+a duplicate ticket. Each action carries an idempotency key so a retry of the failed step is safe and a retry of the
+completed step is a no-op. The failure is logged with the trace id, and if attachment failures cross a rate threshold
+the step is disabled and the plan degrades to ticket-only rather than failing whole runs. Red flag. Candidate pro‐
+poses retrying the entire agent loop on any step failure, or is silent about the side effects that already happened.
+</p><h3 id="feedback-and-the-correction-path-324">Feedback and the correction path</h3><p>
+Thumbs up and down bolted onto a chat bubble produce a low single-digit response rate and a dataset of
+mostly angry downvotes with no diagnosis. Feedback has to be designed into the action the user was already
+taking.
+The best feedback is a correction that has value to the user independently. Let them edit the generated draft in
+place and save it — you now have a preference pair for free, with the exact edit as the signal. Let them delete
+a citation that is irrelevant — that is a labelled retrieval negative. Let them pick a different suggested source —
+that is a positive. Instrument the moments where the user is already spending effort, and log the structured
+delta rather than a sentiment.
+When you do ask explicitly, ask a specific question with a small closed set of reasons, captured with the full
+context needed to reproduce:
+{
+&quot;event&quot;: &quot;answer_feedback&quot;,
+&quot;trace_id&quot;: &quot;01JCT9F2A7Q3&quot;,
+&quot;verdict&quot;: &quot;incorrect&quot;,
+&quot;reason&quot;: &quot;outdated_source&quot;,
+&quot;user_correction&quot;: &quot;The 2025 policy raised the limit to 45 days.&quot;,
+&quot;query&quot;: &quot;how long is the carryover window for unused leave&quot;,
+&quot;retrieved_chunk_ids&quot;: [&quot;hr_handbook_v3#p14&quot;, &quot;leave_faq#p2&quot;],
+&quot;answered_chunk_ids&quot;: [&quot;hr_handbook_v3#p14&quot;],
+&quot;prompt_version&quot;: &quot;answer_v7&quot;,
+&quot;corpus_snapshot&quot;: &quot;2026-08-30T03:00:00Z&quot;
+}
+Two things make this useful rather than decorative. The retrieved_chunk_ids let you separate a retrieval
+failure from a generation failure without re-running anything, which is the first question you will ask. The
+corpus_snapshot lets you tell the customer &quot;this was correct against the documents you had loaded; the
+source document is stale&quot; — which reframes a product bug as a content pipeline task, often correctly.
+Make the correction path fast enough that users take it. If reporting a bad answer takes more than two clicks,
+or opens a modal asking for a description, your feedback volume drops by an order of magnitude and skews to
+the most annoyed users. Target: one click to flag, one click to pick a reason, optional free text, no navigation
+away.
+279</p></section><section id="page-280"><small>Page 280</small><p>Chapter 10. LLM Application Architecture
+</p><h3 id="human-handoff-that-arrives-with-context-325">Human handoff that arrives with context</h3><p>
+Every serious deployment needs an escape hatch, and the quality of the handoff determines whether the
+human agents become allies or enemies of the project. Hand over a raw transcript and the human has to read
+the whole conversation to work out what the customer wants — the assistant has added work. Hand over a
+structured brief and the human starts ahead of where they would have without the assistant, which is what
+turns the ops team into advocates.
+The brief should contain the resolved intent in one line, the entities the system already extracted and
+validated, what the assistant already tried and what came back, the customer&#x27;s own words for the core
+question, and a confidence note on anything unverified. Attach the transcript below the fold, not above it.
+The queue matters as much as the payload. Escalations need a priority signal so the human sees the important
+ones first, a deduplication key so one user retrying four times does not create four tickets, an SLA clock that
+starts at escalation rather than at first message, and a return path that writes the human&#x27;s resolution back into
+the system as a labelled example. Without that last piece you have built a very expensive ticket router. With it,
+every escalation makes the next one less likely, and you can show the customer an escalation rate that trends
+down.
+Interview probe. How would you design the escalation from an AI support assistant to a human agent so the
+agents do not resent it? Strong answer. The handoff payload is a structured brief, not a transcript — resolved
+intent, validated entities like account and order id, the tools already called with their results, the unresolved
+question in the customer&#x27;s words, and a flag on anything the system could not verify. The agent&#x27;s first screen
+should be the brief with the transcript collapsed. Operationally I need dedupe on user plus intent, priority from
+customer tier and detected frustration, and a resolution write-back that becomes a golden-set example. I would
+measure agent handle time on escalated versus non-escalated contacts and expect escalated ones to be faster; if
+they are not, the brief is wrong and I fix it before scaling. Red flag. Candidate treats handoff as &quot;dump the chat
+into Zendesk&quot;, or optimises purely for deflection rate with no view of what happens after the handoff.
+</p><h3 id="narrow-the-scope-in-the-interface-itself-326">Narrow the scope in the interface itself</h3><p>
+An assistant that claims to answer anything will disappoint, because users calibrate expectations from the
+widest thing you imply it can do. An empty chat box with a blinking cursor implies infinite capability and
+immediately gets tested with the hardest question in the building. A tool scoped to three workflows, with
+those three workflows named on screen, delights — because it does what it says.
+Scope is enforced in the interface, not in a paragraph of documentation nobody reads:
+•
+•
+•
+•
+Suggested actions as the entry point. Three to six named tasks — &quot;Summarise this contract&#x27;s termination
+terms&quot;, &quot;Draft a customer response from this thread&quot;, &quot;Check this expense against policy&quot; — occupying the
+space where a chat box would be. Users start inside a supported path.
+Templates with slots. A form with two fields and a generate button constrains input more effectively than
+any prompt engineering and makes the output evaluable, because the input space is bounded.
+Constrained entry points. Launch from the object, not from a global search bar: a &quot;Review this&quot; button on
+the contract record page carries the contract id and the user&#x27;s permissions with it, and eliminates a whole
+class of &quot;which document did you mean&quot; failure.
+Visible boundaries. State what the tool does not do, in the tool. &quot;I cover benefits, leave and expenses. I do
+not cover payroll, immigration or compensation reviews.&quot;
+280</p></section><section id="page-281"><small>Page 281</small><p>Chapter 10. LLM Application Architecture
+This also makes evaluation tractable, which is why it is an engineering decision and not a design preference:
+three workflows have three golden sets, measurable regression, and a defensible accuracy claim. An open
+assistant has an unbounded input distribution and no honest accuracy number to report.
+</p><h3 id="the-trust-ramp-327">The trust ramp</h3><p>
+Autonomy should be earned with evidence, and the sequence is a deployment plan you can put on a slide.
+Each stage produces the data that justifies the next, and each has a metric that must hold before you advance.
+Stage System behaviour Advance when
+Read-only Answers and summarises, takes no action Answer acceptance rate stable and escalation
+rate falling
+Suggest Drafts the action, human edits and submits Suggestion accepted with minimal edit on a large
+majority of cases
+Act with confirmation Executes on one click, shows the diff first Confirmation is near-unanimous and reversals are
+rare
+Act autonomously in a
+narrow band
+Runs unattended within value and risk limits,
+logs everything
+Error rate inside the band holds under volume for
+a sustained period
+Widen the band Raise limits or add a second workflow Repeat the same evidence for the new band
+Two mechanics make the ramp real. The first is the reversibility gate: autonomy is granted per action based
+on how cheaply the action can be undone, not per system. Sending an internal draft is reversible; issuing a
+refund is not. A single deployment can be fully autonomous on the former and confirmation-gated on the
+latter forever, and that is a good end state, not a failure to finish the ramp.
+The second is shadow mode as the evidence engine. Before any stage, run the next stage&#x27;s behaviour
+without executing it and diff against what the human did. That gives you an agreement rate on real traffic,
+from the customer&#x27;s own data, with no risk. When the customer asks &quot;how do we know it is safe to let it act&quot;,
+the answer &quot;it agreed with your team on 2,300 of the last 2,500 cases, and here are the 200 disagreements
+grouped by cause&quot; ends the conversation in a way that no benchmark can.
+</p><h3 id="one-customer-pays-you-the-product-keeps-you-328">One customer pays you, the product keeps you</h3><p>
+The forward deployed engineer role has a structural tension baked into it. You are measured on whether one
+named customer succeeds — their deployment, their golden set, their renewal. Your company survives only if
+what you built for them becomes something a second and tenth customer can run without you. Those two
+incentives pull in opposite directions on almost every architectural decision you make.
+The tension shows up as a question you answer dozens of times per deployment: is this thing common or is it
+theirs? Every answer is a bet. Bet &quot;common&quot; wrongly and you contort the shared core around a requirement
+nobody else has, and every future customer pays a small tax in complexity. Bet &quot;theirs&quot; wrongly and you write
+the same escalation-routing logic four times in four repositories with four different bugs.
+You cannot get every bet right. What you can do is make the wrong bets cheap to reverse. That is the actual
+skill being tested when an interviewer asks how you would take a pilot to a product: not clairvoyance about
+which features generalise, but architecture where the cost of being wrong is a configuration change rather
+than a rewrite.
+281</p></section><section id="page-282"><small>Page 282</small><p>Chapter 10. LLM Application Architecture
+Interview probe. You built a document-review assistant for one insurer. A second insurer signs. What do you do
+first? Strong answer. Before writing code, diff the two deployments on paper: prompts, corpora, tools,
+thresholds, output schema, workflow steps. Anything identical goes in the core. Anything different but structurally
+the same — both have a claims corpus, different connectors — becomes a configuration field with a schema.
+Anything different in kind — one needs a regulatory citation checker — becomes an extension point or is declined.
+Then stand the first customer up on the new configuration path and prove it produces byte-identical behaviour on
+their golden set before onboarding the second. Red flag. Candidate says they would copy the repository and re‐
+name it, and generalise &quot;once we see the pattern&quot;. That pattern is never seen from inside two diverging code‐
+bases.
+</p><h3 id="four-levers-for-handling-variation-329">Four levers for handling variation</h3><p>
+There are exactly four ways to absorb a customer-specific requirement. They are ordered here by lifetime cost,
+cheapest first. Reach for the lowest lever that actually works.
+Lever Use when Cost now Cost over time Exit path
+Configuration The variation is a value: a prompt
+fragment, a threshold, a corpus, a
+model choice, a step being on or off
+Hours, plus
+schema work
+Near zero. Grows as
+schema surface area
+Deprecate the field with a
+migration
+Extension point The variation is behaviour, but the
+shape is predictable: a tool, a con‐
+nector, a pre or post hook, a rule
+Days, plus in‐
+terface design
+and docs
+Low, but you own the
+interface contract
+forever
+Version the interface, ad‐
+apt old implementations
+Per-customer
+code in the
+shared repo
+The variation is real behaviour that
+will not fit an interface yet, and you
+need it this quarter
+Days Moderate. Visible in
+code review, tested in
+CI, refactorable
+Promote to extension point
+or configuration when a
+second customer needs it
+Fork Never, in practice Hours. This is
+the trap
+Catastrophic and
+compounding
+There is no clean exit; it is
+a rewrite
+Per-customer code inside the shared repository is far better than its reputation, and interviewers like
+candidates who say so. A directory customers/meridian/ with an owner, tests that run in the same CI
+pipeline, and a lint rule preventing the core from importing it, is honest and reversible. It is visible. When
+someone refactors the core, they see it break. That visibility is the entire value.
+A fork has none of that, and it fails in a way worth describing precisely because interviewers ask you to.
+Week one, the fork feels responsible. The deal needs a change the core cannot express, the core team has a
+release freeze, you branch. Month two, the customer&#x27;s branch has fifteen commits that were never meant to be
+permanent. Month four, the core ships a retrieval change that halves latency; nobody merges it into the fork
+because the merge conflicts sit in exactly the files you rewrote. Month six, a prompt injection mitigation goes
+into the core; the fork is quietly vulnerable and no one has a list of which deployments run which code. Month
+nine, the engineer who forked has moved teams, and the fork&#x27;s only documentation is their memory. Month
+twelve, the customer asks for a feature that has existed in the product for eight months, and the honest quote
+is a re-implementation, which you cannot say out loud because they believe they are running your product.
+That is the shape: not a dramatic failure, a slow accumulation of divergence until the cost of reconvergence
+exceeds the value of the account.
+282</p></section><section id="page-283"><small>Page 283</small><p>Chapter 10. LLM Application Architecture
+</p><h3 id="designing-the-configuration-surface-330">Designing the configuration surface</h3><p>
+The configuration surface is the product decision that has the largest effect on how many customers one
+engineer can support. Too small and every deployment needs code. Too large and it becomes an untyped
+programming language that customers write badly and you debug.
+What belongs in it:
+•
+•
+•
+Prompts, as overridable sections rather than whole strings. Never let a customer replace the entire sys‐
+tem prompt — you lose control of safety instructions, output format and tool-calling conventions. Expose
+named slots: role_description, domain_glossary, escalation_policy, tone. The core assembles them
+into a template it owns.
+Corpora and connectors. Which sources, how they authenticate, refresh cadence, and the access-control
+model that maps their identities to document permissions.
+Tool availability. Which tools are enabled, and their per-tool limits and confirmation requirements. Write
+actions default to off.
+•
+•
+•
+•
+Model and routing. Model class per stage — extraction, generation, judging — rather than pinned
+versions, so a fleet-wide model change is one core release.
+Thresholds and limits. Retrieval top-k, rerank cut-off, confidence floor for auto-answer versus escalation,
+per-conversation token budget, rate limits.
+Branding. Name, tone, refusal copy, citation display format.
+Workflow steps. Which stages run, in what order, and which require human approval.
+Everything in that list is data. Validate it with a schema — a JSON Schema or Pydantic model versioned
+alongside the core — and fail deployment loudly on unknown keys. Silent ignoring of a misspelled key is the
+single most common source of &quot;we configured that and it didn&#x27;t work&quot; tickets. Defaults live in the core, not
+copied into every customer file, so that a change to a default reaches the fleet.
+A realistic file for one customer:
+# customers/meridian-health/config.yaml
+schema_version: 4
+customer_id: meridian-health
+environment: production
+branding:
+assistant_name: &quot;Cora&quot;
+citation_style: policy_number_and_section
+refusal_message: &gt;
+I can&#x27;t answer that from Meridian&#x27;s policy documents.
+I&#x27;m routing this to a licensed advisor.
+prompts:
+role_description: &gt;
+You support Meridian Health service representatives handling member
+benefit questions. Representatives are licensed; members are not on
+the call. Answer from retrieved plan documents only.
+domain_glossary_ref: corpora/meridian/glossary.md
+escalation_policy: &gt;
+Escalate any question about claim denial appeals, coordination of
+benefits, or anything mentioning legal action.
+# tone and safety sections inherit core defaults
+corpora:
+- id: plan_documents
+connector: sharepoint
+site: &quot;meridian.sharepoint.com/sites/PlanDocs&quot;
+283</p></section><section id="page-284"><small>Page 284</small><p>Chapter 10. LLM Application Architecture
+acl_mode: mirror_source refresh: hourly
+- id: internal_faq
+connector: confluence
+space: MEMSVC
+acl_mode: single_service_account
+refresh: daily
+retrieval:
+top_k: 40
+rerank_top_n: 8
+min_rerank_score: 0.32 freshness_boost_days: 90
+models:
+generation: frontier_general
+rerank: hosted_reranker
+judge: fast_midtier
+tools:
+member_lookup:
+enabled: true
+requires_confirmation: false
+rate_limit_per_conversation: 3
+create_service_ticket:
+enabled: true
+requires_confirmation: true benefit_calculator:
+enabled: false
+# document ACLs enforced at query time
+# tuned on golden set v7, 2026-07
+# write action, human confirms
+thresholds:
+auto_answer_confidence: 0.72
+max_context_tokens: 24000
+conversation_turn_limit: 20
+workflow:
+steps: [retrieve, rerank, generate, cite_check, pii_scan]
+cite_check:
+mode: block # unsupported claims are not shown
+human_approval_required_for: [create_service_ticket]
+extensions:
+post_generation_hooks:
+- meridian.hooks.strip_provider_names
+rule_evaluators:
+- meridian.rules.hipaa_minimum_necessary
+The review and deployment path matters as much as the schema. Configuration is code: it lives in version
+control, changes go through pull request with a named reviewer from the core team, CI runs the customer&#x27;s
+golden set against the proposed configuration and posts the eval delta on the pull request, and deployment is a
+versioned artifact you can roll back in one command. A customer-specific override that anyone can change in a
+web console without an eval run is how a Tuesday afternoon becomes an incident.
+Interview probe. A customer asks for the ability to edit the system prompt directly in a console. What do you
+say? Strong answer. Yes to the parts they own — role description, glossary, tone, escalation policy — as named
+sections with a preview and a required golden-set run before publish. No to replacing the assembled prompt,
+because the core owns tool-calling conventions, citation format and injection defences, and a customer edit that
+drops them will surface as a product bug in our name. I would show them the assembled prompt read-only so the
+boundary is visible rather than mysterious. Red flag. Candidate hands over the whole prompt string because &quot;the
+customer knows their domain&quot;. They do; they do not know your output parser.
+284</p></section><section id="page-285"><small>Page 285</small><p>Chapter 10. LLM Application Architecture
+</p><h3 id="extension-points-that-survive-331">Extension points that survive</h3><p>
+An extension point is good when a competent engineer at the customer can implement it with your published
+interface, your test harness and no access to your internals. It is a leak when their implementation breaks
+whenever you refactor.
+Four earn their keep in almost every LLM product.
+from typing import Protocol, Any, Literal
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class ToolResult:
+content: str display: dict[str, Any] | None cacheable: bool = False
+# what the model sees
+# what the UI renders
+class Tool(Protocol):
+&quot;&quot;&quot;Implemented by customer engineers. Registered by name in config.&quot;&quot;&quot;
+name: str
+description: str parameters: dict[str, Any] is_write: bool # goes verbatim into the tool schema
+# JSON Schema for arguments
+# write tools require confirmation
+async def invoke(
+self,
+arguments: dict[str, Any],
+*,
+actor: &quot;Actor&quot;, deadline_ms: int,
+) -&gt; ToolResult: ...
+# end-user identity, for authorisation
+class Connector(Protocol):
+&quot;&quot;&quot;Pulls documents into the index and answers ACL questions at query time.&quot;&quot;&quot;
+source_id: str
+async def list_changed(self, since: str) -&gt; list[&quot;SourceDoc&quot;]: ...
+async def fetch(self, doc_id: str) -&gt; &quot;SourceDoc&quot;: ...
+async def can_read(self, actor: &quot;Actor&quot;, doc_id: str) -&gt; bool: ...
+class GenerationHook(Protocol):
+&quot;&quot;&quot;Runs before or after generation. Must be pure and fast.&quot;&quot;&quot;
+phase: Literal[&quot;pre&quot;, &quot;post&quot;]
+async def run(self, ctx: &quot;TurnContext&quot;) -&gt; &quot;TurnContext&quot;: ...
+@dataclass(frozen=True)
+class RuleVerdict:
+passed: bool
+rule_id: str
+severity: Literal[&quot;info&quot;, &quot;warn&quot;, &quot;block&quot;]
+explanation: str # shown to reviewers, logged always
+class RuleEvaluator(Protocol):
+&quot;&quot;&quot;Customer-defined policy check over the drafted answer.&quot;&quot;&quot;
+rule_id: str
+async def evaluate(self, ctx: &quot;TurnContext&quot;) -&gt; RuleVerdict: ...
+285</p></section><section id="page-286"><small>Page 286</small><p>Chapter 10. LLM Application Architecture
+What makes these survivable:
+•
+•
+•
+•
+They take a context object, not the internal state. TurnContext is a documented, versioned view — the
+user query, retrieved chunks with source ids, the draft answer, the actor. If it exposed your retriever object,
+every retriever refactor would be a breaking change for every customer.
+Deadlines and failure semantics are in the signature. A hook that hangs must degrade, not stall the
+turn. Define it: hooks exceeding deadline_ms are skipped and logged; a block verdict from a rule evaluat‐
+or suppresses the answer and triggers the configured fallback.
+The core still owns orchestration. Customers supply behaviour at defined points; they do not control the
+loop. If a customer needs to change the loop itself, that is a product conversation, not an extension.
+There is a test harness. Ship a package that runs a customer&#x27;s Tool against a contract suite — schema
+validity, deadline behaviour, authorisation enforcement, idempotency for write tools. Extensions without a
+contract suite become your incidents.
+Custom connector
+Retrieval and reranking
+Per customer config and
+schema v4
+Shared core orchestrator
+Traces evals and cost
+telemetry
+Per customer golden set
+Pre and post generation
+hooks
+Generation and tool
+calling
+Custom tool
+Guardrails and cite
+check
+Custom rule evaluator
+Figure 10.3 — Extension points that survive
+</p><h3 id="recognising-the-pattern-the-third-customer-332">Recognising the pattern: the third customer</h3><p>
+The rule of three is a good default: build for one, configure for two, productise at three. It is not arithmetic, it
+is a threshold for evidence. When the third customer asks for the same capability, you can stop calling it a
+request and start calling it a gap.
+Recognising it requires that you were recording. Keep a running list — a table in a shared doc is enough — of
+every request you absorbed with per-customer code or a workaround, tagged with the underlying need rather
+than the customer&#x27;s phrasing. Customers will describe the same need in three vocabularies. &quot;Approval chain&quot;,
+&quot;maker-checker&quot;, and &quot;supervisor sign-off before the ticket is created&quot; are one feature.
+The evidence that makes the case to a product team:
+•
+Count and named accounts. Three or more, with contract value and renewal dates.
+286</p></section><section id="page-287"><small>Page 287</small><p>Chapter 10. LLM Application Architecture
+•
+•
+•
+•
+The shared shape, stated as the minimal generalisation. Not &quot;customers want approvals&quot; but &quot;a write tool
+can require an approver drawn from a customer-supplied resolver, with a timeout and an audit record&quot;.
+Current cost. Engineer-days already spent per customer, plus ongoing maintenance. This is the number
+product managers act on.
+What it displaces. Which per-customer code and which support tickets disappear when this ships. A
+proposal that only adds is weaker than one that also deletes.
+Evidence artifacts. The three configuration diffs side by side, the ticket ids, and an eval showing the
+workaround&#x27;s failure rate.
+Write it as one page, in the product team&#x27;s format, with a recommendation rather than a survey. Lead with the
+customer sentence, follow with the generalisation, then cost, then the deletion, then a proposed interface
+sketch. Offer to prototype it behind a flag in one deployment. FDEs who bring a shaped proposal with an
+interface sketch get taken seriously; FDEs who forward customer emails get thanked and ignored. This loop is
+explicitly graded at product companies — they hire FDEs partly as a sensing network, and they interview for
+whether you can convert field observation into product input.
+Interview probe. How do you decide a customer request should become a product feature rather than staying
+custom? Strong answer. Three signals together: at least three independent customers with the same underlying
+need, a generalisation I can state in one sentence and defend against the fourth customer&#x27;s variant, and a
+maintenance cost that is already visible in per-customer code. If I can only state the generalisation by listing three
+special cases, it is not ready — I keep it as per-customer code and wait for the shape to clarify. One large
+customer&#x27;s request is not a product signal, it is a contract term. Red flag. Candidate productises the first request
+from the biggest logo, and the second customer&#x27;s variant forces a flag on the new feature within a month.
+</p><h3 id="upgrades-across-a-fleet-333">Upgrades across a fleet</h3><p>
+A fleet is where the shared-core bet pays off or exposes itself. Four mechanics make it survivable.
+Versioning with two axes. The core has a semantic version; the configuration schema has its own integer
+version with an explicit migration for each bump. A core release states the schema versions it accepts.
+Customers upgrade the core often and the schema rarely.
+Testing against every configuration. CI does not just run the core&#x27;s unit tests. On every core change it loads
+every customer configuration, runs each customer&#x27;s golden set, and reports per-customer deltas in quality,
+latency and cost. This is the highest-value piece of infrastructure in a multi-customer LLM product and it is
+usually built too late. It needs recorded fixtures for retrieval and tool calls so it runs without touching
+customer systems, plus a smaller nightly job against live staging environments to catch drift the fixtures hide.
+Staged rollout. Rings: internal environment, then design partners who accepted early access in writing, then
+the general fleet by cohort, with a bake time per ring long enough for a full business cycle — usually a week,
+because Monday traffic differs from Friday traffic. Every ring is gated on the same telemetry: escalation rate,
+citation-failure rate, p95 latency, cost per resolved conversation.
+The customer who will not upgrade. There is always one, usually for change-control reasons that are en‐
+tirely legitimate. Handle it as policy, not as a favour: pinned versions are supported for a stated window,
+security fixes are backported within the window, features are not, and the pin has an expiry date in the
+contract. Say the cost out loud early — &quot;staying on 3.x past March means the new approval workflow will not
+be available to you&quot; — because a pinned customer who is surprised later becomes a fork by another name.
+287</p></section><section id="page-288"><small>Page 288</small><p>Chapter 10. LLM Application Architecture
+Interview probe. You are changing the retrieval pipeline in the shared core. How do you know it is safe for eleven
+customers? Strong answer. Run all eleven golden sets in CI against recorded fixtures and look at per-customer
+deltas, not the fleet average — an average hides one customer regressing badly. Any customer with a material
+regression blocks the release until it is either fixed or absorbed by a configuration override for that customer,
+recorded as debt. Then roll out in rings with per-customer telemetry and a one-command rollback. If a customer
+has no golden set, they are not shippable to and that is the finding I escalate. Red flag. Candidate reports ag‐
+gregate quality improved and ships.
+</p><h3 id="the-handoff-334">The handoff</h3><p>
+A deployment that only you can operate is not finished. That sentence is worth saying in an interview
+verbatim, because it reframes the role from heroics to engineering.
+Handoff to a support team or to the customer&#x27;s own engineers requires, concretely: an architecture note with
+the actual deployed topology and data flows; a runbook per known failure mode with the alert that fires, the
+first three checks, and the remediation; the eval suite with instructions to run it and interpret the result; a
+configuration change procedure including who reviews and how to roll back; dashboards for the four numbers
+that matter to their business, not to you; an escalation path with named humans and hours; and a known-
+issues list that is honest.
+The test is not that the documents exist. It is that someone else executes a real change end to end — a
+threshold adjustment, an eval run, a deploy, a rollback — while you watch and say nothing. Whatever they get
+stuck on is the missing documentation. Do that twice before you leave, and take a week away before the
+engagement formally ends so the gaps surface while you can still fix them.
+</p><h3 id="deciding-what-not-to-build-335">Deciding what not to build</h3><p>
+Some requests should be declined. The criteria: it serves exactly one customer and contradicts the shape of the
+product; it weakens the safety or access-control model; its maintenance cost is unbounded because it depends
+on a system you do not control; or it is better solved in the customer&#x27;s own stack where they own the logic and
+its consequences.
+Decline by naming the underlying need first, so they know they were heard, then offering the nearest
+supported path, then being explicit about the trade. &quot;You need claim adjusters to see prior-year decisions
+inline. We are not putting a bespoke adjuster panel in the core, because it would only ever serve Meridian and
+we would maintain it forever. Two paths: build it in your portal against our API, and we will pair with your
+team for a sprint, or we add it to the product roadmap as a general timeline component, which is a two-
+quarter conversation.&quot; Put it in writing the same day, including the no. An undocumented soft no is heard as a
+yes and resurfaces as a broken promise at renewal.
+</p><h3 id="architecture-interview-questions-336">Architecture interview questions</h3><p>
+Q. When is a fork ever the right call?
+Almost never, and only with an explicit end date. The rare defensible case is an air-gapped deployment on a
+customer&#x27;s classified network where you genuinely cannot ship updates, and even then the goal is one-way
+sync from the core with a documented divergence list. Any fork without a named owner, a divergence log and
+a reconvergence date is a slow-motion incident.
+288</p></section><section id="page-289"><small>Page 289</small><p>Chapter 10. LLM Application Architecture
+Q. How do you keep the configuration surface from becoming a programming language?
+Enforce that configuration values are data — strings, numbers, booleans, enumerations and references. The
+moment someone wants conditionals or loops in YAML, that requirement belongs in an extension point where
+it can be tested in a real language. Cap the surface by requiring a second customer&#x27;s need before a new field
+ships, and deprecate fields nobody sets.
+Q. Two customers need contradictory default behaviour. What now?
+Make it a configuration field with an explicit default and a documented rationale for the default. If it cannot
+be a field because the behaviours are structurally incompatible — one needs streaming partial answers, one
+needs whole answers gated by an approver — that is a workflow-step difference, which the workflow configur‐
+ation already expresses. If neither works, one of them is using the wrong product and it is better to know now.
+Q. How do you version the extension interfaces?
+Semantic versioning on the interface package, with at least one minor-version overlap where both old and new
+are accepted, and a deprecation warning logged on every use of the old form. Give customers two release
+cycles. Ship a codemod or a compatibility adapter when the change is mechanical.
+Q. Where do per-customer prompts live and who owns quality?
+In the customer&#x27;s configuration, under version control, assembled by a core-owned template. You own the
+assembled prompt&#x27;s safety and format properties; the customer owns the domain content in their sections.
+Quality is owned jointly and adjudicated by the golden set — a prompt change that regresses the golden set
+does not ship regardless of who wrote it.
+Q. How do you price or account for per-customer engineering?
+Track it. Engineer-days per account per quarter is the number that reveals which accounts are unprofitable and
+which requests should have been declined. It is also the evidence that turns a support burden into a funded
+product feature.
+Q. A customer&#x27;s engineer writes a tool that calls a slow internal API and turns latency terrible. Whose
+problem is it?
+Yours to detect and bound, theirs to fix. The core enforces per-tool deadlines and surfaces per-tool latency in
+the trace, so the conversation starts with data rather than blame. Product-side, the fix is a deadline default, a
+circuit breaker after repeated timeouts, and a documented performance contract for extensions.
+Q. What is the first thing you build when you know customer two is coming?
+The multi-configuration test harness: load any customer&#x27;s configuration, run their golden set, report deltas.
+Everything else about productisation is guesswork without it, and it is the piece teams consistently defer until
+an upgrade breaks a customer.
+</p><h3 id="chapter-10-checklist-337">Chapter 10 checklist</h3><p>
+•
+•
+•
+•
+Every architecture decision in a deployment is a bet on what is common; make the wrong bets cheap to re‐
+verse.
+Reach for the cheapest lever that works: configuration, then extension point, then per-customer code in the
+shared repo, then never a fork.
+Per-customer code inside the shared repository with an owner and CI coverage is honest debt; a fork is
+invisible debt.
+Expose prompts as named overridable sections, never the whole assembled system prompt.
+289</p></section><section id="page-290"><small>Page 290</small><p>•
+Chapter 10. LLM Application Architecture
+Configuration is code: schema-validated, version-controlled, reviewed, eval-gated in CI, rollback in one
+•
+•
+•
+•
+•
+•
+•
+command.
+Fail loudly on unknown configuration keys; silent ignores generate the worst support tickets.
+Good extension points take a versioned context object, carry deadlines and failure semantics, and ship with
+a contract test suite.
+Three independent customers plus a one-sentence generalisation plus visible maintenance cost equals a
+product proposal.
+Write the product case with counts, engineer-days, what gets deleted, and an interface sketch — not a
+forwarded email.
+Test every core change against every customer&#x27;s configuration and golden set, and read per-customer deltas
+rather than the fleet average.
+Pinned customers get a stated support window, backported security fixes only, and an expiry date agreed in
+advance.
+A deployment only you can operate is not finished; prove the handoff by watching someone else do a real
+change end to end.
+290</p></section><footer><a href="../chapter-9-customer-data-access-quality-and-integration/">← Previous chapter</a><a href="../chapter-11-latency-throughput-and-cost/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

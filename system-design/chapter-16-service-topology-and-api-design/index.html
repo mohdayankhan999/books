@@ -1,0 +1,691 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 16. Service Topology and API Design</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 16. Service Topology and API Design</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=338">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-three-options-taken-seriously-436">The three options, taken seriously</a><a href="#what-a-service-split-actually-costs-437">What a service split actually costs</a><a href="#finding-boundaries-438">Finding boundaries</a><a href="#the-distributed-monolith-439">The distributed monolith</a><a href="#communication-topology-440">Communication topology</a><a href="#service-mesh-and-sidecars-441">Service mesh and sidecars</a><a href="#backend-for-frontend-and-api-composition-442">Backend for frontend and API composition</a><a href="#migration-with-the-strangler-fig-443">Migration with the strangler fig</a><a href="#answering-would-you-use-microservices-here-444">Answering &quot;would you use microservices here&quot;</a><a href="#resource-modelling-nouns-nesting-and-the-verb-that-does-not-fit-445">Resource modelling: nouns, nesting, and the verb that does not fit</a><a href="#pagination-446">Pagination</a><a href="#filtering-sorting-sparse-fields-and-expansion-447">Filtering, sorting, sparse fields, and expansion</a><a href="#bulk-and-batch-endpoints-448">Bulk and batch endpoints</a><a href="#writes-idempotency-conditional-updates-patch-449">Writes: idempotency, conditional updates, PATCH</a><a href="#long-running-operations-450">Long-running operations</a><a href="#webhooks-451">Webhooks</a><a href="#errors-452">Errors</a><a href="#versioning-and-evolution-453">Versioning and evolution</a><a href="#contract-testing-style-guides-and-how-much-rigour-454">Contract testing, style guides, and how much rigour</a></nav></details></aside><article><section id="page-338"><small>Page 338</small><p>Chapter 16. Service Topology and API Design
+Chapter 16. Service Topology and API Design
+The number of services in your design is a claim about your organisation, not about your traffic. Interviewers
+read that number as a proxy for whether you have ever operated the thing you just drew. This part covers how
+to choose the count, where to cut, and how to say it.
+</p><h3 id="the-three-options-taken-seriously-436">The three options, taken seriously</h3><p>
+There are three architectures worth defending in an interview, and &quot;microservices&quot; is only one of them.
+Single deployable monolith. One repository, one build artefact, one process type, one database. Modules
+exist but nothing enforces them: any class can import any other class, any query can join any table. This is the
+correct starting point for essentially every greenfield product and for most interview problems.
+Modular monolith. Still one deployable, but the internal boundaries are enforced by tooling, not by good
+intentions. Each module owns a schema or a table prefix, cross-module access goes through a published in-
+process interface, and a build-time check fails the pipeline when module billing imports catalog.internal.
+Java module systems, .NET internal visibility, Go internal packages, Python import-linter contracts, or simply a
+CI script over the dependency graph all do this. You get 80% of the design discipline of services and none of
+the network.
+Independently deployed services. Separate build artefacts, separate deploy pipelines, separate datastores,
+communication over the network. You buy deployment independence and failure isolation and you pay for it
+in latency, consistency and operations.
+Assume a team is 6 engineers, since that is roughly what &quot;one team&quot; means at most large companies.
+338</p></section><section id="page-339"><small>Page 339</small><p>Chapter 16. Service Topology and API Design
+Property Single monolith Modular monolith Independent services
+Deployment
+independ‐
+ence
+None. One risky change
+blocks every merge behind it
+None, but blast radius of
+a bad module is visible in
+review
+Full. Payments ships 20 times a day, search ships
+weekly
+Operational
+cost
+One deploy pipeline, one
+dashboard, one alert route
+Same as monolith Per service: pipeline, dashboards, alerts, runbook,
+on-call rotation, capacity plan. Budget 2 to 4 engin‐
+eer-days per service per quarter just to keep it
+healthy
+Local devel‐
+opment
+Clone, run, set a breakpoint
+anywhere. Minutes
+Same Docker Compose with 8 containers, or mocks that
+drift from reality. Onboarding goes from 1 day to 1
+week
+Failure isol‐
+ation
+A memory leak in report ex‐
+port takes down checkout
+Same. Shared process,
+shared fate
+A crash loop in recommendations degrades one
+panel of the page
+Data con‐
+sistency
+Single ACID transaction
+across the whole domain
+Single ACID transaction,
+with discipline about
+which module writes what
+Cross-service writes need sagas, outbox pattern,
+compensations, and idempotency keys everywhere
+Scaling
+granularity
+Scale the whole thing. If im‐
+age resize needs 32 GB RAM,
+every replica gets 32 GB
+Same Scale the hot path only. 40 stateless API pods, 6 fat
+resize workers
+Starts to
+make sense
+at
+1 to 3 teams, up to roughly 25
+engineers
+2 to 6 teams, or 1 team
+that expects to become 4
+4 or more teams that genuinely block each other on
+release, or one component with a wildly different
+scaling or compliance profile
+The row that decides it is deployment independence, and it only pays off when release contention is a real,
+measurable pain: two teams reverting each other&#x27;s deploys, a two-hour test suite gating every merge, a release
+train that a team keeps missing. Below that threshold you are paying the full price of distribution for a benefit
+you are not consuming.
+Rule of thumb. Split when a team is blocked by another team&#x27;s release cadence, when a component&#x27;s scaling
+profile differs by more than about 10x from the rest, or when a regulatory boundary demands it. Do not split
+because the domain model has a clean seam. Clean seams are what modules are for.
+</p><h3 id="what-a-service-split-actually-costs-437">What a service split actually costs</h3><p>
+State these concretely, with numbers, or the trade-off sounds rehearsed.
+339</p></section><section id="page-340"><small>Page 340</small><p>Chapter 16. Service Topology and API Design
+What was
+cheap
+What it be‐
+comes
+Numbers, same region, same availability zone
+In-process
+function call
+Network RPC 100 ns becomes p50 of 1 ms and p99 of 15 to 25 ms once you count TLS, serialisation,
+connection pool waits and a GC pause on the callee. Roughly a 10,000x increase in median
+cost
+Local transac‐
+tion
+Saga with com‐
+pensations
+One COMMIT becomes 3 steps, 3 compensating steps, an outbox table, and a reconciliation
+job. Expect 2 to 3 weeks of engineering for the first one
+Stack trace Distributed trace You now need trace context propagated through every hop, plus a tracing backend.
+Sampling at 1% means the incident you care about is probably not in there
+Refactor a
+signature
+Versioned con‐
+tract
+A breaking field change becomes add-new-field, dual-write, migrate callers, wait 2 release
+cycles, delete. Weeks of calendar time for a 5-minute edit
+One thing to
+run
+N of everything Per service: repo, CI, image registry entry, deploy config, secrets, service account,
+dashboards, 5 to 10 alerts, a runbook. That is real headcount
+One pager ro‐
+tation
+N pager surfaces 8 services with 6 engineers means everyone is on call for code they did not write
+There is also the part nobody puts on a slide: a request that crossed 1 function call now crosses 4 processes, so
+its availability is the product of theirs. Four dependencies at 99.9% each give , which is 3.5
+hours of downtime a month instead of 43 minutes. You get that back with timeouts, retries, circuit breakers
+and fallbacks — all of which is code you did not have to write in the monolith.
+Red flag. Candidate opens a design for a photo-sharing app with twelve boxes: user service, auth service, profile
+service, upload service, thumbnail service, feed service, notification service, email service, push service, search
+service, analytics service, admin service. There is one team in the prompt. This is the most reliable downlevel
+signal in the whole round, because it shows the candidate is pattern-matching a diagram rather than reasoning
+about cost.
+For an interview, three to five services is almost always the right answer for a product-scale system: an API
+layer, one or two domain services with genuinely different scaling profiles, and an asynchronous worker tier. If
+you want more, earn each one out loud: &quot;I am splitting the media transcoder out because it needs GPUs and its
+queue depth spikes 20x at 8pm, and I do not want to scale the API tier on GPU nodes.&quot;
+</p><h3 id="finding-boundaries-438">Finding boundaries</h3><p>
+Four rules, in decreasing order of reliability.
+Data ownership is the real boundary. A service owns tables that only it writes. Everyone else reads through
+its API or through an event stream. If you cannot state which tables a service owns exclusively, you have not
+found a boundary — you have found a package name.
+Two services sharing a database are one service. This is not a stylistic objection. If both write orders, then
+a schema migration is a coordinated deploy, a bad query in one saturates the connection pool of the other, and
+neither can be scaled or restored independently. You have a single system with two deployment units and none
+of the benefits. Say this sentence in the interview; interviewers listen for it.
+Business capability alignment. Cut along what the business does — ordering, payment, fulfilment, catalog,
+identity — not along technical layers. A &quot;data access service&quot; and a &quot;validation service&quot; are horizontal slices:
+every feature touches all of them, so every feature needs three coordinated deploys. Vertical slices let one
+feature land in one repo.
+340</p></section><section id="page-341"><small>Page 341</small><p>Chapter 16. Service Topology and API Design
+One team, one service, as an upper bound. A team can own several services. A service should not be owned
+by several teams. So a 3-team org has an upper bound of maybe 6 to 9 services, and a plausible number is 3 to
+5. Inverse Conway is real: draw the org chart you want in 18 months and let the services follow it.
+Two tie-breakers when a seam is ambiguous. First, transaction boundaries: if two entities must change
+atomically and the business genuinely cannot tolerate a 2-second window of inconsistency, keep them in one
+service. Second, change coupling: run git log over 6 months and see which directories change in the same
+commit. Files that always change together belong together, whatever the domain model says.
+</p><h3 id="the-distributed-monolith-439">The distributed monolith</h3><p>
+The failure case is not &quot;too many services&quot;. It is services that are separate to deploy but not separate to change.
+Three symptoms, all of which you should audit in your own whiteboard design before the interviewer does.
+Synchronous call chains. A single user request traverses gateway to order to inventory to pricing to tax, five
+hops deep. Availability multiplies down, latency adds up, and a 300 ms stall in tax appears as a checkout
+outage. If your diagram has a chain longer than 2 hops on the critical path, flatten it: fetch in parallel, or pre‐
+compute.
+Shared schemas. Two services reading the same table, or a shared library containing the ORM entities for
+everyone&#x27;s tables. The library is the tell: bumping common-model to 4.2.0 requires all 9 services to redeploy.
+Lockstep deploys. If the release notes say &quot;deploy A then B then C, in that order, within the same window&quot;,
+the split bought nothing. The honest test: can you deploy any one service on a Friday afternoon without
+reading the others&#x27; changelogs?
+Interview probe. You have drawn order service, inventory service and pricing service. What happens when
+pricing is down? Strong answer. Checkout must not be down. Pricing is on the critical path for the final total, so I
+cannot skip it, but I can shrink the dependency: order service caches the price list per SKU with a 5-minute TTL,
+serves from cache when pricing times out at 200 ms, and marks the order for revalidation before capture. That
+converts a hard dependency into a soft one and bounds the money at risk to price changes in the last 5 minutes.
+If the business will not accept that risk, then pricing is not a separate service — it is a library inside order service,
+and I would say so. Red flag. Candidate says &quot;we add retries&quot;, which turns one slow dependency into a retry
+storm that keeps it down.
+</p><h3 id="communication-topology-440">Communication topology</h3><p>
+Three patterns, and the choice is per interaction, not per architecture.
+Synchronous request-response. Use when the caller cannot proceed without the answer and the user is
+waiting: authorising a payment, checking inventory before confirming, resolving a permission. Cost: temporal
+coupling. Callee down means caller degraded. Always set an explicit timeout below your own SLO — if your
+API promises p99 of 300 ms, no downstream call gets a 30-second default timeout.
+Asynchronous events. The writer publishes a fact — OrderPlaced with the order id, version and payload —
+and does not know or care who consumes it. Use when the work can be done in the background: sending re‐
+ceipts, updating search indexes, warming caches, analytics. Cost: eventual consistency you must now explain
+to product, ordering that is per-partition at best, duplicate delivery that forces every consumer to be
+idempotent, and debugging that means correlating across a broker.
+341</p></section><section id="page-342"><small>Page 342</small><p>Chapter 16. Service Topology and API Design
+Read-model replication. This is the pattern most candidates are missing, and it is what separates a senior
+answer from a mid one. When service A needs to read data owned by service B on nearly every request, do not
+call B. Have B publish changes, and let A maintain a local read model containing exactly the fields A needs.
+Make the case with arithmetic. Suppose the order list page needs the display name and avatar URL for each of
+50 orders, and user data is owned by identity service. Fetching per order is 50 calls at p50 of 2 ms each, which
+is 100 ms of serial latency and, at 2,000 order-page views per second, 100,000 QPS onto identity for data that
+changes maybe once a year per user. Batching to one call of 50 ids cuts it to 2,000 QPS and about 5 ms, which
+is often enough. Replicating a user_display projection into the order service&#x27;s own store — id, name, avatar
+URL, updated-at, maybe 200 bytes per user — makes it a local join at under 1 ms and 0 QPS on identity. For
+50 million users that projection is 10 GB, which is nothing.
+Approach Latency added to
+the page
+Load on the owner Consistency Failure behaviour
+Per-item syn‐
+chronous read
+100 ms for 50 items
+at 2 ms each
+100k QPS at 2k page
+views per second
+Always fresh Owner down means page
+down
+Batch synchron‐
+ous read
+About 5 ms for one
+50-id call
+2k QPS Always fresh Owner down means page
+down unless cached
+Replicated read
+model
+Under 1 ms, local Zero on the read path Stale by consumer lag,
+typically 100 ms to 2 s
+Owner can be down for an
+hour and reads still work
+The cost of replication is real: duplicated data, a consumer to maintain, a backfill job for when the projection
+is wrong, and a support answer for &quot;why does the order page show my old name&quot;. Deliberate duplication is
+correct when the data is read far more than written, when the field set is small and stable, and when staleness
+of a second or two is invisible to the user. It is wrong for anything where staleness has a compliance or money
+consequence — account balances, entitlement checks, published-or-not flags on regulated content.
+In practice. Almost every large e-commerce and social product runs this pattern under a different name — mater‐
+ialised view, denormalised projection, cached fan-out on write. When someone says &quot;we do not duplicate data&quot;,
+they usually mean &quot;we duplicate data in a cache and do not call it duplication&quot;. A cache with a TTL is a read
+model with worse guarantees and no backfill story.
+</p><h3 id="service-mesh-and-sidecars-441">Service mesh and sidecars</h3><p>
+A service mesh moves cross-cutting network concerns out of the application and into a proxy deployed
+alongside every instance: mutual TLS, retries, timeouts, circuit breaking, traffic splitting for canaries, and
+uniform request metrics. Istio and Linkerd are the usual names. The win is that a Python service, a Java service
+and a Go service get identical retry semantics and identical golden metrics without three client libraries.
+The costs are concrete. Each request now makes two extra proxy hops, adding roughly 0.5 to 1 ms at p50 and
+3 to 10 ms at p99 under load. Each pod carries a sidecar consuming perhaps 0.1 vCPU and 60 to 100 MB of
+memory at rest, so 200 pods is about 20 vCPU and 16 GB spent on plumbing. And you have added a distrib‐
+uted control plane to your incident surface — the classic mesh outage is a bad config push that breaks
+certificate rotation and takes down everything at once, which is exactly the correlated failure a service split
+was supposed to prevent.
+In an interview: name it in one sentence and move on. &quot;Cross-service mTLS, retries and traffic shifting would
+live in a service mesh sidecar rather than in each app; below about 15 services I would use a shared client
+library instead, because the mesh&#x27;s operational cost exceeds its benefit.&quot; Leading with a mesh for a 3-service
+342</p></section><section id="page-343"><small>Page 343</small><p>Chapter 16. Service Topology and API Design
+design signals that you optimise for résumé keywords. It is a genuine follow-up topic only for platform and
+infrastructure roles.
+</p><h3 id="backend-for-frontend-and-api-composition-442">Backend for frontend and API composition</h3><p>
+Once you have services, something must assemble a screen. Two shapes:
+API composition layer. One shared aggregation service that fans out to domain services and returns a com‐
+bined response. Simple, one thing to operate, but it becomes a contested dependency: every client&#x27;s needs land
+in one codebase, and the mobile team&#x27;s field additions collide with the web team&#x27;s.
+Backend for frontend. One thin aggregator per client type — iOS, web, partner API — each owned by that
+client&#x27;s team, each free to shape payloads for its own screens. Mobile gets a 6 KB response with 12 fields; web
+gets 40 KB with everything, over a fatter pipe. Cost: 3 aggregators to run, and duplicated logic across them
+that will drift.
+The trap in both is fan-out tail latency. Say a screen needs 6 services, each with p50 of 20 ms and p99 of 80
+ms. Sequentially you get 120 ms at p50 before any variance. In parallel the response waits for the slowest of 6,
+and the probability that all 6 land under their individual p99 is — so about 6% of requests ex‐
+ceed 80 ms, and the aggregate p99 is really each service&#x27;s p99.83, which for a typical long-tailed latency
+distribution is 200 to 300 ms. Fan-out converts a good median into a bad tail, and it gets worse with every box
+you add.
+Mitigations, in the order you should offer them: fan out in parallel rather than sequentially; set a hard per-call
+deadline of, say, 150 ms and render a degraded panel rather than failing the page; mark each call required or
+optional and only let required ones fail the request; hedge the slowest 1% with a second request after 60 ms if
+the call is idempotent; and precompute the whole screen into a single read model when the page is hot
+enough to justify it.
+Interview probe. Your BFF calls 8 services in parallel. Product wants p99 of 200 ms end to end. Is that achiev‐
+able? Strong answer. Not with 8 required calls. My p99 becomes roughly each dependency&#x27;s p99.87, so I need
+every dependency at a p99 around 60 to 80 ms and a very short tail. I would cut the required set to 2 or 3 —
+identity and the primary entity — give the other 5 a 120 ms deadline with skeleton fallbacks, and move the two
+most expensive ones into a precomputed read model updated on write. Then the required path is 3 calls and 200
+ms is plausible.
+</p><h3 id="migration-with-the-strangler-fig-443">Migration with the strangler fig</h3><p>
+You will be asked how to get from a monolith to services without a rewrite. The answer is an ordered
+sequence, and the order is the point.
+1.
+2.
+3.
+Put a facade in front. All traffic goes through a routing layer — API gateway, reverse proxy, or a routing
+module inside the monolith itself. Nothing changes behaviourally. Now you have a place to redirect a single
+route later.
+Pick the first service by risk, not by value. Something with few inbound dependencies, clear data owner‐
+ship, and its own scaling story: notifications, media processing, PDF generation, search indexing. Do not
+start with checkout.
+Extract the code, not the data. The new service initially reads and writes the monolith&#x27;s database. Yes,
+that violates the rule above — deliberately and temporarily, so that one migration changes one thing.
+343</p></section><section id="page-344"><small>Page 344</small><p>4.
+5.
+6.
+Chapter 16. Service Topology and API Design
+Dual-run and compare. Route reads to both, serve the monolith&#x27;s answer, log both, and diff. Run for 2 to 4
+weeks until the mismatch rate is under 0.01% of requests and every mismatch is explained. This is the step
+teams skip and then regret.
+Shift writes, then split the database last. Move the new service to its own store, backfill, dual-write
+behind a flag, cut over, and only then delete the monolith&#x27;s tables. Database separation is the expensive,
+irreversible step, so it goes at the end.
+Delete the old path. If the monolith code is still there in 6 months, you have two systems and twice the
+maintenance. Removal is part of the migration, not a follow-up ticket.
+Clients
+Routing facade
+Comparator job
+all other routes
+notifications route
+Monolith
+Notification service
+step 3 temporary
+step 5 final
+Monolith database
+Notification database
+Figure 16.1 — Migration with the strangler fig
+Rule of thumb. Extract one service, run it in production for a full quarter including an incident, and only then
+decide whether to extract a second. Most teams discover during that quarter that a modular monolith would have
+solved their actual problem.
+</p><h3 id="answering-would-you-use-microservices-here-444">Answering &quot;would you use microservices here&quot;</h3><p>
+The question is a calibration test. The levels differ in what they reason about.
+344</p></section><section id="page-345"><small>Page 345</small><p>Chapter 16. Service Topology and API Design
+Level What a passing answer sounds like
+Mid Names both options and picks one with a reason tied to the prompt. &quot;One service and one Postgres to start, because we
+have one team and 500 writes per second. I would split the video transcoder out because it needs different hardware.&quot;
+Seni‐
+or
+Adds the cost of splitting with numbers, states the trigger for splitting later, and defends the boundary by data
+ownership. &quot;Three services. Order service owns orders and order_items and is the only writer. If pricing needs its own
+release cadence I will extract it, but that adds a network hop of 1 ms at p50 and 20 ms at p99 to every checkout, plus a
+saga for refunds, so I am not paying that today.&quot;
+Staff Talks about the organisation and the migration path. &quot;The architecture question is a team-topology question. With 2
+teams I would ship a modular monolith with enforced module boundaries and a shared database with per-module
+schemas, so the seams exist in code and cost nothing at runtime. When we hit 5 teams and release contention shows up
+as reverted deploys, the modules are already the extraction units. I would then extract one, dual-run for a quarter, and
+split its database last.&quot;
+The universally safe opening, at any level: &quot;I would start with a small number of services and let the
+boundaries be decided by data ownership and team ownership. Let me name the two I would split immedi‐
+ately and why, and the ones I would deliberately leave together.&quot; That answer cannot be downlevelled,
+because it puts the reasoning on the table before the diagram.
+</p><h3 id="resource-modelling-nouns-nesting-and-the-verb-that-does-not-fit-445">Resource modelling: nouns, nesting, and the verb that does not fit</h3><p>
+Start with the smallest surface that satisfies your functional requirements. For a ride-hailing design that is
+usually four resources: riders, drivers, rides, payments. Each gets a collection ( /rides) and an item ( /
+rides/{ride_id}). That is the simplest thing that works, and in an interview you should say it out loud before
+you elaborate.
+Two rules carry most of the weight. First, resources are nouns and HTTP methods are the verbs. POST /
+createRide is not wrong in any technical sense — it will work fine — but it signals that you have never had to
+maintain someone else&#x27;s API, because once verbs live in paths you get /createRide, /createRideV2, /creat‐
+eRideWithScheduling, and no cache, proxy or client library can reason about which of them is safe to retry.
+Second, nest at most one level deep, and only when the child cannot be addressed without the parent.
+GET /rides/{ride_id}/waypoints is good nesting: a waypoint has no meaning outside its ride and its IDs are
+only unique within the ride. GET /users/{user_id}/rides/{ride_id}/payments/{payment_id}/refunds is
+bad nesting: payment_id is globally unique, so you have forced the client to carry three IDs it does not need
+and locked yourself out of ever moving payments to a separate service with its own path. The practical rule: if
+the child has a globally unique ID, give it a top-level collection and expose the relationship as a filter, GET /
+payments?ride_id=r_88213. Nested paths cost you flexibility; flat paths cost you the ability to express
+ownership in the URL and require you to authorise on the object rather than on the path prefix. Both are real
+costs.
+Collections versus singletons. Most resources are collections. A few are singletons — one per parent, no ID,
+no list operation: GET /users/{user_id}/settings, PUT /users/{user_id}/notification_preferences.
+Singletons are correct when there is exactly one instance by construction, and using a collection there forces
+clients into the ugly GET /settings?user_id=x then [0] pattern. Do not use a singleton for something that
+might become plural — payment methods start as &quot;the user&#x27;s card&quot; and end as a list.
+345</p></section><section id="page-346"><small>Page 346</small><p>Chapter 16. Service Topology and API Design
+The action that does not fit. Cancelling a ride, retrying a job, publishing a draft. Three ways to express it, in
+order of preference:
+1.
+2.
+3.
+Model the action&#x27;s result as a resource. A money transfer is not &quot;an action on an account&quot;, it is a trans‐
+fer: POST /transfers with {from, to, amount}. This is best when the action has its own lifecycle, needs
+its own audit row, or can fail asynchronously. Cost: more resources to document.
+Make it a state transition via PATCH. PATCH /rides/{id} with {&quot;status&quot;: &quot;cancelled&quot;}. Best when
+the action is genuinely just a field change and the legal transitions are obvious. Cost: the client can now
+attempt illegal transitions, so you need a validated state machine server-side, and you cannot carry action-
+specific parameters like cancellation_reason cleanly.
+A named sub-action. POST /rides/{id}/cancel or Google&#x27;s POST /rides/{id}:cancel. Best when the
+action has parameters, is not idempotent in the PATCH sense, or does not map to any single field — POST /
+jobs/{id}/retry, POST /invoices/{id}/void. Cost: it is RPC wearing REST&#x27;s clothes, and once you allow
+one, teams add fifteen.
+Red flag. Candidate designs a sub-action for everything — /rides/{id}/start, /rides/{id}/complete, /rides/
+{id}/rate — and then cannot say what the resource&#x27;s state machine is. The API is the state machine&#x27;s public
+face; if you cannot draw the state machine you do not have an API, you have a pile of endpoints.
+</p><h3 id="pagination-446">Pagination</h3><p>
+Never return an unbounded collection. Default page size 25, maximum 100, and reject limit=10000 with a
+400 rather than silently clamping — silent clamping makes clients think they got everything.
+Offset pagination ( ?offset=100&amp;limit=25) is the simplest thing that works and it is the right answer for an
+admin table over 5,000 rows. It degrades because OFFSET n is not a seek, it is a count: the database must
+produce and discard the first rows. On a 50-million-row rides table indexed on created_at, page 1
+touches 25 index entries; page 2,000 ( OFFSET 50000) touches 50,025. At roughly 150 ns per index entry that
+is 7.5 ms of pure discarding, and page 20,000 costs 75 ms. The work is , so the last page of a deep
+crawl is the most expensive request you serve. Worse, it is unstable: if 10 rows are inserted at the head
+between page 3 and page 4, every one of those 10 rows shifts the window and the client sees 10 duplicates —
+or, on deletes, silently skips rows.
+Keyset pagination (also called seek pagination) sorts on a unique, monotonic key and asks for &quot;the next 25
+after this key&quot;. WHERE (created_at, id) &lt; (&#x27;2026-08-14T09:12:03Z&#x27;, &#x27;r_88213&#x27;) ORDER BY created_at
+DESC, id DESC LIMIT 26. Cost is for the index descent — about 26 comparisons on 50M rows in a B-
+tree of fanout ~200, so page 20,000 costs the same 0.4 ms as page 1. It is stable under concurrent inserts at
+the head, because new rows land outside the window the client is walking. The tie-break column matters:
+created_at alone is not unique, and with 50k rides/day and millisecond timestamps you will get collisions, so
+the comparison must be on the composite (created_at, id).
+What keyset costs: no jumping to page 500, no &quot;previous page&quot; without a reversed query, and the sort order is
+fixed by the index you built. You cannot let the client sort by arbitrary columns and keep keyset semantics.
+Opaque cursors are keyset pagination with the key base64-encoded so clients cannot construct or depend on
+it. Encode: the sort key values, the sort direction, a hash or copy of the filter set, the page size, and a schema
+version. Do not encode a raw SQL offset, and do not encode anything you would not put in a log. Sign or
+version it so you can change the internals — an unsigned cursor is an injection surface, and an unversioned
+one pins your query plan forever. Validate that the filters in the cursor match the filters in the request;
+otherwise a client that changes status=active to status=all mid-walk gets an incoherent result set.
+346</p></section><section id="page-347"><small>Page 347</small><p>Chapter 16. Service Topology and API Design
+GET /v1/rides?
+1
+status=completed&amp;limit=25&amp;cursor=eyJ2IjoxLCJrIjpbIjIwMjYtMDgtMTRUMDk6MTI6MDNaIiwicl84ODIxMyJdfQ HTTP/1.
+Authorization: Bearer &lt;token&gt;
+{
+&quot;data&quot;: [
+{ &quot;id&quot;: &quot;r_88214&quot;, &quot;status&quot;: &quot;completed&quot;, &quot;fare_cents&quot;: 1840,
+&quot;created_at&quot;: &quot;2026-08-14T09:11:58Z&quot; }
+],
+&quot;page&quot;: {
+&quot;has_more&quot;: true
+&quot;next_cursor&quot;: &quot;eyJ2IjoxLCJrIjpbIjIwMjYtMDgtMTRUMDg6NTk6MTFaIiwicl84ODE5MCJdfQ&quot;,
+}
+}
+Note what is absent: total_count. An exact total requires a second COUNT(*) with the same predicate, which
+is a full index scan — on that 50M-row table, filtered to 8M completed rides, roughly 400 ms and no cheaper
+on page 2,000 than on page 1. Offer it as opt-in ( ?include_total=true, rate-limited harder), or return an
+estimate from pg_class.reltuples or a cardinality sketch and label it total_estimate. In an interview, say‐
+ing &quot;an exact total is a separate expensive query, so I make it opt-in&quot; is a cheap senior signal.
+Interview probe. Your mobile client walks a 200,000-item feed with offset pagination. What does the user actually
+see? Strong answer. Duplicates and gaps, and the deeper they scroll the slower it gets. With writes landing at the
+head, every insert shifts the window by one, so the client re-renders rows it already has, and the client-side list
+dedupe hides the bug until someone reports &quot;I keep seeing the same ride twice&quot;. I would switch to a keyset
+cursor on (created_at, id) and keep offset only for the internal admin console, where pages are shallow and
+jumping to page 40 is a real requirement.
+</p><h3 id="filtering-sorting-sparse-fields-and-expansion-447">Filtering, sorting, sparse fields, and expansion</h3><p>
+Each of these four features hands the client a lever on your query planner, and each needs an explicit bound.
+•
+•
+•
+•
+Filtering. ?status=completed&amp;driver_id=d_991&amp;created_after=2026-08-01. Maintain an allowlist of fil‐
+terable fields, and require that every allowlisted field is either an index prefix or bounded by another filter
+that is. Unbounded: ?notes_contains=airport on a 50M-row table with no trigram index is a sequential
+scan — 40 GB of pages, tens of seconds, and it takes the connection pool with it. Reject unknown filter
+params with 400 rather than ignoring them: ignoring means a client thinks it filtered and gets 50M rows.
+Sorting. Allowlist sort fields too, and cap it at one sort key plus the tie-break. ?sort=-fare_cents on an
+unindexed column forces a top- sort over the whole filtered set.
+Sparse fields. ?fields=id,status,fare_cents cuts response bytes, which matters more than people ex‐
+pect: a full ride object is ~1.8 KB, the three-field projection is ~90 bytes, so a 25-item page drops from 45
+KB to 2.2 KB and a mobile client on a poor link sees the difference. It does not usually cut database work
+unless you have a covering index.
+Expansion. ?expand=driver,vehicle saves the client an N+1. It is also how you get an unbounded
+query: expand=driver.vehicle.inspections on a 100-item page is 100 × 1 × 12 joins. Cap expansion at
+depth 1, at most 3 targets, and refuse expansion when limit &gt; 25. Never allow expansion of an unboun‐
+ded child collection — expand=rides on a driver with 40,000 rides is a denial of service you shipped your‐
+self.
+347</p></section><section id="page-348"><small>Page 348</small><p>Chapter 16. Service Topology and API Design
+</p><h3 id="bulk-and-batch-endpoints-448">Bulk and batch endpoints</h3><p>
+Do not add them speculatively. Add them when you can name the client and the number: &quot;the nightly recon‐
+ciliation job issues 200,000 single updates in 4 hours; batching 100 at a time takes it to 2,000 requests and 6
+minutes&quot;. Cap the batch at 100 items or 1 MB, whichever binds first.
+The hard part is not the endpoint, it is the contract for partial failure. Three honest options: all-or-nothing in
+one transaction (simple to reason about, but one bad item fails 99 good ones, and a 100-row transaction holds
+locks); best-effort per item (maximum throughput, but the client must reconcile); or all-or-nothing per item
+with an explicit result array. The third is usually right, and it must be explicit in the spec, because a client that
+assumes atomicity and gets best-effort will double-charge someone.
+Return 207 Multi-Status, or 200 with a top-level errors array — pick one and document it. What you must
+never do is return 200 with a body that only a careful reader would notice contains failures.
+{
+&quot;results&quot;: [
+{ &quot;index&quot;: 0, &quot;status&quot;: 201, &quot;id&quot;: &quot;pay_5512&quot; },
+{ &quot;index&quot;: 1, &quot;status&quot;: 422,
+&quot;error&quot;: { &quot;code&quot;: &quot;insufficient_funds&quot;, &quot;message&quot;: &quot;Card declined.&quot;,
+&quot;retryable&quot;: false } },
+{ &quot;index&quot;: 2, &quot;status&quot;: 201, &quot;id&quot;: &quot;pay_5513&quot; }
+],
+&quot;succeeded&quot;: 2,
+&quot;failed&quot;: 1
+}
+Every item needs its own idempotency key, or a retry of the batch after a partial failure re-applies the suc‐
+cesses.
+</p><h3 id="writes-idempotency-conditional-updates-patch-449">Writes: idempotency, conditional updates, PATCH</h3><p>
+GET, PUT and DELETE are idempotent by definition. POST is not, and POST is where money moves. A client
+that times out at 5 s does not know whether the server processed the request; if it retries you get two rides,
+two charges.
+Fix it with a client-generated idempotency key in a header:
+POST /v1/payments HTTP/1.1
+Idempotency-Key: 3f9a1c7e-1d24-4c8b-9f10-52a6c0b7e441
+Content-Type: application/json
+Server behaviour, in order: hash the request body; try to insert (key, endpoint, body_hash) into an idem‐
+potency table with a unique constraint and a 24-hour TTL. If the insert wins, process the request and store the
+response status and body against the key. If the insert loses and the body hash matches, return the stored re‐
+sponse — same status, same body, plus a header like Idempotent-Replay: true. If the insert loses and the
+body hash differs, return 409 Conflict with code idempotency_key_reuse: the client reused a key for a dif‐
+ferent request, which is a client bug you must surface, not paper over. If the insert loses and the original is still
+in flight, return 409 with retryable: true and a Retry-After: 1. Chapter 12 covers the storage side of ex‐
+actly-once effects; the API&#x27;s job is only to expose the key.
+Conditional updates. For lost-update prevention, return an ETag on GET and require If-Match on mutating
+requests. If the resource changed, respond 412 Precondition Failed and let the client re-read and re-apply.
+348</p></section><section id="page-349"><small>Page 349</small><p>Chapter 16. Service Topology and API Design
+GET /v1/rides/r_88213 → 200, ETag: &quot;v41&quot;
+PATCH /v1/rides/r_88213, If-Match: &quot;v41&quot; → 200, ETag: &quot;v42&quot;
+PATCH /v1/rides/r_88213, If-Match: &quot;v41&quot; → 412 Precondition Failed
+This is optimistic concurrency: cheap when conflicts are rare (under ~1% of writes), and it costs the client a
+retry loop and one extra round trip. When two clients genuinely contend on the same row 30% of the time,
+ETags convert a correctness problem into a livelock problem and you want a server-side lock or a queue
+instead. Cheap trick: make the ETag the row&#x27;s version column or xmin, not a hash of the body, so it is free to
+compute.
+PATCH semantics. Say which flavour. JSON Merge Patch (RFC 7386) is what most people mean: send only
+changed fields, null deletes a field. It cannot express &quot;append to this array&quot; or &quot;delete the third element&quot; —
+arrays are replaced wholesale. JSON Patch (RFC 6902) is an operation list that can, at the cost of a much
+harder client and much harder validation. Pick merge patch unless you have a concrete array-mutation
+requirement. And PUT is a full replace: a client that omits a field is asking you to clear it, which is exactly how
+clients built against v1 wipe fields added in v2.
+</p><h3 id="long-running-operations-450">Long-running operations</h3><p>
+If the work exceeds ~2 s at p99 — a bulk export, a video transcode, a 10-million-row reindex — do not hold
+the connection. Return 202 Accepted with an operation resource and a Location header pointing at it. The
+operation is a real resource with an ID, a status, a created time, a progress field, and either a result or an
+error.
+349</p></section><section id="page-350"><small>Page 350</small><p>Chapter 16. Service Topology and API Design
+Client POST with
+idempotency key
+API checks key store
+Key absent so enqueue
+work
+Key present and body
+matches so return stored
+response
+Key present and body
+differs so return 409
+202 Accepted with
+operation id and
+Location header
+Client GET on operation
+resource
+Status running so honour
+Retry After
+Status succeeded with
+result link
+Status failed with error
+code
+Webhook delivered as
+push notification
+Figure 16.2 — Long-running operations
+Polling guidance belongs in the response, not the docs: send Retry-After: 2 on a running operation and
+have the client back off, say 2 s, 4 s, 8 s, capped at 30 s. A 5-minute export polled every 2 s is 150 requests;
+with capped exponential backoff it is about 14. Give operations a TTL — keep terminal operations queryable
+for 24 hours, then 404 — and make them idempotent on the same idempotency key so a retried submit
+returns the existing operation rather than starting a second export. Callbacks are the push alternative: the
+client supplies a callback_url at submit time and you POST the terminal state to it. Always keep polling
+working as well, because callbacks fail.
+</p><h3 id="webhooks-451">Webhooks</h3><p>
+Webhooks are your API in reverse, and the four properties below are what interviewers probe.
+At-least-once, never exactly-once. You cannot atomically deliver an HTTP request and record that you de‐
+livered it. So consumers will see duplicates, and every event carries a stable event_id that the consumer de‐
+dupes on for at least 24 hours. Say this in the docs in those words.
+350</p></section><section id="page-351"><small>Page 351</small><p>Chapter 16. Service Topology and API Design
+Signing and replay protection. HMAC-SHA256 over timestamp + &quot;.&quot; + raw_body with a per-endpoint
+secret, in a header: X-Signature: t=1788012723,v1=5d41402abc.... The consumer recomputes over the raw
+bytes — re-serialising JSON changes key order and breaks the signature — compares in constant time, and
+rejects if |now - t| &gt; 300 seconds. Without the timestamp in the signed payload, a captured request is re‐
+playable forever. Support two active secrets so rotation does not require downtime.
+Retries and eventual disablement. A fixed schedule, published: 10 s, 30 s, 2 min, 10 min, 1 h, 6 h, 24 h — 8
+attempts over ~32 hours, with ±20% jitter so 50,000 endpoints do not retry in lockstep. Treat any 2xx as
+success, 410 as &quot;delete this endpoint&quot;, 429 as &quot;honour Retry-After&quot;, everything else as retry. After 32 hours of
+continuous failure, or a 24-hour rolling failure rate above 95% on more than 1,000 attempts, disable the
+endpoint, email the owner, and stop burning delivery capacity. A dead endpoint left enabled is how one
+customer&#x27;s outage becomes your queue backlog.
+Ordering is not guaranteed. Parallel delivery workers and per-attempt retries mean ride.completed can
+arrive before ride.started. Do not promise ordering; instead put a monotonic sequence or the resource ver‐
+sion in every event and tell consumers to drop events older than the state they hold. If a consumer truly needs
+ordered delivery, that is a log they read, not a webhook you push — and single-threaded per-endpoint delivery
+caps you at roughly 1/latency events per second per endpoint, so 100 ms consumers get 10 events/s.
+Give them a replay endpoint. POST /v1/webhook_endpoints/{id}/replay with a time range or a list of
+event IDs, plus GET /v1/events?created_after=... so a consumer that was down for two hours can self-heal
+without filing a ticket. This one endpoint removes most webhook support load; retaining events for 30 days at
+2 KB and 5M events/day is 300 GB, which is cheap for what it buys.
+Interview probe. A consumer complains they were charged twice because they got the payment.succeeded web‐
+hook twice. Whose bug is it? Strong answer. Mine for not documenting at-least-once delivery clearly, theirs for
+not deduping on event_id. The design fix on my side is a stable event ID, a signed timestamp, and a replay
+endpoint so they never need to reconstruct state from retries; the fix on theirs is an idempotency check keyed on
+event_id. I would not claim exactly-once, because I cannot deliver it over HTTP.
+</p><h3 id="errors-452">Errors</h3><p>
+An error body needs two things that serve two different audiences: a stable machine-readable code and a
+human message. The code is part of your contract and can never change wording; the message can change
+freely and must never be parsed.
+{
+&quot;error&quot;: {
+&quot;code&quot;: &quot;ride_already_cancelled&quot;,
+&quot;message&quot;: &quot;Ride r_88213 was cancelled at 2026-08-14T09:20:11Z.&quot;,
+&quot;retryable&quot;: false,
+&quot;request_id&quot;: &quot;req_01J8Z3K&quot;,
+&quot;details&quot;: [{ &quot;field&quot;: &quot;status&quot;, &quot;issue&quot;: &quot;invalid_transition&quot; }]
+}
+}
+request_id is the single highest-value field in the body — it turns a support thread into one log query. Adding
+retryable as an explicit boolean saves every client from re-deriving retry policy from status codes, and lets
+you distinguish a 500 that is safe to retry from a 500 that is not.
+351</p></section><section id="page-352"><small>Page 352</small><p>Chapter 16. Service Topology and API Design
+Status Use for Common misuse
+400 Malformed syntax, unknown paramet‐
+er
+Used for every failure, so clients cannot tell &quot;fix your JSON&quot; from &quot;you lack
+permission&quot;
+401 Missing or invalid credentials Returned when authenticated but unauthorised
+403 Authenticated but not permitted Returned for &quot;not found&quot; when hiding existence is not a requirement
+404 Resource does not exist Returned for a valid resource the caller cannot see, with no way to distinguish
+409 State conflict, idempotency key reuse Used for validation errors
+412 If-Match failed Skipped entirely, so lost updates go unnoticed
+422 Syntactically valid but semantically in‐
+valid
+Conflated with 400 — defensible, but be consistent
+429 Rate limited Returned without Retry-After, so clients hammer
+500 Unexpected server fault Returned for client errors, which pollutes your error-budget metrics
+503 Overload or shedding, with Retry-
+After
+Used where 500 is meant, or vice versa
+For rate limits, return the headers on every response, not just the 429: RateLimit-Limit: 1000, RateLimit-
+Remaining: 43, RateLimit-Reset: 27, and Retry-After: 27 on the 429 itself. A client that can see it has 43
+of 1,000 requests left can slow down before it gets rejected; a client that only learns at the 429 will oscillate.
+</p><h3 id="versioning-and-evolution-453">Versioning and evolution</h3><p>
+Two mechanisms, and the argument between them is smaller than candidates think.
+URL versioning ( /v1/rides) is visible in logs, trivially routable at the gateway, easy to curl, and impossible to
+get wrong by accident. It is also coarse: /v2 implies a whole new surface, so you end up running two full
+stacks. Header versioning ( Accept: application/vnd.acme.v2+json, or a date pin like Acme-Version:
+2026-08-01) keeps URLs stable and allows fine-grained pinning, at the cost of being invisible in access logs,
+easy to forget, and awkward to cache. Answer in an interview: major version in the URL, and treat it as al‐
+most immutable — the real strategy is additive-only change within /v1. Stripe&#x27;s date-pinned versions with
+server-side response transformation are the gold standard and also a large ongoing engineering commitment;
+name it, do not casually promise it.
+352</p></section><section id="page-353"><small>Page 353</small><p>Chapter 16. Service Topology and API Design
+Change Breaking? Notes
+Add a new optional request field with
+a default
+No The default must preserve existing behaviour exactly
+Add a new field to a response No, if clients tolerate un‐
+known fields
+Say so in the style guide; strict-schema clients will break
+Add a new endpoint or a new enum-
+valued resource
+No Clients ignore what they do not call
+Add a new value to an existing enum Yes in practice Clients switch on enums; document a default branch re‐
+quirement from day one
+Make an optional request field re‐
+quired
+Yes Never do this; add a new endpoint instead
+Remove or rename a response field Yes Requires the deprecation dance below
+Narrow a type — string to enum, int64
+to int32
+Yes Widening is safe, narrowing is not
+Change a default value Yes Silent behaviour change, the worst kind
+Change an error code string Yes Codes are contract; messages are not
+Tighten validation on an existing field Yes Previously-accepted requests start failing
+Loosen validation No But it becomes irreversible
+Change pagination default from 25 to
+Yes Clients that assumed a full page silently lose data
+10
+Removing a field safely, on a 6-month clock: (1) announce, and mark it deprecated: true in the OpenAPI
+spec; (2) start returning Deprecation: true and Sunset: Sat, 28 Feb 2026 23:59:59 GMT headers plus a
+Link to the migration guide on responses that touch it; (3) instrument — log per-client usage of the field,
+which for response fields means you cannot actually tell who reads it, so you announce widely and rely on cli‐
+ent-side reporting; (4) at T-30 days, email the top consumers directly, because nobody reads headers; (5) run
+brownouts — return the field as null for 15 minutes at a low-traffic hour, twice, and watch for tickets; (6)
+remove. Skipping the brownout is how you find out on removal day.
+Rule of thumb. Additive-only forever, and one major version. If you are on /v3 in three years, the problem was
+never versioning — it was that you shipped a surface you had not thought through, twice.
+</p><h3 id="contract-testing-style-guides-and-how-much-rigour-454">Contract testing, style guides, and how much rigour</h3><p>
+The spec is only real if CI enforces it. Three layers, cheapest first: lint the OpenAPI document (Spectral, ~30
+rules: every operation has a summary, every 4xx has a schema, all paths are plural nouns, all list endpoints are
+paginated); diff the spec against the previous release with a compatibility gate (oasdiff or Buf for protobuf)
+that fails the build on a breaking change unless a human adds an override label; and consumer-driven con‐
+tract tests (Pact) where each consumer publishes the subset of the response it actually depends on and the
+provider&#x27;s build fails if it violates any published expectation. That last one is what lets you delete a field with
+confidence, and it is what most teams skip.
+An API style guide — 3 to 5 pages, not 40 — fixes the decisions that must not be re-litigated per endpoint:
+snake_case fields, RFC 3339 UTC timestamps, integer minor units for money with an explicit currency, pre‐
+353</p></section><section id="page-354"><small>Page 354</small><p>Chapter 16. Service Topology and API Design
+fixed opaque string IDs ( ride_, pay_) never bare integers, plural collections, one error envelope, one
+pagination shape.
+Aspect Public API Internal API
+Breaking changes Never without a 6–12 month sunset Coordinate a two-sided deploy in a sprint
+Versioning URL major plus additive-only Often just additive with a schema registry
+Spec authority Published OpenAPI is the contract Generated from code is usually acceptable
+Contract tests Mandatory, consumer-driven Valuable but often skipped for shared integration tests
+Error detail Sanitised; leak nothing about internals Can include internal codes and stack references
+Rate limits Per-key quotas, published headers Concurrency limits and backpressure, rarely quotas
+Deprecation Sunset headers, email, brownouts Grep the monorepo, fix callers yourself, delete
+The calibration: a mid-level candidate produces endpoints that work. A senior candidate produces pagination,
+idempotency, and a documented error contract without being asked. A staff candidate produces the governance
+— the compatibility gate in CI, the style guide, the deprecation policy — and can say which of it is overkill for
+an internal API with three known callers.
+Red flag. Candidate says &quot;we would just version the endpoint&quot; as the answer to every compatibility question.
+Adding /v2 doubles your operational surface and forces every client to do migration work; if you reach for it
+before you have tried an additive field with a safe default, you are exporting your cost to your consumers.
+354</p></section><footer><a href="../chapter-15-security-privacy-and-multi-tenancy/">← Previous chapter</a><a href="../chapter-17-the-low-level-design-round/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

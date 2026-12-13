@@ -1,0 +1,1169 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 26. Messaging and Chat</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 26. Messaging and Chat</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=691">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#s12-one-to-one-chat-734">S12. One-to-one chat</a><a href="#requirements-735">Requirements</a><a href="#scale-estimates-736">Scale estimates</a><a href="#api-737">API</a><a href="#data-model-738">Data model</a><a href="#high-level-design-739">High-level design</a><a href="#deep-dives-740">Deep dives</a><a href="#partitioning-the-message-store-and-why-the-choice-is-not-obvious-741">Partitioning the message store, and why the choice is not obvious</a><a href="#ordering-server-sequence-numbers-and-how-the-client-reconciles-742">Ordering: server sequence numbers, and how the client reconciles</a><a href="#outbox-inbox-and-per-device-delivery-743">Outbox, inbox and per-device delivery</a><a href="#the-delivery-and-acknowledgement-protocol-and-the-retry-that-must-not-duplicate-744">The delivery and acknowledgement protocol, and the retry that must not duplicate</a><a href="#the-offline-queue-and-the-push-notification-handoff-745">The offline queue and the push notification handoff</a><a href="#end-to-end-encryption-and-what-the-server-gives-up-746">End-to-end encryption, and what the server gives up</a><a href="#failure-modes-and-bottlenecks-747">Failure modes and bottlenecks</a><a href="#trade-offs-748">Trade-offs</a><a href="#follow-ups-they-ask-749">Follow-ups they ask</a><a href="#s13-design-group-chat-channels-and-presence-750">S13. Design group chat, channels and presence</a><a href="#s13-design-group-chat-channels-and-presence-751">S13. Design group chat, channels and presence</a><a href="#requirements-752">Requirements</a><a href="#scale-estimates-753">Scale estimates</a><a href="#api-754">API</a><a href="#data-model-755">Data model</a><a href="#high-level-design-756">High-level design</a><a href="#deep-dives-757">Deep dives</a><a href="#copy-per-recipient-versus-shared-log-with-cursors-758">Copy per recipient versus shared log with cursors</a><a href="#channel-fan-out-through-the-gateway-tier-759">Channel fan-out through the gateway tier</a><a href="#unread-and-mention-counts-760">Unread and mention counts</a><a href="#presence-761">Presence</a><a href="#typing-indicators-and-threads-762">Typing indicators and threads</a><a href="#failure-modes-and-bottlenecks-763">Failure modes and bottlenecks</a><a href="#trade-offs-764">Trade-offs</a><a href="#follow-ups-they-ask-765">Follow-ups they ask</a><a href="#s14-design-an-email-service-at-scale-766">S14. Design an email service at scale</a><a href="#requirements-767">Requirements</a><a href="#scale-estimates-768">Scale estimates</a><a href="#data-model-769">Data model</a><a href="#high-level-design-770">High-level design</a><a href="#deep-dive-per-user-search-index-sharding-771">Deep dive: per-user search index sharding</a><a href="#deep-dive-the-outbound-path-and-the-multi-day-queue-772">Deep dive: the outbound path and the multi-day queue</a><a href="#trade-offs-773">Trade-offs</a><a href="#follow-ups-they-ask-774">Follow-ups they ask</a><a href="#s15-design-mobile-push-notification-infrastructure-775">S15. Design mobile push notification infrastructure</a><a href="#requirements-776">Requirements</a><a href="#scale-estimates-777">Scale estimates</a><a href="#data-model-778">Data model</a><a href="#high-level-design-779">High-level design</a><a href="#deep-dive-token-lifecycle-and-invalid-token-cleanup-780">Deep dive: token lifecycle and invalid-token cleanup</a><a href="#deep-dive-fan-out-arithmetic-provider-degradation-and-what-delivery-reporting-can-honestly-claim-781">Deep dive: fan-out arithmetic, provider degradation and what delivery reporting can honestly claim</a><a href="#trade-offs-782">Trade-offs</a><a href="#follow-ups-they-ask-783">Follow-ups they ask</a></nav></details></aside><article><section id="page-691"><small>Page 691</small><p>Chapter 26. Messaging and Chat
+Chapter 26. Messaging and Chat
+Chat is the canonical stateful-connection design, and it is where candidates who have only ever drawn
+stateless request-response systems come apart. The whole chapter builds on one skill: treating the persistent
+connection layer as a tier with its own state, its own capacity model and its own failure modes.
+</p><h3 id="s12-one-to-one-chat-734">S12. One-to-one chat</h3><p>
+Asked at. Consumer social and messaging platforms · big-tech generalist loops · any product with in-app
+support chat · fintech and marketplace apps · Very common
+What they are really testing. Whether you can reason about delivery semantics and ordering precisely —
+three receipt states, at-least-once with client-side deduplication, server-assigned sequence numbers — and
+whether you know that a socket fleet is a stateful tier that needs a session registry, not a load balancer and a
+shrug.
+</p><h3 id="requirements-735">Requirements</h3><p>
+Functional.
+1.
+2.
+A sends a text message to B, up to 4 KB of body. B receives it within a second if online.
+If B is offline, the message is queued durably and delivered on reconnect, in order, with a push notification
+in the meantime.
+3.
+4.
+5.
+6.
+Every message in a conversation has the same total order on every device of both users.
+Three receipt states visible to the sender: sent (server durably accepted), delivered (at least one of B&#x27;s
+devices has it), read (B opened the conversation).
+Media up to 100 MB: uploaded out of band, the message carries a pointer plus a thumbnail.
+History: load the most recent 50 messages of a conversation, scroll back indefinitely.
+Non-functional. Send-to-deliver p50 under 150 ms and p99 under 500 ms when both parties are online in the
+same region. Zero loss after a sent ack — durability is the hard requirement, latency is the soft one. 99.99%
+availability on the send path; the history path may degrade to read-only. Ordering is monotonic per conversa‐
+tion; there is deliberately no global order across conversations. Reads are read-your-own-writes for the
+sender&#x27;s own devices.
+Out of scope. Group chat, including fan-out and group membership — that is the next design. Also voice and
+video calls, presence and typing indicators, server-side search, spam and abuse classification. I would confirm
+all of these with the interviewer in the first two minutes, because &quot;does group chat count&quot; changes the fan-out
+model completely.
+</p><h3 id="scale-estimates-736">Scale estimates</h3><p>
+Assumptions, all stated so the interviewer can push back: 500M daily active users; 40 one-to-one messages
+sent per active user per day; 2.2 devices per user; 8% of messages carry media averaging 400 KB after
+transcode; peak is 3x the daily average.
+691</p></section><section id="page-692"><small>Page 692</small><p>Chapter 26. Messaging and Chat
+Quantity Arithmetic Result
+Messages sent per day 500M x 40 20B
+Average send QPS 20B / 86,400 231k per second
+Peak send QPS 231k x 3 ~700k per second
+Delivery pushes 231k x 2.2 devices 508k per second average
+Naive receipt events 231k x 3 states x 2.2 devices 1.5M per second
+Concurrent sockets at peak 40% of 500M DAU connected 200M
+Gateway boxes 200M / 400k sockets per box 500, plus 30% headroom = 650
+Gateway memory 400k x 20 KB of TLS and session state 8 GB per box
+Keepalive load 400k pings per 60 s 6,700 per second per box
+Text stored per day 20B x 300 B per row with indexes 6 TB per day
+Text per year, replicated 6 TB x 365 x 3 replicas 6.6 PB per year
+Media stored per day 20B x 0.08 x 400 KB 640 TB per day
+Media egress on upload alone 640 TB / 86,400 7.4 GB/s, about 59 Gbps
+Two numbers should change the design and candidates usually miss both.
+First, receipts outnumber messages. At 1.5M receipt events per second against 231k messages, the receipt
+path is 6x the message path and would be the dominant cost. The fix is to make read receipts a high-water‐
+mark rather than a per-message event: the client sends &quot;read up to seq 8,412 in conversation C&quot;, and the
+server derives the state of every earlier message. That collapses read receipts from one per message to one per
+read session, cutting total receipt volume by roughly 5x to about 300k per second.
+Second, media dwarfs text by a factor of 100. 640 TB/day of media against 6 TB/day of text means media
+can never live in the message store, and it means &quot;keep history forever&quot; has two different answers. Text forever
+is affordable: 20B messages a day for 10 years is 22 PB logical, and once tiered to erasure-coded object storage
+at 1.3x overhead that is roughly 29 PB physical — expensive but a rounding error next to media. Media
+forever is 234 PB per year and is not on the table. WhatsApp&#x27;s answer historically was to delete the server copy
+of media once it had been delivered to every device; the durable copy lives on the phones. Say that out loud: it
+is the single largest cost lever in the design.
+The hot tier sizes cleanly. Ninety days of text is 540 TB logical, 1.6 PB replicated; at 8 TB usable NVMe per
+node that is about 200 storage nodes, each taking 3,500 writes per second at peak. Anything older than 90
+days is served from object storage on demand, because the read distribution is brutally recency-skewed — well
+over 95% of history reads touch the last 30 days.
+Rule of thumb. For any chat-shaped system, compute three rates separately: messages, delivery pushes, and
+receipts. Receipts are usually the biggest and are the easiest to shrink with a watermark. A candidate who quotes
+only &quot;messages per day&quot; has done one third of the estimate.
+692</p></section><section id="page-693"><small>Page 693</small><p>Chapter 26. Messaging and Chat
+</p><h3 id="api-737">API</h3><p>
+The send path is a request over the existing socket, but it must also work over HTTP so a cold-started client
+can send before its socket is up.
+•
+•
+•
+•
+•
+POST /v1/messages — body {client_msg_id, conversation_id, recipient_id, type, body, me‐
+dia_ref}, returns {message_id, seq, server_ts}. client_msg_id is a client-generated UUID acting as
+the idempotency key.
+GET /v1/conversations/{id}/messages?before_seq=&amp;limit=50 — page backwards through history.
+POST /v1/receipts — {conversation_id, state, up_to_seq, device_id} for the watermark receipts.
+POST /v1/media/upload-url — returns a pre-signed URL plus a media_id to reference before the upload
+finishes.
+WebSocket frames, server to client: MSG_NEW, RECEIPT, SYNC_HINT. Client to server: ACK{message_id,
+device_id}, SYNC_REQ{conversation_id, since_seq}, PING.
+</p><h3 id="data-model-738">Data model</h3><p>
+-- partition key: conversation_id. clustering: seq descending.
+messages(conversation_id, seq, message_id, sender_id, type,
+body_ciphertext, media_ref, server_ts, PRIMARY KEY((conversation_id), seq))
+-- one row per conversation, the sequence allocator and the sender-side dedupe index
+conversation_meta(conversation_id, last_seq, updated_at)
+sent_index(conversation_id, client_msg_id, message_id, seq) -- TTL 7 days
+-- per device, not per user
+device_cursor(user_id, device_id, conversation_id, delivered_seq, read_seq)
+offline_queue(user_id, device_id, seq, message_id) -- TTL 30 days
+conversation_id for a one-to-one chat is derived deterministically from the two user ids — sorted and
+hashed — so both clients compute the same id without a round trip.
+</p><h3 id="high-level-design-739">High-level design</h3><p>
+Start from the simplest thing that works: one service, one Postgres, clients polling GET /messages?since=
+every two seconds. That genuinely works to a few thousand active users. It breaks on two numbers. Polling at
+2 s intervals for 200M clients is 100M requests per second of mostly-empty responses, and a two-second floor
+on delivery latency fails the 500 ms p99. Both push you to persistent connections. Part I covers WebSocket
+versus long polling; do not re-derive it, just pick WebSocket with long polling as the fallback for hostile
+networks and move on.
+Once connections are persistent, the connection layer must become its own tier, separate from business logic,
+for one reason: it is stateful and it deploys on a different cadence. Restarting a stateless chat service is free.
+Restarting a gateway drops 400k sockets.
+693</p></section><section id="page-694"><small>Page 694</small><p>Chapter 26. Messaging and Chat
+Client A
+Connection load balancer
+WS gateway 1 WS gateway 2
+Chat service Client B
+Session registry Message store Offline queue Media store and CDN
+Push notification
+service
+Figure 26.1 — High-level design
+One write. A composes a message, the client mints a client_msg_id, and pushes a SEND frame over its socket
+to gateway 1. Gateway 1 does no business logic — it authenticates the connection once at handshake, attaches
+user_id and device_id, and forwards to the chat service. The chat service checks sent_index for the cli‐
+ent_msg_id; on a hit it returns the previously assigned seq and stops. Otherwise it allocates the next seq for
+the conversation, writes the message row at quorum, then acks. Only after the durable write does A see the
+single tick, sent. The chat service then looks up B in the session registry, finds B&#x27;s connected devices and their
+gateways, and forwards MSG_NEW to gateway 2, which writes it to B&#x27;s socket. Any device of B that is not
+connected gets a row in the offline queue.
+One read. B opens the app, connects to a gateway, and sends SYNC_REQ per visible conversation with its local
+delivered_seq. The chat service reads messages where conversation_id = C and seq &gt; cursor ordered
+by seq, capped at a few hundred rows, and streams them. Scrolling further back is before_seq paging against
+the same partition, which is a single-partition ordered range scan — the reason for the partitioning choice be‐
+low.
+</p><h3 id="deep-dives-740">Deep dives</h3><p>
+</p><h3 id="partitioning-the-message-store-and-why-the-choice-is-not-obvious-741">Partitioning the message store, and why the choice is not obvious</h3><p>
+Two candidate partition keys, and the interviewer will push on this because the obvious answer is wrong half
+the time.
+694</p></section><section id="page-695"><small>Page 695</small><p>Chapter 26. Messaging and Chat
+Property Partition by conversation_id Partition by user_id
+Load 50 recent messages of one chat One partition, one ordered scan Scatter, then filter by conversation
+Load the inbox list of 100 chats 100 partitions touched One partition
+Write amplification per message 1 row 2 rows, one per participant
+Delete for everyone One partition, cheap Two partitions, must fan out
+Hot partition risk A single very chatty conversation A user with 5,000 conversations
+Fits per-device cursors Needs a separate cursor table Naturally, cursor is in the same partition
+Partitioning by conversation is the right default for one-to-one chat, because the dominant read is &quot;open a
+conversation and load recent messages&quot;, and it keeps exactly one copy of each message — which matters
+enormously when you get to delete-for-everyone and to storage cost at 6 TB/day. The cost you accept is that
+rendering the inbox is a scatter across up to 100 partitions. You pay that cost once, with a separate denormal‐
+ised conversation_meta row per user holding the last message preview, unread count and cursor — a small,
+hot, cache-friendly table that turns the inbox render into one partition read again.
+Partitioning by user is the right choice when the product is inbox-centric rather than conversation-centric, for
+example a support desk where agents scan queues, or when per-user retention policies differ so much that co-
+locating a user&#x27;s data simplifies deletion and export. It costs you double writes, which at 700k peak sends
+becomes 1.4M row writes per second, and it makes the two copies of a conversation drift under partial failure.
+Interview probe. Your conversation partition grows without bound. What happens at ten million messages in one
+chat? Strong answer. Bound the partition by time. Make the key conversation_id plus a month bucket, so the
+partition key is (conversation_id, 2026-09). Recent reads hit the current bucket; deep scroll walks backwards a
+bucket at a time, and old buckets are trivially tierable to object storage as immutable blobs. I would not shard by
+message count, because then you cannot compute which shard holds a given time range without an index. Red
+flag. Candidate says the store &quot;handles it automatically&quot;. Wide partitions are the number one operational failure in
+every wide-column store, and the interviewer is checking whether you have run one.
+</p><h3 id="ordering-server-sequence-numbers-and-how-the-client-reconciles-742">Ordering: server sequence numbers, and how the client reconciles</h3><p>
+Client timestamps cannot order a conversation. Phone clocks are wrong by seconds to minutes, users travel
+across time zones, and two messages sent inside the same millisecond need a tiebreak. If you sort by client
+time, a message can appear above a message it is answering, and the two participants can see different orders
+— which is the bug users report as &quot;the conversation makes no sense&quot;.
+So the server assigns a monotonically increasing seq per conversation. The assignment must be a single-writer
+operation: either a compare-and-swap on conversation_meta.last_seq with a retry loop, or a lightweight
+transaction, or the conversation being sticky-routed to one chat service instance that owns the counter in
+memory with a durable checkpoint. All three are fine to name; the CAS is easiest to defend because it needs no
+routing machinery.
+def allocate_seq(conv_id: str, client_msg_id: str) -&gt; tuple[int, bool]:
+prior= sent_index.get(conv_id, client_msg_id)
+if prior is not None:
+return prior.seq, False # replay: same seq, no new row
+for
+_
+in range(5):
+cur = meta.read(conv_id).last_seq
+if meta.compare_and_set(conv_id, expect=cur, new=cur + 1):
+return cur + 1, True
+raise Contention(conv_id)
+695</p></section><section id="page-696"><small>Page 696</small><p>Chapter 26. Messaging and Chat
+The single-writer counter caps a conversation at roughly a few thousand writes per second — irrelevant for
+two humans, but it is the reason a chatbot conversation needs a different path.
+The client reconciles optimistically. On send it inserts the message locally with a provisional local ordinal and a
+clock icon. When the ack returns with the real seq, the client rewrites the row and re-sorts. Because both
+participants sort by seq, they converge. The visible artefact is that a message you composed offline lands after
+messages that arrived while you were offline, even though you typed it first — that is correct behaviour and
+worth stating, because interviewers ask whether you have thought about it. Gaps are the client&#x27;s other job: if it
+holds seq 41 and 43, it knows 42 exists and issues a SYNC_REQ for the hole rather than rendering out of order.
+Cross-conversation ordering is explicitly not provided. Two messages in different chats have unrelated
+sequence spaces, and the inbox is ordered by server timestamp, which is good enough because nobody can
+perceive causality across conversations.
+</p><h3 id="outbox-inbox-and-per-device-delivery-743">Outbox, inbox and per-device delivery</h3><p>
+The chat service writes the message row and the delivery intents in one logical step, using the outbox pattern:
+the message row and an outbox row per recipient device are written together, and a dispatcher tails the outbox
+and pushes. This is what makes &quot;acked means it will eventually be delivered&quot; true even if the session registry
+lookup or the target gateway fails immediately after the write.
+Per-device is where the model earns its keep. A user with a phone and two linked desktops has three
+device_cursor rows per conversation. One message therefore has three independent delivery states. The
+rules that keep this sane:
+•
+•
+•
+Delivered is reported to the sender when the first device acks, not the last. Otherwise a laptop closed for a
+week keeps the message at one tick forever.
+Read is reported when any device reports a read watermark past the message.
+A device that has been silent past a threshold — say 30 days — stops accruing offline queue rows and is
+required to do a full history sync when it returns, which caps unbounded queue growth.
+Interview probe. A user has three devices, reads a message on the phone, then opens the laptop. What does the
+laptop show? Strong answer. The read watermark is per user for the purposes of unread badges and per device
+for the purposes of delivery. On reconnect the laptop syncs both the messages after its delivered_seq and the
+user-level read_seq, so it renders the conversation as already read. The badge count lives in conversation_meta
+at user granularity precisely so it is consistent across devices.
+</p><h3 id="the-delivery-and-acknowledgement-protocol-and-the-retry-that-must-not-duplicate-744">The delivery and acknowledgement protocol, and the retry that must not duplicate</h3><p>
+There are exactly three transitions and each one is a different hop, which is why they are three states and not
+one.
+State Who emits it Persisted where What it proves
+sent Chat service, after quorum write messages row exists The system will not lose it
+de‐
+livered
+Recipient device, after writing to
+local DB
+device_cursor.delivered_seq Bytes are on a device, offline queue row can
+be dropped
+read Recipient device, on conversation
+open
+device_cursor.read_seq The human saw it
+The protocol is at-least-once in both directions, because exactly-once over an unreliable network is not
+achievable without idempotency at the endpoint. Two independent retry loops exist, and each needs its own
+deduplication.
+696</p></section><section id="page-697"><small>Page 697</small><p>Chapter 26. Messaging and Chat
+On the send side, A&#x27;s client retries the same client_msg_id until it gets an ack. The server dedupes against
+sent_index, and critically it returns the original seq on a replay, not a new one. Return a fresh seq and the
+conversation grows a duplicate that both clients render. The sent_index needs a TTL — seven days is gener‐
+ous — because a client that has been offline longer than that should be doing a full sync rather than replaying
+sends.
+On the delivery side, the server retries MSG_NEW until the device acks. B&#x27;s client dedupes on message_id at its
+local database with a unique constraint, and additionally ignores anything with seq &lt;= delivered_seq. That
+second check is what makes the whole thing cheap: a reconnecting client that receives an overlapping replay
+of forty messages discards them with an integer comparison rather than forty index lookups.
+The ack itself must be idempotent and monotonic: delivered_seq = max(delivered_seq, acked_seq). Writ‐
+ing it unconditionally means a late-arriving ack for an old message rewinds the cursor and replays everything
+after it — a classic self-inflicted storm.
+Red flag. Candidate proposes exactly-once delivery over the socket, or a two-phase commit between the mes‐
+sage store and the client. There is no way to atomically commit on a device that can lose power between receiv‐
+ing bytes and writing them. The right answer is at-least-once plus idempotent apply, and saying so is a senior sig‐
+nal.
+</p><h3 id="the-offline-queue-and-the-push-notification-handoff-745">The offline queue and the push notification handoff</h3><p>
+When the session registry shows no live socket for a device, the outbox dispatcher writes to offline_queue
+and hands off to push. The registry itself is a partitioned in-memory store — Redis or a purpose-built service
+— keyed by user_id, holding {device_id, gateway_id, connected_at} with a lease TTL of about 30
+seconds that the gateway renews. TTL rather than explicit deregistration, because a gateway that dies never
+gets to deregister anything.
+The wake-up path, end to end: dispatcher writes the queue row, then calls the push service, which sends a
+payload to APNs or FCM. On iOS with end-to-end encryption the payload carries no plaintext — typically a
+mutable notification with the sender&#x27;s id and a hint, and a notification service extension on the device decrypts
+locally to render &quot;Alice: see you at 7&quot;. The device may then open a socket, sync, and ack. If it does not, the
+queue row survives; delivery is not dependent on the push landing, and this is the point candidates most often
+get backwards. Push is a hint to wake up, never the transport.
+Push is also the least reliable component in the design: providers throttle, collapse notifications by key, and
+drop them when a device has been offline a long time. Practical mitigations are coalescing per conversation
+with a collapse key so twenty messages produce one notification and a badge count, exponential backoff with
+a cap on repeat wake-ups for the same device, and a shed rule that when the push provider is degraded you
+drop notifications rather than queueing them, because a notification delivered twenty minutes late is worse
+than none.
+697</p></section><section id="page-698"><small>Page 698</small><p>ClientA GatewayA ChatSvc Store Registry GatewayB Push
+SEND with client
+_
+msg_
+id
+forward with user and device
+dedupe then allocate seq then quorum write
+committed
+ack sent with seq
+lookup devices of B
+alt [device online]
+gateway id
+MSG
+NEW
+_
+ACK delivered
+receipt delivered
+[device offline]
+write offline queue row
+wake up hint with collapse key
+accepted
+Figure 26.2 — Deep dives
+698</p></section><section id="page-699"><small>Page 699</small><p>Chapter 26. Messaging and Chat
+</p><h3 id="end-to-end-encryption-and-what-the-server-gives-up-746">End-to-end encryption, and what the server gives up</h3><p>
+Keep this high level and defensive; interviewers want to see that you know the shape and the consequences,
+not that you can recite the double ratchet. The Signal protocol model: each device holds a long-term identity
+key, a signed pre-key and a batch of one-time pre-keys, all published to a server-run key directory. A sender
+fetches the recipient&#x27;s pre-key bundle, establishes a session per device pair, and derives a fresh message key per
+message so that compromising one key does not decrypt the history.
+What the server can no longer do is the interesting half:
+•
+•
+•
+No content search, no server-side spam or abuse classification on message bodies, no content-based
+ranking. Abuse handling shifts to metadata signals and to user reports that ship the plaintext with the
+reporter&#x27;s consent.
+No server-side history for a new device. The server holds ciphertext it cannot re-encrypt for a key it does
+not have, which is why history sync becomes a device-to-device or encrypted-backup problem.
+No server-side link previews or media transcode of the original. Previews are generated on the sender&#x27;s
+device; media is encrypted client-side with a random key, uploaded as an opaque blob, and the key travels
+inside the encrypted message.
+Multi-device changes the design more than encryption itself does. One recipient with three devices means the
+sender encrypts the message three times, once per device session, and sends three ciphertexts — so a message
+to a three-device user is 3x the payload and 3x the session state. The alternative used at scale is a sender-key
+scheme: encrypt once with a per-sender key and distribute that key pairwise to each device, which is how
+group messaging stays tractable and which is worth naming here because it is the bridge to the next design.
+Either way, adding a device is a security event: the new device&#x27;s identity key must be authorised by an existing
+device, and the safety-number change must be surfaced to the other party, otherwise the server could silently
+insert a device of its own and read everything.
+In practice. The hard part of shipping end-to-end encryption is never the cryptography, it is the product surface
+the encryption removes. Teams underestimate the loss of server-side search and of server-side abuse tooling, and
+end up rebuilding both on-device at considerable cost. If an interviewer asks whether you would encrypt end to
+end, the strong answer names that trade rather than treating encryption as a free feature.
+</p><h3 id="failure-modes-and-bottlenecks-747">Failure modes and bottlenecks</h3><p>
+A gateway dies holding 400k connections. Three things happen at once. The registry entries go stale but
+expire within the 30-second lease, and in the interim the dispatcher&#x27;s pushes to that gateway fail — so the
+dispatcher must treat a gateway error as &quot;offline&quot;, write the offline queue row and continue, rather than
+retrying into a corpse. Meanwhile 400k clients reconnect. Without jitter, that is 400k TLS handshakes and
+400k auth-token validations inside a couple of seconds against a fleet sized for 6,700 pings per box; the auth
+service falls over first. The mitigations are full jitter on client reconnect backoff spread over 30 to 60 seconds,
+connection-count-aware load balancing so the survivors do not all pick the same box, cached token validation
+at the gateway, and admission control that returns a retry-after rather than queueing handshakes. Sizing at
+30% headroom means the loss of one box out of 650 is absorbed; the loss of an availability zone is not, which
+is why you cap any zone at a third of the fleet.
+A partition between gateway and store. The gateway must fail closed. No ack, no sent tick, the client keeps
+its clock icon and retries the same client_msg_id. The tempting shortcut — ack from the gateway and persist
+asynchronously — is the one thing you must not do.
+699</p></section><section id="page-700"><small>Page 700</small><p>Chapter 26. Messaging and Chat
+A message acked but not persisted. This is the cardinal sin, and every design decision above exists to prevent
+it: sent is emitted strictly after a quorum write returns. The cost is real: quorum across three replicas in one
+region adds roughly 5 to 15 ms to the send path. Batched group commit — fsync every 5 ms — makes 700k
+writes per second affordable without giving up durability. If an interviewer pushes for lower latency, the
+honest answer is that you would rather spend the 10 ms than explain a lost message.
+Hot conversation. A bot or an automated account blasting one conversation saturates the single-writer
+sequence counter at a few thousand per second. Route those conversations to a path that allocates seq in
+blocks, or accept a hybrid logical clock and lose strict density. Say which you chose.
+Offline queue backlog. A popular user offline for a week with 5,000 queued messages produces a 5,000-row
+replay on reconnect. Cap the sync at a few hundred and hand the client a &quot;load more&quot; cursor, otherwise the
+reconnect path becomes the outage.
+</p><h3 id="trade-offs-748">Trade-offs</h3><p>
+Decision Chosen Given up Choose otherwise when
+Partition key conversation_id with month buck‐
+ets
+Single-partition inbox render,
+needs a denormalised conversa‐
+tion list
+The product is inbox-centric, as in
+support desks
+Ordering Server seq per conversation Global order across conversa‐
+tions; offline-composed mes‐
+sages land late
+Multi-region active-active writes,
+where a hybrid logical clock is the
+pragmatic answer
+Delivery se‐
+mantics
+At-least-once plus idempotent ap‐
+ply
+Exactly-once, and the simplicity
+of assuming no duplicates
+Never; clients that cannot dedupe
+need a server-side dedupe window
+instead
+Ack timing After quorum write 5 to 15 ms of send latency The payload is telemetry, not a
+human message
+Transport of
+new messages
+Push over live socket, offline queue
+as backstop
+Complexity of a session registry
+and lease expiry
+Very low activity products can poll
+and be done
+Push notifica‐
+tions
+Hint only, never the transport An extra round trip to sync after
+wake-up
+Never; push providers are best-
+effort by contract
+Text retention Forever, tiered to object storage
+after 90 days
+About 29 PB over 10 years, plus
+legal discovery exposure
+Privacy-first positioning, where 30-
+day server retention is a feature
+Media Out-of-band upload, CDN delivery,
+server copy deleted after delivery to
+all devices
+Users lose media if every device
+loses it
+Compliance requires an archive,
+which then dominates cost
+Encryption End-to-end by default Server-side search, content-
+based abuse detection, server-
+driven history sync
+Enterprise deployments that require
+server-side compliance scanning
+</p><h3 id="follow-ups-they-ask-749">Follow-ups they ask</h3><p>
+•
+How does a brand-new device get history? With end-to-end encryption the server cannot supply it, so
+either an existing device streams an encrypted transfer directly, or the user restores from an encrypted
+backup whose key is protected by a passphrase held in a hardware-secured key vault. Without encryption it
+is a straightforward paged sync from the message store, oldest-first in the background and newest-first in
+the foreground.
+700</p></section><section id="page-701"><small>Page 701</small><p>•
+•
+•
+•
+Chapter 26. Messaging and Chat
+Delete for everyone. Write a tombstone into the conversation as a normal sequenced message, so it replic‐
+ates and orders through exactly the machinery you already built. Devices that receive it delete the local
+row and render &quot;message deleted&quot;; devices offline for months get it on sync. It is best-effort by construction
+— a device that already rendered it may have been screenshotted — and saying that plainly is better than
+claiming a guarantee. Bound it with a time window, typically minutes to hours after send.
+Why not one row per recipient? Because at 6 TB/day, doubling the store to save one scatter-gather on the
+inbox is a bad trade, and two copies drift. The denormalised conversation list gives the same read pattern
+for a fraction of the write cost.
+How large can a media file be, and what does the client see first? Cap at 100 MB with resumable multi‐
+part upload so a dropped connection resumes rather than restarts. The message is sent with a thumbnail
+and a blur hash inline — a few kilobytes — so the recipient renders something instantly, and the full object
+streams from the CDN on tap.
+What breaks first as you double traffic? The receipt path, unless watermarking is already in place, then
+the sequence-allocation contention on the busiest conversations, then gateway memory. Not the message
+store, which scales by adding partitions.
+</p><h3 id="s13-design-group-chat-channels-and-presence-750">S13. Design group chat, channels and presence</h3><p>
+</p><h3 id="s13-design-group-chat-channels-and-presence-751">S13. Design group chat, channels and presence</h3><p>
+Asked at. Workplace collaboration products, gaming and community platforms, social apps with a chat
+surface, any company with a real-time gateway tier · Very common
+What they are really testing. Whether you notice that the recipient set is now a variable, not a constant. S13
+changes one number from S12 — recipients per message goes from 1 to somewhere between 2 and 150,000
+— and that one number invalidates the per-recipient copy model, makes unread counts the hardest part of the
+system, and turns presence into the highest write rate in the product for the lowest business value.
+</p><h3 id="requirements-752">Requirements</h3><p>
+Functional.
+1.
+2.
+3.
+4.
+5.
+6.
+Send a message to a channel; every member sees it in the channel&#x27;s history, ordered.
+Real-time delivery to members currently connected, at any channel size.
+Per-user unread count and mention count per channel, correct enough to drive a badge.
+Presence — active, away, offline, do-not-disturb — for the users a client is actually displaying.
+Typing indicators.
+Threaded replies with their own unread state.
+Non-functional. p99 in-region delivery under 500 ms from send acknowledgement to a connected member&#x27;s
+socket. Send path availability 99.95%; presence and typing 99% is fine and must never block send. At-least-
+once delivery with client-side dedupe on client_msg_id; per-channel ordering is total, cross-channel ordering
+is not guaranteed. Unread counts are read-your-own-writes for the acting user and eventually consistent for
+everyone else. Presence is explicitly approximate with up to 45 s of staleness.
+Out of scope. One-to-one delivery and mobile push wake-up, which S12 covers; full-text search internals;
+voice and video; file storage; end-to-end encryption, which fights server-side unread counting and I would flag
+as a separate design. I would confirm this split with the interviewer in the first two minutes.
+701</p></section><section id="page-702"><small>Page 702</small><p>Chapter 26. Messaging and Chat
+</p><h3 id="scale-estimates-753">Scale estimates</h3><p>
+Every number below carries its assumption.
+Quantity Assumption Value
+Daily active users Platform-wide 5,000,000
+Peak concurrent sockets 80% of DAU online at peak 4,000,000
+Messages per day 100 sent per active user per day 500,000,000
+Average send rate 500M over 86,400 s 5,800 per second
+Peak send rate 3x average 17,400 per second
+Message size Text plus metadata 500 bytes
+Channels joined per user Median, tail 40, 5,000
+Channel size is the distribution that decides the design:
+Percentile of channels Members Share of message volume
+p50 8 55%
+p90 60 30%
+p99 900 12%
+max 150,000 3%
+Weighting recipients by message volume gives roughly 25 recipients per message on average — and a worst
+case 6,000x higher than that average.
+Fan-out arithmetic, ten-person group. One message writes 10 mailbox rows. At peak, 17,400 × 10 =
+174,000 rows/s. At 64 bytes per row — channel id, sequence, message id, flags — that is 11 MB/s, about 1
+TB/day. A sharded row store absorbs that without comment.
+Fan-out arithmetic, 150,000-member channel. One message writes 150,000 rows: 9.6 MB of index for a
+500-byte body, an amplification factor of 19,200. A launch announcement of five messages in one second
+produces 750,000 row writes/s from a single channel — 4x the entire steady-state write load of the platform,
+sourced from one POST. That is the number to say out loud.
+Whole-platform comparison. Fan-out on write: 17,400 × 25 = 435,000 rows/s, 37.6 billion rows/day, 2.4
+TB/day, 876 TB/year before replication. Shared log: 500M × 500 B = 250 GB/day, 91 TB/year, 273 TB/year
+at replication factor 3. The copy-per-recipient model costs roughly 10x the storage of the message bodies it
+points at.
+Rule of thumb. Fan-out on write is affordable while the largest recipient set stays under about 1,000. Above that,
+the tail of the channel-size distribution — not the average — sets your write capacity.
+</p><h3 id="api-754">API</h3><p>
+POST /v1/channels/{cid}/messages
+{client_msg_id, text, thread_root_seq?, mentions:[user_id], mention_everyone:false}
+-&gt; {msg_id, seq, ts}
+GET /v1/channels/{cid}/history?before_seq=&amp;limit=50
+-&gt; {messages:[...], has_more}
+702</p></section><section id="page-703"><small>Page 703</small><p>Chapter 26. Messaging and Chat
+POST /v1/channels/{cid}/read {seq} # advance cursor, returns new badge
+GET /v1/badges?since_token= # all channels with unread since token
+WS subscribe {channel_ids:[...], level:&quot;full&quot;|&quot;badge&quot;}
+WS presence.subscribe {user_ids:[...]} # only what is on screen
+WS typing {cid} # ephemeral, never persisted
+</p><h3 id="data-model-755">Data model</h3><p>
+channels(channel_id PK, kind, member_count, last_seq, log_mode_from_seq)
+channel_members(channel_id, user_id, join_seq) -- partition key channel_id
+user_channels(user_id, channel_id, muted) -- partition key user_id
+messages(channel_id, seq DESC, msg_id, sender, ts, body, thread_root_seq)
+-- partition key channel_id
+read_cursors(user_id, channel_id, last_read_seq, mention_count, thread_cursors)
+-- partition key user_id
+channel_everyone_seqs(channel_id, seqs list) -- last N at-channel events
+messages is partitioned by channel_id with seq descending because every read is &quot;the latest N in one chan‐
+nel&quot;; that keeps a screenful in one partition. read_cursors is partitioned by user_id because badge refresh
+needs all of a user&#x27;s channels in one round trip — the mirror-image access pattern, which is why the two
+indexes on membership both exist.
+</p><h3 id="high-level-design-756">High-level design</h3><p>
+Start with the simplest thing that works: one service writes to messages and publishes to a bus; gateways
+holding websockets subscribe and push. Nothing else is justified yet.
+703</p></section><section id="page-704"><small>Page 704</small><p>Chapter 26. Messaging and Chat
+Sending client
+Gateway with websocket
+History service Channel service
+Message store Membership store Channel bus Cursor and mention store
+Gateway fleet
+Online members
+Figure 26.3 — S13. Design group chat, channels and presence
+One write. The client sends over its existing socket with a client_msg_id. The gateway forwards to the chan‐
+nel service shard that owns channel_id. That shard is the single sequence assigner for the channel: it incre‐
+ments channels.last_seq, writes the message row, bumps mention counters, and publishes {channel_id,
+seq, msg_id, body} to the bus. Acknowledgement to the sender carries seq, which gives read-your-own-
+writes without a read. Chapter 12 covers the idempotency-key mechanics; the only channel-specific part is that
+the assigned seq must be durable before the bus publish, or a reconnecting client can see a gap that never
+fills.
+One read. On connect, the client sends its last known seq per open channel. The gateway subscribes, then the
+history service serves seq &gt; last_known from the shared log. Badges come from one partition read of
+read_cursors plus one MGET of cached last_seq values.
+704</p></section><section id="page-705"><small>Page 705</small><p>Chapter 26. Messaging and Chat
+Client heartbeat
+Gateway
+Presence store with TTL Presence bus
+Subscribed gateways
+Displayed avatars
+Figure 26.4 — S13. Design group chat, channels and presence
+</p><h3 id="deep-dives-757">Deep dives</h3><p>
+</p><h3 id="copy-per-recipient-versus-shared-log-with-cursors-758">Copy per recipient versus shared log with cursors</h3><p>
+Property Copy per recipient Shared log plus cursor
+Storage at platform scale 2.4 TB/day of index 250 GB/day, bodies only
+Write amplification, 150k channel 150,000 rows per message 1 row per message
+Read one channel 1 partition read 1 partition read
+Merged cross-channel inbox 1 read, pre-sorted N reads plus merge
+Unread count Count rows where unread flag Subtract two integers
+Join a channel with 100k history 100,000 inserts 1 row, set join_seq
+Per-user state such as mute or pin Free, it is your row Needs a side table
+The shared log wins everywhere the recipient set is large; the mailbox wins only for a merged &quot;all unreads&quot;
+feed sorted by time across channels, which most products render as a channel list rather than a message list.
+Read latency is a wash: both are a single partition scan of about 50 rows, 3-5 ms.
+The hybrid worth defending: keep the S12 per-recipient mailbox for direct messages and small group chats up
+to a few hundred members, because that code path already exists and gives you free per-user flags; use the
+shared log for anything channel-shaped. The hidden cost is the crossing event. A 400-member group that
+grows to 5,000 cannot retroactively acquire mailbox rows cheaply, so store log_mode_from_seq on the chan‐
+nel: readers resolve messages below that boundary from mailboxes and above it from the log, and the client
+705</p></section><section id="page-706"><small>Page 706</small><p>Chapter 26. Messaging and Chat
+stitches. Two read paths forever is a real tax. My recommendation in an interview is one model — shared log
+— for every channel including DMs, and say plainly that you are trading a slightly more expensive merged-
+inbox query for one code path.
+Interview probe. Your channel has 150,000 members and someone posts. Where does the work go? Strong an‐
+swer. One row write and one bus publish, regardless of member count. The cost moves to the delivery tier and is
+proportional to the number of connected members, not total members — if 12,000 of the 150,000 are online, that
+is 12,000 socket writes at 500 bytes, 6 MB, spread across roughly 100 gateways. Red flag. Candidate inserts one
+row per member and does not compute what a burst in the largest channel does to the write path.
+</p><h3 id="channel-fan-out-through-the-gateway-tier-759">Channel fan-out through the gateway tier</h3><p>
+4,000,000 sockets at 40,000 per gateway is 100 gateway processes. Each gateway holds 40,000 users × 40
+joined channels = 1.6M user-channel pairs, deduplicating to perhaps 250,000 distinct channels — because
+random users share popular channels. Naively subscribing per channel means 25 million subscriptions across
+the fleet, far more than any partitioned bus wants as topics.
+Two routing options:
+•
+•
+Broadcast and filter. Hash channel_id into a fixed partition count; every gateway consumes every parti‐
+tion and drops messages for channels it holds no subscriber for. Ingress per gateway is the full message
+rate: 17,400 × 500 B = 8.7 MB/s. That is trivially fine, and the discard ratio — 99% wasted — does not
+matter until ingress hurts. The crossover is roughly 100 MB/s per gateway, i.e. about 200,000 msg/s
+platform-wide.
+Session registry. Maintain channel_id -&gt; {gateway_ids} in an in-memory store, updated on subscribe
+and unsubscribe, and have the channel service push only to the gateways that care. Costs a registry with
+250,000 × 100 entries, a TTL refresh loop, and a correctness problem on gateway restart, but ingress
+becomes proportional to real interest.
+Start with broadcast and filter and say you would move to a registry at 200k msg/s. That progression is the
+answer being scored.
+Then reduce what you push at all, using interest levels:
+Client state for a channel What the gateway forwards Volume
+Open in foreground Full message body plus typing Small set, high rate
+Joined, not open Sequence bump only, 24 bytes 40 per user, low rate
+Muted Nothing except direct mentions Free
+Thread subscribed Replies to that root only Bounded by 20 threads
+A user with 40 channels and one open gets full bodies for one channel and a 24-byte {channel_id, seq,
+has_mention} frame for the rest. Coalesce those bumps per socket on a 250 ms timer: a 150k-member channel
+doing 5 msg/s becomes one frame per second per idle client instead of five.
+Ordering and gaps: the gateway tracks the last seq it forwarded per channel per socket, drops duplicates from
+at-least-once bus redelivery, and on a gap of more than one issues a history fetch rather than forwarding out of
+order. Never let the client see 41 then 39.
+</p><h3 id="unread-and-mention-counts-760">Unread and mention counts</h3><p>
+This is the part candidates underestimate. Unread is cheap only if you never count messages:
+706</p></section><section id="page-707"><small>Page 707</small><p>Chapter 26. Messaging and Chat
+One subtraction, no scan. join_seq stops a new joiner from seeing a badge of 94,000. Subtract one more for
+the sender&#x27;s own messages if the product hides them, or advance the sender&#x27;s cursor on send, which is simpler
+and matches what users expect.
+Badge refresh cost: 40 channels per user. One partition read of read_cursors returns 40 rows at 60 bytes, 2.4
+KB, about 3 ms; last_seq for those 40 channels comes from a Redis MGET, about 1 ms. At 5M DAU opening
+the app 4 times a day, that is 20M badge refreshes/day, 230/s average and maybe 3,000/s at the morning peak
+— nothing. The tail user in 5,000 channels reads 300 KB, so cap the response to channels in a per-user &quot;dirty&quot;
+set maintained by the fan-out path and let the client lazily ask about the rest.
+Mentions cannot be derived by subtraction, because &quot;how many of the last 400 messages mentioned me&quot; is not
+a range property. Two cases:
+•
+•
+Direct mention. The channel service, which already knows the parsed mentions list, increments
+read_cursors.mention_count for each mentioned user in the same transaction that assigns seq. Direct
+mentions are roughly 2% of messages naming 1-3 people: 17,400 × 0.02 × 2 = 700 counter writes/s at
+peak. Free.
+At-channel. Naively this is a mention of everyone: one @channel in a 150,000-member channel is 150,000
+counter increments, arriving in one second. Three such posts a day across 50 large channels is 22.5M
+writes/day in 150k-write/s spikes — the same fan-out-on-write disaster in a different costume. Instead
+append the seq to channel_everyone_seqs — one write — and compute the badge client-side or in the
+badge service as mention_count + |{s in everyone_seqs : s &gt; last_read_seq}|. Keep the last 100
+such seqs per channel; beyond that the badge says &quot;99+&quot; anyway.
+Cursor writes are monotonic maxima, so make POST /read idempotent as last_read_seq = max(old, new)
+and reset mention_count to the count of mentions after the new cursor rather than to zero — otherwise a
+stale mobile client marking read at seq 300 wipes a mention at seq 480.
+Interview probe. A user reads a channel on their phone and their laptop shows a badge of 12. How do you fix it?
+Strong answer. The cursor is per user, not per device, so the write is a single row; the laptop&#x27;s stale badge is a
+missed invalidation. Push a cursor_updated frame on the user&#x27;s own fan-out channel — every device of a user
+subscribes to a per-user topic for exactly this — and treat the badge as derived state that any device can
+recompute from last_seq minus cursor. Red flag. Candidate stores unread as a decrementing counter per
+device and then has no way to reconcile drift.
+</p><h3 id="presence-761">Presence</h3><p>
+Presence is the highest write rate and the lowest value in the product. Say that first, then design accordingly.
+4,000,000 sockets heartbeating every 30 s is 133,000 writes/s. Piggyback the heartbeat on the websocket ping
+you already send and only touch the store every third ping — 90 s interval, 120 s TTL — and it drops to
+44,000 writes/s. Store it as presence:{user_id}:{device_id} in an in-memory store with a TTL, value
+{state, ts}, roughly 100 bytes; 4M users at up to 3 devices is about 1.2 GB, sharded 4 ways by user_id
+purely for ops headroom. Effective state for a user is the strongest of their device states. Graceful socket close
+writes offline immediately; crashes and dead networks are caught by TTL expiry, which is why offline
+detection lags up to 120 s. Halving the heartbeat to 15 s would give 8x sharper detection for 266,000 writes/s.
+Nobody has ever been promoted for that trade.
+The write rate is not the trap; the broadcast is. Status transitions run about 20 per user per day, 80M/day,
+925/s average and perhaps 9,000/s at 09:00 local. If you fan each transition out to everyone who shares a
+707</p></section><section id="page-708"><small>Page 708</small><p>Chapter 26. Messaging and Chat
+channel with that user — 2,000 people is typical in a large workspace — that is 18 million push events per
+second. Impossible, and pointless, because a client renders at most 50 avatars. So:
+•
+•
+•
+•
+The client subscribes to presence only for user ids currently on screen, and unsubscribes on scroll. A
+member list of 150,000 is paginated; you subscribe to the visible 50.
+The gateway maintains user_id -&gt; {sockets} locally and coalesces: 9,000 transitions/s × 50 subscribers
+= 450,000 logical updates/s, deduplicated per gateway to roughly 1,000 frames/s each.
+Debounce per subject to at most one push every 5 s, and collapse away-to-active-to-away flapping.
+On presence store loss, render &quot;unknown&quot; — a grey dot, no dot — never &quot;offline&quot;. Presence must be a soft
+dependency: if the presence tier is down, sends and history still work.
+In practice. Slack sends presence only for users your client has asked about, and Discord long ago moved large-
+guild member and presence lists to a lazy, viewport-scoped subscription for exactly this reason. Both treat it as
+approximate and eventually consistent, and neither persists it in a primary database.
+</p><h3 id="typing-indicators-and-threads-762">Typing indicators and threads</h3><p>
+Typing is an ephemeral message with no store behind it. Throttle the client to one event per 3 s per channel; a
+message that takes 9 s to type produces 3 events, so 17,400 msg/s implies about 52,000 typing events/s,
+fanned out only to members with that channel in the foreground — call it 15 people — for 780,000 pushes/s.
+Give typing its own quality-of-service class that is dropped first under backpressure, suppress it entirely for
+channels above about 5,000 members where &quot;someone is typing&quot; is noise, and expire it client-side after 5 s so a
+lost stop-typing event cannot leave a permanent indicator.
+Threads: a reply gets a normal seq in the channel log with thread_root_seq set, and is filtered out of the
+main channel view unless the sender opted to also send it to the channel. Thread unread is a separate small
+cursor map inside read_cursors.thread_cursors, bounded by the roughly 20 threads a user subscribes to;
+only participants and explicit followers get pushes, which is why threads are the cheapest way to add volume
+to a huge channel.
+History and search are separate concerns. History is a bounded range scan of the shared log by (channel_id,
+seq), with rows older than 90 days tiered to object storage behind the same API. Search is an inverted index
+fed by change data capture off the message store, per workspace, with channel-membership filtering applied at
+query time; it has its own latency and consistency budget and I would treat it as a different design rather than
+bolt it onto this one.
+</p><h3 id="failure-modes-and-bottlenecks-763">Failure modes and bottlenecks</h3><p>
+•
+•
+The sequence assigner is a per-channel single writer. One channel is capped at what one shard can seri‐
+alize, roughly 3,000-5,000 msg/s. Fine for humans, not for a misbehaving integration. Rate limit before
+you shard a channel.
+Bus lag. When the bus is behind, sockets go quiet while writes still succeed. Detect with now - ts of de‐
+livered messages, and degrade to client polling of history by seq, which works because the log is the
+source of truth. Do not buffer unbounded per-socket queues; drop full-body frames to sequence bumps and
+let the client refetch.
+•
+•
+Gateway loss. 40,000 sockets reconnect at once. Jittered backoff plus a token bucket at the edge; each
+reconnect is one badge read plus one bounded backfill per open channel, not a full history sync.
+Hot cursor partition. A bot account in 50,000 channels breaks the user_id partition. Cap channels per
+account and exclude bots from cursor maintenance entirely.
+708</p></section><section id="page-709"><small>Page 709</small><p>•
+•
+</p><h3 id="trade-offs-764">Trade-offs</h3><p>
+Chapter 26. Messaging and Chat
+Presence store restart. All keys vanish; everyone shows unknown for up to 120 s until heartbeats repopu‐
+late. Acceptable, and the reason presence lives in its own store with its own blast radius.
+Mention counter drift. Counters are increments and can be double-applied on retry. Reconcile nightly by
+recomputing mentions after each cursor for active channels, and accept &quot;99+&quot; above 99.
+Decision Chosen Given up Choose otherwise when
+Message
+storage
+Shared log per channel plus
+per-user cursor
+Cheap merged cross-channel inbox;
+per-user flags need a side table
+Product is a unified message inbox and
+channels are always tiny
+Small
+channels
+Reuse per-recipient mailbox
+up to a few hundred mem‐
+bers
+Two read paths and a cut-over at
+log_mode_from_seq
+You value one code path more than the
+mailbox&#x27;s free per-user state, which is
+usually the right call
+Unread
+count
+Derived from last_seq -
+cursor
+Cannot express per-message read
+state or reactions-unread
+You need read receipts per message,
+which forces per-recipient rows
+At-channel
+mentions
+One row of seqs, computed
+at read
+Slightly more complex badge logic Channels are small enough that per-user
+increments are affordable
+Gateway
+routing
+Broadcast and filter 99% wasted ingress per gateway Above roughly 200k msg/s, switch to a
+session registry
+Presence TTL in an in-memory store,
+viewport-scoped, approx‐
+imate
+Exact online state and instant offline
+detection
+Never for a chat product; only if presence
+is a billed feature
+Typing Droppable ephemeral class Indicators disappear under load Never worth hardening
+</p><h3 id="follow-ups-they-ask-765">Follow-ups they ask</h3><p>
+•
+A user joins a 100,000-message channel. What happens? One membership row plus join_seq = chan‐
+nel.last_seq, so the badge starts at zero and history is a normal backward scan of the shared log. Join is
+O(1). Under fan-out on write you would face a choice between 100,000 inserts and having no history,
+which is the strongest argument for the log. Backfill is lazy and paginated; the first screen is 50 rows from
+one partition.
+•
+How do you rate limit a noisy channel? Two token buckets: per user-channel at roughly 1 msg/s burst 5,
+and per channel scaled to size — 10 msg/s for channels over 10,000 members. Reject with 429 and
+retry_after. Justify it with the delivery arithmetic: a bot at 500 msg/s into 150,000 members with
+12,000 online is 6M socket writes/s. Chapter 14 covers the bucket itself.
+•
+Members in three regions? Give each channel a home region that owns the sequence assigner, so seq
+stays a single monotonic integer and the unread subtraction keeps working. Remote members read from a
+regional follower replica with 100-200 ms lag and send through a proxy costing 80-150 ms extra RTT. The
+alternative — per-region sequences merged by hybrid logical clock — buys write locality and costs you the
+O(1) unread count and total per-channel order. In an interview, choose the home region and name the
+latency you accepted.
+•
+What breaks if the mention counter is wrong? A badge, and nothing else. Say that explicitly: mention
+counts get the weakest consistency in the system on purpose, and the reconciliation job is cheaper than a
+distributed transaction.
+•
+Level calibration. Mid level is expected to reach the shared log and the cursor subtraction. Senior is
+expected to price the at-channel fan-out, scope presence subscriptions to the viewport, and state the
+709</p></section><section id="page-710"><small>Page 710</small><p>Chapter 26. Messaging and Chat
+gateway routing crossover. Staff is expected to argue the one-model-versus-hybrid question on operational
+cost and to own the cross-region sequence decision.
+</p><h3 id="s14-design-an-email-service-at-scale-766">S14. Design an email service at scale</h3><p>
+Asked at. Large mail providers · transactional-email vendors such as SendGrid and Mailgun · enterprise
+collaboration suites · Occasional as a whole problem, Common as the outbound half
+What they are really testing. Whether you notice that receiving mail and sending mail are two different
+systems with different SLOs, different partition keys and different failure modes — and whether you can
+design the one queue in this book that must survive for four days.
+</p><h3 id="requirements-767">Requirements</h3><p>
+Functional. Accept inbound mail over SMTP; scan for spam and viruses before delivery; store messages in a
+per-user mailbox supporting list, open-thread, label and search; handle attachments; send outbound mail with
+retry and bounce handling.
+Non-functional. Durability first: once you have answered 250 OK to a DATA command you own that message
+forever, so accept only after a durable write. Intake availability 99.9% is enough — sending MTAs retry for
+days, so a two-minute outage costs you nothing but latency. Read path: list p99 under 200 ms, search p99
+under 500 ms. Delivery of accepted inbound mail to the mailbox: p95 under 10 s, and eventual is acceptable.
+Out of scope. Client sync protocols beyond a sketch, calendar and contacts, end-to-end encryption key man‐
+agement, and the anti-spam models themselves. Confirm this split with the interviewer in the first two
+minutes, because &quot;design the spam classifier&quot; is a different interview.
+</p><h3 id="scale-estimates-768">Scale estimates</h3><p>
+Assume 50M active mailboxes, 40 inbound messages per mailbox per day and 5 outbound.
+Quantity Arithmetic Result
+Inbound rate 50M × 40 per day ÷ 86,400 23k msg/s average, ~70k/s at 3x peak
+Outbound rate 50M × 5 per day ÷ 86,400 2.9k msg/s average
+Average stored size 90% at 75 KB text, 10% at 75 KB plus a 500 KB at‐
+tachment
+125 KB per message
+Ingest bytes 2B msg/day × 125 KB 250 TB/day, 91 PB/year logical
+Mailbox at 5 GB aver‐
+age
+50M × 5 GB 250 PB logical, ~350 PB with erasure coding
+at 1.4x
+Hot working set last 90 days is 3,600 msg × 125 KB 450 MB per mailbox, 9% of bytes
+The last row is the whole storage argument. 91% of your bytes are never read again, so at $0.08/GB/month
+on SSD versus $0.02/GB/month on object storage, tiering everything older than 90 days turns a $20M/month
+bill into roughly $6.5M/month. Keep metadata hot always: 250k messages at 2 KB of headers, labels, thread id
+and snippet is 500 MB per heavy mailbox and it is what every list request reads.
+710</p></section><section id="page-711"><small>Page 711</small><p>Chapter 26. Messaging and Chat
+</p><h3 id="data-model-769">Data model</h3><p>
+Store Key Partition key and reason
+message_blob sha256(mime_part) Content hash. Deduplicates the 40-recipient attachment and makes
+writes idempotent on retry
+message_meta (user_id, message_id) user_id. Every read is scoped to one mailbox, so no query ever
+crosses shards
+label_index (user_id, label_id, ts desc, mes‐
+sage_id)
+user_id. Serves list and pagination as a range scan
+thread (user_id, thread_id) user_id. Threading is per-mailbox, not global
+search_index per-user inverted index segments user_id, co-located with the metadata shard
+outbox (dest_domain, next_attempt_at,
+msg_id)
+destination domain. Rate limits and reputation are per-domain, so
+scheduling must be too
+Note the split partition keys: the mailbox is sharded by recipient, the outbox by destination domain.
+Candidates who use one key for both cannot express per-domain shaping later.
+711</p></section><section id="page-712"><small>Page 712</small><p>Chapter 26. Messaging and Chat
+</p><h3 id="high-level-design-770">High-level design</h3><p>
+Sender MTA
+MX and SMTP frontend
+Intake queue
+Scan pipeline spam and
+virus
+Mailbox writer
+Blob store keyed by
+content hash Per user index builder
+Metadata store sharded
+by user
+Search shard for user
+Read API list thread and
+search
+Mail client
+Figure 26.5 — S14. Design an email service at scale
+One inbound message: the frontend does connection-level checks first because they are free — SPF, DKIM and
+DMARC verification, IP reputation, recipient existence — and rejects with a 5xx at RCPT TO before the body is
+transferred. That single ordering decision drops the majority of abusive volume before it costs you bandwidth.
+Surviving messages are written to the intake queue with the raw MIME already in the blob store, then
+answered 250. The scan pipeline attaches a spam verdict and a virus verdict; the mailbox writer parses MIME,
+writes one metadata row, links blob hashes, resolves the thread and appends to the label index; the indexer
+updates the user&#x27;s search segments.
+712</p></section><section id="page-713"><small>Page 713</small><p>Chapter 26. Messaging and Chat
+One read: GET /mailbox?label=inbox&amp;cursor=… is a single-shard range scan over label_index plus a batch
+get of metadata rows. No blob is touched until the user opens a message, and attachments are served by
+signed URL directly from blob storage.
+The simplest thing that works is exactly this minus two components: no intake queue and no separate blob
+store, just SMTP into Postgres. It works to maybe 500 messages/s. It breaks when a scanner slows down,
+because now the SMTP connection is holding open while you classify, and your frontends run out of connec‐
+tion slots. The intake queue exists to decouple accept latency from scan latency. Blob storage separates because
+125 KB average rows destroy any relational store&#x27;s cache hit rate.
+Interview probe. Your spam scanners are backed up and the intake queue is growing. What do you do? Strong
+answer. Stop accepting. Return a 4xx temporary failure at SMTP and let the sending MTA hold the message —
+email is the only system in this book where you can push backpressure onto the client for free, because RFC 5321
+obliges the sender to retry for days. Load shedding by 4xx costs you a latency SLO, whereas accepting mail you
+cannot store costs you a durability guarantee you can never get back. Red flag. Candidate accepts the message
+and drops it, or accepts and delivers unscanned. Silently losing accepted mail is the one unforgivable bug in this
+domain.
+</p><h3 id="deep-dive-per-user-search-index-sharding-771">Deep dive: per-user search index sharding</h3><p>
+A global inverted index over 50M mailboxes is the wrong shape. Terms are sharded by term, so every query
+fans out to every shard, and every posting list must carry a user id that the query then filters — you pay to
+read other people&#x27;s postings. Worse, permission filtering after ranking means you cannot know how many
+results a page needs.
+Instead give each user their own index, co-located with their metadata shard. Size it: a heavy mailbox holds
+250k messages with 20 KB of indexable text each, so 5 GB of text; an inverted index with positions runs 20–
+30% of text, so 1.0–1.5 GB. That fits on one node, a query touches exactly one shard, and permission filtering
+is structural rather than a predicate. The cost you accept: no cross-user search (nobody wants it), and per-user
+index sizes are wildly skewed, so a single 100 GB mailbox is a hot shard you must be able to split or move.
+Build it with small immutable segments, LSM-style, exactly the pattern from Part I&#x27;s storage-engine material.
+Indexing latency target is a few seconds, so write a tiny in-memory segment per message and merge in the
+background. Deletes are tombstones resolved at merge. For tiered mail, keep segments for cold mail in object
+storage and memory-map them on demand: a search over the last 90 days hits local SSD segments, an &quot;all
+mail&quot; search pulls two or three cold segments at 100–200 ms extra. Index throughput: 23k messages/s × 20
+KB text is 460 MB/s of text to analyse, roughly 100–200 cores of tokenisation, which is why the indexer is its
+own fleet and not a hook in the write path.
+Threading sits next to this. Group by References and In-Reply-To headers when present, which is correct;
+fall back to normalised-subject plus participant-set plus a time window when clients strip them, which is a
+heuristic and will occasionally merge two unrelated &quot;Re: lunch&quot; threads. Assign the thread id at write time and
+store it on the metadata row — do not compute conversations at read time, because that turns a range scan
+into a graph walk.
+713</p></section><section id="page-714"><small>Page 714</small><p>Chapter 26. Messaging and Chat
+</p><h3 id="deep-dive-the-outbound-path-and-the-multi-day-queue-772">Deep dive: the outbound path and the multi-day queue</h3><p>
+Submit API
+Outbox store
+Per domain scheduler
+Domain token bucket
+Sending MTA pool with IP
+pools
+Remote MTA Retry queue multi day
+Bounce and complaint
+processor
+Suppression list
+Figure 26.6 — S14. Design an email service at scale
+Outbound is a shaping problem, not a throughput problem. 2.9k msg/s is nothing; the constraint is that each
+destination domain will throttle you independently, per sending IP, on connection count, messages per
+connection and messages per hour. So the scheduler is per (sending_ip_pool, dest_domain) with a token
+bucket each, plus a concurrency cap of typically 10–20 simultaneous connections and 100 messages per
+connection before you reconnect. Warm a new IP over two to four weeks, starting at hundreds of messages a
+day, or the large domains will treat your clean IP as a spam source.
+Now the arithmetic that makes this design unique. Say 3% of 250M messages/day get a 4xx deferral. That is
+7.5M messages entering retry. RFC 5321 says give up at four to five days, so with a backoff of 1 min, 5, 15, 30,
+1 h, 2 h, 4 h, then every 6 h, each deferred message gets about 20 attempts. Retry attempts add 150M/day,
+714</p></section><section id="page-715"><small>Page 715</small><p>Chapter 26. Messaging and Chat
+roughly 1,700/s — over half your outbound attempt budget is retries. Steady-state queue depth is 7.5M/day ×
+4 days ≈ 30M rows; at 500 bytes of pointer and state that is 15 GB, trivially small. The hard part is scheduling
+30M future wakeups without scanning: bucket by minute per domain, so the scheduler reads one small
+partition per tick, and never SELECT ... WHERE next_attempt_at &lt; now() across the table.
+Distinguish the two bounce classes ruthlessly. A 5xx is a hard bounce: mailbox does not exist, message rejected
+as spam. It goes on a suppression list and you never send to that address again, because continuing to hit dead
+addresses is the single fastest way to destroy sender reputation. A 4xx is a soft bounce: retry. An accepted-
+then-bounced message arrives later as an asynchronous DSN to your return path, so the return path must be a
+machine-readable address encoding the original message id, and complaint feedback loops from the large
+providers feed the same suppression list.
+Rule of thumb. Keep hard-bounce rate under 2% and complaint rate under 0.1%. Above that, the large domains
+start deferring or silently foldering everything from your IP range, and no amount of retry logic recovers it.
+</p><h3 id="trade-offs-773">Trade-offs</h3><p>
+Decision Chosen Gave up Choose otherwise when
+Search index
+shape
+per-user index co-located
+with mailbox shard
+cross-user search, uniform
+shard sizes
+you are building enterprise e-discovery, where
+org-wide search is the product
+Scan place‐
+ment
+after SMTP accept, asyn‐
+chronous
+ability to reject spam with a
+5xx at accept time
+you can classify in under 200 ms, then reject
+inline and save the storage
+Blob keying content hash with dedupe delete becomes reference-
+counted and harder
+legal hold requires per-user physical copies
+Storage tier‐
+ing
+90 days hot, rest on object
+storage
+all-mail search adds 100–200
+ms
+you serve legal or trading mailboxes with
+uniform access
+Backpressure 4xx deferral to the sender your intake latency SLO never; this is email&#x27;s free lunch
+</p><h3 id="follow-ups-they-ask-774">Follow-ups they ask</h3><p>
+•
+Deduplicating attachments across recipients. Hash the MIME part, store once, reference-count. A 40-re‐
+cipient 5 MB deck costs 5 MB rather than 200 MB. Deletion becomes a background reference-count sweep,
+and you must not delete on the last unreference until a grace period passes, because restores exist.
+•
+A user with a 100 GB mailbox on a shard sized for 5 GB averages. Detect at 10x the shard median, split
+the user&#x27;s index and metadata into sub-shards keyed by time range, and route list queries to the newest
+sub-shard first. Say out loud that this is the hot-key problem and that per-user sharding traded uniformity
+for query locality.
+•
+Exactly-once delivery to the mailbox. You do not get it. SMTP is at-least-once, so a 250 lost in flight
+means the sender re-delivers. Deduplicate on Message-ID plus recipient with a 7-day window, and accept
+that a spoofed Message-ID can suppress a message — bound the window and log it.
+•
+Where does the read path get slow first. Search on a cold mailbox, because it pulls segments from object
+storage. Prefetch cold segments on the first cold search and cache them for the session.
+</p><h3 id="s15-design-mobile-push-notification-infrastructure-775">S15. Design mobile push notification infrastructure</h3><p>
+Asked at. Any consumer mobile company · social and commerce platforms · ride-hailing and delivery · Com‐
+mon
+715</p></section><section id="page-716"><small>Page 716</small><p>Chapter 26. Messaging and Chat
+What they are really testing. Token lifecycle hygiene, whether you derive worker count from a delivery
+window instead of guessing, and whether you treat the platform provider as a rate-limited external depend‐
+ency you do not control. S11 owns preferences, quiet hours and templating; here we consume an already-
+rendered payload plus an eligibility decision and only care about getting it to the device.
+</p><h3 id="requirements-776">Requirements</h3><p>
+Functional. Register and unregister device tokens; send to a user across all their devices; send a campaign to a
+segment; support priority, collapse key and time-to-live; support both alert and silent pushes; report delivery.
+Non-functional. Transactional push handed to the provider at p95 under 2 s from the triggering event. A
+50M-device campaign completes within 15 minutes. At-least-once to the provider with per-device deduplica‐
+tion, so a device never shows the same alert twice. Availability of the send API 99.95%; degraded provider
+must not take down transactional traffic.
+Out of scope. In-app inbox, web push, SMS and email channels, and the whole preference layer covered in
+S11.
+</p><h3 id="scale-estimates-777">Scale estimates</h3><p>
+Assume 200M users at 1.6 devices each.
+Quantity Arithmetic Result
+Registered
+tokens
+200M × 1.6 320M rows, at 300 bytes each is 96 GB
+Campaign rate 50M devices ÷ 900 s 55.6k pushes/s
+Egress 55.6k/s × 1 KB payload 56 MB/s, irrelevant
+Sender workers 55.6k/s ÷ 1,000 pushes/s per worker
+connection set
+56 workers, 170 with 3x headroom for transactional and
+retries
+Dead-token
+waste
+registry 30% stale, 50M campaign 15M pointless sends, 4.5 min of a 15 min window
+The worker number is the answer they want. One HTTP/2 connection to APNs with ~100 concurrent streams
+and ~20 ms round trips sustains roughly 1,000–5,000 requests/s; FCM&#x27;s batch endpoint takes 500 messages
+per HTTP request. Take the conservative 1,000/s per worker, divide, then add headroom. If the interviewer
+says &quot;10 minutes, not 15&quot;, the number moves to 83k/s and 250 workers, and you should say so in one line
+rather than redoing the design.
+716</p></section><section id="page-717"><small>Page 717</small><p>Chapter 26. Messaging and Chat
+</p><h3 id="data-model-778">Data model</h3><p>
+Store Key Partition key and reason
+device device_id with user_id, token, platform, app_ver‐
+sion, last_seen_at
+user_id. Targeted send needs all devices for a
+user in one lookup
+token_index token to device_id hash(token). Provider feedback arrives keyed by
+token, not by user
+dedupe (device_id, notification_id) with 24 h TTL device_id. Absorbs at-least-once redelivery of a
+batch
+cam‐
+paign_batch
+(campaign_id, batch_id) with cursor and state campaign_id. Batch is the retry unit
+deliv‐
+ery_event
+(notification_id, device_id, stage, ts) notification_id for reporting, time-partitioned
+The second row is the one candidates omit. Every invalidation signal you get from Apple or Google names a
+token; without a token index you cannot find the device row, and cleanup silently never happens.
+717</p></section><section id="page-718"><small>Page 718</small><p>Chapter 26. Messaging and Chat
+</p><h3 id="high-level-design-779">High-level design</h3><p>
+Send API
+Priority lane queues
+Fan out workers
+Dedupe cache APNs sender pool FCM sender pool
+Apple provider Google provider
+Response handler
+Device registry
+Delivery event store
+Figure 26.7 — S15. Design mobile push notification infrastructure
+Transactional path: an event calls POST /push with a user id, a rendered payload and a notification_id
+supplied by the caller as an idempotency key. The API enqueues on the high-priority lane; a fan-out worker
+resolves devices, checks the dedupe cache per device, and hands each push to the platform pool. Campaign
+path: a planner walks the segment and emits campaign_batch messages of 10k device ids each onto the bulk
+lane. 50M devices is 5,000 batches — small enough to track individually, large enough that per-batch
+overhead disappears.
+The simplest version is a worker that loops over tokens and calls the provider synchronously. It works to a few
+thousand devices. It breaks in three places at once: one slow provider response blocks the loop, a crash restarts
+the whole campaign from zero, and the campaign starves your password-reset pushes. Batches fix restart,
+lanes fix starvation, connection pools fix blocking.
+718</p></section><section id="page-719"><small>Page 719</small><p>Chapter 26. Messaging and Chat
+Interview probe. A campaign to 50M devices is running and a user requests a password reset. What guarantees
+their push goes out in two seconds? Strong answer. Separate queues plus separate provider connection pools
+per lane, each with its own token bucket. Shared queues let the campaign&#x27;s 5,000 batches sit ahead of the trans‐
+actional message; shared connections let the campaign consume every HTTP/2 stream even with separate
+queues. You need both, and under provider throttling you shed the bulk lane first.
+</p><h3 id="deep-dive-token-lifecycle-and-invalid-token-cleanup-780">Deep dive: token lifecycle and invalid-token cleanup</h3><p>
+This is bigger than candidates expect and it is where the interview is won. Tokens die constantly: app
+uninstall, app data cleared, OS restore to a new device, token rotation. At a conservative 2% monthly churn
+against 320M tokens you generate 6.4M dead tokens per month. Do nothing and after two years 30–40% of
+your registry is garbage: you burn a third of your worker capacity, your delivery-rate metric drifts downward
+for reasons unrelated to product quality, and your 15-minute window becomes 20.
+Four signals, and only one of them justifies deletion:
+•
+•
+•
+•
+Client re-registration. The app fetches its token on every launch and posts it. This is the authoritative
+signal. Treat token as the unique key: if the token already exists bound to a different user_id, rebind it
+and delete the old binding. Skipping this is a real privacy bug — user A logs out without unregistering, user
+B logs in, and A&#x27;s message previews appear on B&#x27;s lock screen.
+Synchronous provider rejection. APNs returns 410 with Unregistered, FCM returns UNREGISTERED or
+INVALID_ARGUMENT. Delete on these, immediately, in the response handler. Note that APNs&#x27; old asynchron‐
+ous feedback service is retired; a candidate who designs around polling it is working from a dated blog
+post, and saying so is a credibility win.
+Timeouts and 429 or 503. Never delete. These say nothing about the token. Retry with jitter.
+Dormancy. No successful registration in 270 days means the app is probably gone even without a 410.
+Move the row to a dormant tier, exclude from campaigns, keep it for reactivation.
+Deletion must be idempotent and rate-limited: a provider outage that misreports errors can otherwise delete
+millions of live tokens in minutes. Gate the cleanup path with a circuit breaker on aggregate 410 rate — if
+more than, say, 5% of responses in a minute are 410 when the baseline is 0.3%, stop deleting and page.
+Red flag. Candidate deletes a token because a send timed out, or keeps sending to tokens that returned 410 &quot;in
+case they come back&quot;. The first destroys real devices during any provider blip; the second is how a registry rots.
+</p><h3 id="deep-dive-fan-out-arithmetic-provider-degradation-and-what-delivery-reporting-can-honestly-claim-781">Deep dive: fan-out arithmetic, provider degradation and what delivery reporting can honestly claim</h3><p>
+Per-device dedupe is the mechanism that lets everything else be at-least-once. Batches are redelivered on
+worker crash, so before sending, SETNX dedupe:{device_id}:{notification_id} with a 24-hour TTL; if it
+exists, skip. A 50M campaign therefore costs 50M cache writes, about 55k/s of extra Redis traffic against a 5
+GB keyspace at 100 bytes per key — cheap, and it converts a redelivered batch of 10k from 10k duplicate
+alerts into 10k no-ops.
+Collapse keys and priority are the provider-side controls. Set apns-collapse-id or FCM&#x27;s collapse_key for
+anything that supersedes itself — score updates, delivery ETAs, unread counts — so a device that was offline
+for an hour gets one current notification rather than forty stale ones. Set a short apns-expiration on time-
+sensitive pushes so the provider discards rather than delivers late. Silent pushes carry content-available
+with low priority; they are throttled hard by the OS, are not guaranteed at all, and are the first thing you drop
+under load because their loss is invisible to users.
+719</p></section><section id="page-720"><small>Page 720</small><p>Chapter 26. Messaging and Chat
+When a provider is degraded, do four things in order: circuit-break per platform, not globally, so an APNs
+problem does not stop Android; shed the bulk lane and keep transactional; park campaign batches with their
+TTL intact so anything that expires while parked is dropped rather than dumped at 3 a.m. when the provider
+recovers; and cap the recovery drain rate, because a thundering herd of 5M parked pushes will get you
+throttled again immediately.
+Be honest about reporting. Provider acceptance means queued at the provider, not shown to a human. FCM
+reports some delivery outcomes; APNs mostly does not. Real receipt is only known if the app reports it — a
+client analytics ping when the notification is displayed or tapped — and that ping is itself unreliable. So report
+three separate funnels and never let a product team collapse them into one &quot;delivery rate&quot;: accepted by us,
+accepted by provider, confirmed by client. Open rate is a product metric; delivery is an infrastructure metric;
+treating a missing client ack as a failed send will send you chasing a bug that does not exist.
+</p><h3 id="trade-offs-782">Trade-offs</h3><p>
+Decision Chosen Gave up Choose otherwise when
+Lane isolation separate queues and connec‐
+tion pools per priority
+more connections and more idle
+capacity
+you only send transactional pushes and
+campaigns do not exist
+Delivery se‐
+mantics
+at-least-once plus per-device
+dedupe cache
+a dedupe store on the hot path,
+and duplicates if it is lost
+payload is idempotent by nature, such as
+a badge count with a collapse key
+Campaign unit 10k-device batches with
+idempotent batch ids
+per-device retry granularity segment is under 100k, where per-device
+rows are fine
+Token deletion
+trigger
+only client re-registration and
+hard provider rejection
+slower cleanup of genuinely
+dead devices
+never; timeout-based deletion is the
+classic self-inflicted outage
+Cold-start ca‐
+pacity
+170 workers sized for a 15
+minute window
+idle cost between campaigns autoscale on queue depth and accept a
+two-minute ramp at campaign start
+</p><h3 id="follow-ups-they-ask-783">Follow-ups they ask</h3><p>
+•
+Two users share a device. Token is the unique key and holds exactly one current user_id. Rebind on re‐
+gistration and force a client-side clear of pending notifications on logout.
+•
+What if the segment query for a campaign takes 20 minutes. Precompute segments into a materialised
+device-id list before the send window and store the list as a paged object; the planner reads pages, so the
+fan-out never waits on an analytics query.
+•
+Ordering. You get none. Providers reorder and drop. If order matters, put a monotonic sequence number
+in the payload and let the client discard anything older than what it has shown.
+•
+Per-device rate limiting. Cap alert pushes per device per hour in the send path as a safety net, independ‐
+ent of the S11 preference layer, so a buggy producer cannot spam a user into disabling notifications
+entirely — an uninstall or a system-level opt-out is permanent damage.
+720</p></section><footer><a href="../chapter-25-feeds-and-the-social-graph/">← Previous chapter</a><a href="../chapter-27-video-and-media/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

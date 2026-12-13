@@ -1,0 +1,1503 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=108">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-relational-model-as-an-interview-asset-113">The relational model as an interview asset</a><a href="#keys-done-rigorously-114">Keys, done rigorously</a><a href="#functional-dependencies-and-normal-forms-115">Functional dependencies and normal forms</a><a href="#denormalization-as-a-deliberate-act-116">Denormalization as a deliberate act</a><a href="#entity-relationship-modeling-and-how-to-run-the-interview-117">Entity-relationship modeling and how to run the interview</a><a href="#naming-and-conventions-that-signal-seniority-118">Naming and conventions that signal seniority</a><a href="#logical-versus-physical-one-model-three-engines-119">Logical versus physical: one model, three engines</a><a href="#worked-mini-exercise-a-ride-hailing-domain-120">Worked mini-exercise: a ride-hailing domain</a><a href="#why-dimensional-modeling-still-wins-for-analytics-121">Why dimensional modeling still wins for analytics</a><a href="#the-four-step-design-process-122">The four-step design process</a><a href="#the-retail-star-123">The retail star</a><a href="#fact-tables-in-depth-124">Fact tables in depth</a><a href="#transaction-facts-125">Transaction facts</a><a href="#periodic-snapshot-facts-126">Periodic snapshot facts</a><a href="#accumulating-snapshot-facts-127">Accumulating snapshot facts</a><a href="#factless-fact-tables-128">Factless fact tables</a><a href="#additivity-129">Additivity</a><a href="#dimension-tables-in-depth-130">Dimension tables in depth</a><a href="#star-snowflake-and-galaxy-131">Star, snowflake and galaxy</a><a href="#surrogate-keys-at-scale-132">Surrogate keys at scale</a><a href="#the-metric-layer-boundary-133">The metric layer boundary</a><a href="#why-history-is-the-question-they-always-ask-134">Why history is the question they always ask</a><a href="#scd-types-0-through-7-135">SCD types 0 through 7</a><a href="#type-2-the-implementation-they-actually-want-136">Type 2, the implementation they actually want</a><a href="#types-4-5-6-and-7-137">Types 4, 5, 6 and 7</a><a href="#the-correctness-details-they-dig-into-138">The correctness details they dig into</a><a href="#point-in-time-joins-139">Point-in-time joins</a><a href="#late-arriving-facts-140">Late-arriving facts</a><a href="#late-arriving-dimensions-141">Late-arriving dimensions</a><a href="#deletes-142">Deletes</a><a href="#bitemporal-modeling-143">Bitemporal modeling</a><a href="#snapshots-as-the-simpler-alternative-144">Snapshots as the simpler alternative</a><a href="#inmon-versus-kimball-the-argument-underneath-the-argument-145">Inmon versus Kimball: the argument underneath the argument</a><a href="#data-vault-2-0-146">Data Vault 2.0</a><a href="#one-big-table-and-wide-denormalized-tables-147">One Big Table and wide denormalized tables</a><a href="#activity-schema-and-event-first-modeling-148">Activity schema and event-first modeling</a><a href="#modeling-in-a-lakehouse-what-bronze-silver-and-gold-constrain-149">Modeling in a lakehouse: what bronze, silver and gold constrain</a><a href="#semantic-and-metric-layers-150">Semantic and metric layers</a><a href="#modeling-for-nosql-and-serving-151">Modeling for NoSQL and serving</a><a href="#modeling-for-streaming-152">Modeling for streaming</a><a href="#choosing-an-approach-153">Choosing an approach</a><a href="#modeling-interview-questions-154">Modeling interview questions</a><a href="#chapter-4-checklist-155">Chapter 4 checklist</a></nav></details></aside><article><section id="page-108"><small>Page 108</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Chapter 4. Data Modeling: from Relational
+Theory to the Lakehouse
+Modeling is the highest-signal round in a senior data engineering loop, because it is the only one where you
+cannot bluff with tool names. This chapter takes you from Codd&#x27;s relational model through normalization,
+denormalization and entity-relationship design, then into dimensional modeling, slowly changing dimensions,
+Data Vault, one-big-table and streaming models. This first part covers the theory that the rest rests on:
+relations and relational algebra, keys, functional dependencies and normal forms, when denormalizing is
+correct, ER modeling technique, naming standards, and the split between logical and physical models. Inter‐
+viewers grade this because a warehouse survives three query engines and two migrations, and the logical
+model is the only artifact that has to survive all of them.
+</p><h3 id="the-relational-model-as-an-interview-asset-113">The relational model as an interview asset</h3><p>
+A relation is a set of tuples over a fixed set of attributes, each attribute drawn from a domain (a type plus its
+legal values). Three consequences fall out immediately and all three show up in interviews. A relation is a set,
+so there is no row order and no duplicates; SQL tables are bags, not sets, which is why UNION deduplicates
+and UNION ALL does not, and why SELECT ... LIMIT 10 without ORDER BY is undefined. Attributes are iden‐
+tified by name, not position, so SELECT * is a modeling smell in any persisted artifact. And a domain is a
+semantic constraint, not just a physical type: NUMERIC(12,2) is a storage decision, &quot;USD amount, non-negat‐
+ive, exclusive of tax&quot; is the domain.
+The model&#x27;s central move is separating logical meaning from physical layout. The logical model says &quot;a trip has
+exactly one fare&quot;; the physical model decides whether that is a column in the same row group, a separate
+Iceberg table clustered by trip_id, or a materialized view. Codd&#x27;s independence rules exist so a query written
+against the logical model stays correct when the physical layout changes. Practically, this is why you can
+repartition an Iceberg table, switch from Parquet to a different file format, or add a Z-order without rewriting
+a single downstream query, and why adding a column to a SELECT * view breaks eleven dashboards.
+Relational algebra is worth ten minutes of revision because it is the vocabulary optimizers use. Every operator
+maps to a SQL construct and to something the engine actually executes.
+108</p></section><section id="page-109"><small>Page 109</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Algebra op‐
+erator
+SQL construct Typical physical
+operator
+What senior candidates add
+Selection WHERE, HAVING Filter Pushed into scan as predicate pushdown, partition pruning,
+Parquet row-group skipping via min/max stats
+Projection SELECT column list Project Column pruning at the scan; in columnar formats this is the single
+biggest I/O win
+Cartesian
+product
+CROSS JOIN Nested loop Only safe when one side is tiny; an accidental one is the classic
+runaway query
+Join JOIN ... ON Broadcast hash,
+shuffle hash, sort-
+merge
+Choice is cost-based; spark.sql.autoBroadcastJoinThreshold
+defaults to 10 MB, AQE can promote at runtime
+Union UNION ALL Union UNION adds a distinct, which is a full shuffle plus hash aggregate;
+almost always the wrong default
+Difference EXCEPT, NOT EX‐
+ISTS
+Left anti join NOT IN on a nullable column is not difference; one NULL empties
+the result
+Rename AS None Pure catalog operation, zero cost, but essential for self-joins
+Division Double NOT EXISTS
+or count-matching
+Anti join or aggreg‐
+ate plus filter
+Has no direct SQL keyword; knowing this is a tell
+Division answers &quot;which X are related to every Y&quot;. It has no SQL operator, so you write it one of two ways.
+-- Drivers who have completed a trip in every active city.
+-- Count-matching form: usually faster, one shuffle, no correlated subquery.
+SELECT t.driver_id
+FROM trip AS t
+JOIN city AS c ON c.city_id= t.city_id AND c.is_active
+WHERE t.status = &#x27;COMPLETED&#x27;
+GROUP BY t.driver_id
+HAVING COUNT(DISTINCT t.city_id) = (SELECT COUNT(*) FROM city WHERE is_active);
+Interview probe. Your NOT IN (SELECT customer_id FROM suppressed_customers) returns zero rows in produc‐
+tion but the right answer in staging. Why, and how would you detect it? Strong answer. NOT IN uses three-val‐
+ued logic: if the subquery returns even one NULL customer_id, every outer row evaluates to UNKNOWN and
+nothing passes. Staging has a NOT NULL constraint or clean data; production does not. Detect with SELECT
+COUNT(*) FROM suppressed_customers WHERE customer_id IS NULL and prevent it by writing NOT EXISTS (a true
+anti join, NULL-safe) or adding WHERE customer_id IS NOT NULL to the subquery. NOT EXISTS also plans better
+because engines recognise it as an anti join rather than an in-list. Red flag. Candidate says NOT IN and NOT EX‐
+ISTS are interchangeable, or blames the optimizer.
+</p><h3 id="keys-done-rigorously-114">Keys, done rigorously</h3><p>
+A superkey is any attribute set that uniquely identifies a tuple. A candidate key is a minimal superkey: re‐
+move any attribute and uniqueness breaks. You pick one candidate key as the primary key; the rest are al‐
+ternate keys and should still carry unique constraints. A composite key spans multiple columns. A natural
+key (also business key) is drawn from the domain: order_number, vin, iata_code. A surrogate key is sys‐
+tem-generated and meaningless: an identity, a UUID, a hash. A foreign key is an attribute set whose values
+must exist as a key in a referenced relation.
+109</p></section><section id="page-110"><small>Page 110</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+The warehouse argument between business and surrogate keys is a standing interview topic, and the correct
+answer is &quot;both, in defined roles&quot;. Keep the business key on the row, always, indexed and documented, because
+it is how you reconcile with the source, how you debug, and how a late-arriving correction finds its target. Use
+a surrogate key as the join key in the physical model because business keys mutate (a merchant re-registers, a
+country splits, a source system renumbers), can be composite and wide, and must be namespaced once you
+integrate two sources that both call their key customer_id.
+Key strategy Join cost Stability under
+source change
+Debuggability Where it fits
+Natural business key Wide, often composite,
+string comparison
+Poor; reissue and
+reuse do happen
+Excellent, read‐
+able in logs
+OLTP where the key is truly im‐
+mutable; always retained as an
+attribute
+Monotonic surrogate
+(identity, sequence)
+Cheapest, 8-byte integer Excellent Poor without a
+lookup
+Postgres and MySQL dimension
+tables
+UUIDv7 surrogate 16 bytes, time-ordered
+so index locality is fine
+Excellent Poor Distributed generation, multi-
+region writers
+Hash of business key 16 or 32 bytes, determ‐
+inistic, no coordination
+Only as stable as
+the input columns
+Poor, and colli‐
+sions are silent
+Lakehouse and Data Vault loads,
+parallel independent writers
+Hash keys deserve their own warning list because they are fashionable and quietly dangerous. Concatenate
+with an unambiguous separator and normalize first, or (&#x27;AB&#x27;,&#x27;C&#x27;) and (&#x27;A&#x27;,&#x27;BC&#x27;) collide before you even
+reach the hash function. Decide NULL handling explicitly — most implementations substitute a sentinel like
+&#x27;~&#x27; — and write it down, because a NULL that silently becomes an empty string produces two different keys
+for the same entity across two pipelines. MD5 is 128 bits: at roughly 10^11 keys the birthday probability of a
+collision is still tiny, but MD5 is broken against adversarial input, so use SHA-256 truncated to 128 bits if any
+input is user-controlled. Worst of all, the hash is a contract: change the column list, the case folding, the trim
+rule, or the separator, and every historical key changes, which means a full rebuild of every downstream table.
+Version the hash recipe and store the version.
+-- Deterministic business key hash. Normalize, sentinel NULLs, unambiguous separator.
+SELECT
+MD5(
+CONCAT_WS(&#x27;||&#x27;,
+COALESCE(UPPER(TRIM(source_system)), &#x27;~&#x27;),
+COALESCE(UPPER(TRIM(merchant_code)), &#x27;~&#x27;),
+COALESCE(CAST(country_iso2 AS STRING), &#x27;~&#x27;)
+)
+) AS merchant_hk,
+&#x27;v2&#x27; AS merchant_hk_recipe FROM staging.merchant_raw;
+-- bump when the column list or normalization changes
+</p><h3 id="functional-dependencies-and-normal-forms-115">Functional dependencies and normal forms</h3><p>
+A functional dependency X → Y means: for any two tuples that agree on X, they agree on Y. Normalization is
+nothing more than removing dependencies that are not on a whole candidate key. Work it on a realistic order-
+capture table.
+CREATE TABLE orders_raw (
+order_id BIGINT,
+order_ts_utc TIMESTAMP,
+customer_id BIGINT,
+customer_email TEXT,
+110</p></section><section id="page-111"><small>Page 111</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+customer_zip TEXT,
+customer_city TEXT,
+customer_state TEXT,
+sku TEXT,
+sku_name TEXT,
+qty INT,
+unit_price_usd NUMERIC(12,2),
+promo_codes TEXT -- &#x27;SPRING10,FREESHIP&#x27;
+);
+1NF requires every attribute to hold a single value from its domain. promo_codes holds a comma-separated
+list, so it fails. The cost is real, not academic: you cannot index it, LIKE &#x27;%SPRING10%&#x27; also matches
+SPRING100, and counting promo usage requires string splitting. Fix with a child relation or‐
+der_promo(order_id, promo_code). Repeating column groups ( promo_1, promo_2, promo_3) are the same
+violation wearing a different coat, and they cap you at three promos forever.
+2NF forbids a non-prime attribute depending on part of a composite key. The key here is (order_id, sku).
+But sku → sku_name depends on half the key, and order_id → order_ts_utc, customer_id depends on the
+other half. Concretely: you cannot register a new SKU until someone orders it (insert anomaly), and correct‐
+ing a product name means updating every line item that ever sold it, with partial-failure risk (update anom‐
+aly). Split into order_header(order_id, ...), order_line(order_id, sku, qty, unit_price_usd) and
+product(sku, sku_name).
+3NF forbids a transitive dependency: non-prime attribute determining non-prime attribute. In customer, cus‐
+tomer_zip → customer_city, customer_state. Delete the last customer in zip 94040 and you lose the fact
+that 94040 is in Mountain View, CA (delete anomaly). Two rows can also disagree — one says 94040/Moun‐
+tain View, another 94040/Palo Alto — which is the update anomaly in its steady state. Promote a
+postal_code relation.
+BCNF is stricter: every determinant must be a superkey. 3NF grants an exemption when the dependent
+attribute is prime, and BCNF withdraws it. A realistic case from fulfillment: sku_bin(sku, warehouse_id,
+bin_id) where a SKU has one bin per warehouse and every bin belongs to exactly one warehouse. FDs: {sku,
+warehouse_id} → bin_id and bin_id → warehouse_id. Candidate keys are {sku, warehouse_id} and {sku,
+bin_id}, so warehouse_id is prime and the table is in 3NF. But bin_id is not a superkey, so BCNF fails, and
+the practical damage is that you cannot record which warehouse a newly built bin belongs to until a SKU is
+stocked in it. Decompose into bin(bin_id, warehouse_id) and sku_bin(sku, bin_id). Note the honest
+trade-off: this decomposition is lossless but not dependency-preserving — {sku, warehouse_id} → bin_id
+can no longer be enforced by a single-table constraint and needs a trigger or a check job. That admission is
+what distinguishes a candidate who memorized the definitions.
+4NF and 5NF matter less in practice but should not be a blank. 4NF removes independent multivalued de‐
+pendencies: order_notification(order_id, channel, locale) where channels and locales are independent
+forces you to store the cross product, so adding a channel means writing one row per locale. Split into two
+tables. 5NF handles join dependencies that only decompose into three or more relations — the textbook sup‐
+plier / part / project case where a supplier supplies a part, works on a project, and the project uses the
+part, but that does not imply the three-way fact. Real schemas rarely need it; say so and move on.
+111</p></section><section id="page-112"><small>Page 112</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Interview probe. You normalized a wide clickstream table to 3NF and query latency got worse, not better. What
+happened? Strong answer. Normalization optimizes for write integrity, not read cost. On a columnar lakehouse
+the wide table was already compressing repeated attributes to near nothing with dictionary and run-length
+encoding, and reads pruned unused columns for free. Decomposition replaced zero joins with several shuffles,
+and the analytical access pattern touches all of the split-out attributes together anyway. The fix is to keep the
+normalized model as the integrated layer and serve a denormalized model downstream, not to argue that 3NF was
+wrong. Red flag. Candidate treats normal forms as a quality score to maximize everywhere.
+</p><h3 id="denormalization-as-a-deliberate-act-116">Denormalization as a deliberate act</h3><p>
+Denormalization is a controlled violation with a written justification, not a shortcut. What you buy: fewer
+joins, and specifically fewer shuffle joins in a distributed engine, which is where the cost actually lives; better
+compression, since a repeated country_name in a sorted columnar file costs close to nothing; and simpler
+consumption for BI tools and feature stores. What you pay: update anomalies become your problem to solve in
+code; storage grows; and any change to a copied attribute triggers a wide reprocess, sometimes of years of
+partitions.
+The rule by layer is crisp. In OLTP, stay normalized; the workload is short transactions, correctness is the
+product, and joins on indexed 8-byte keys cost microseconds. The only common exception is a counter or
+rollup column maintained transactionally to avoid an aggregate on the hot path. In OLAP integration layers,
+stay close to 3NF for conformed entities so you have one place to fix a definition. In serving layers —
+dashboards, APIs, ML features — denormalize aggressively, because those tables are derived, rebuildable, and
+read hundreds of times per write. The invariant: denormalize only where the table is derived and reproducible
+from a normalized source. If you cannot regenerate it, you have not denormalized, you have forked your truth.
+</p><h3 id="entity-relationship-modeling-and-how-to-run-the-interview-117">Entity-relationship modeling and how to run the interview</h3><p>
+An entity is a thing the business tracks and can identify; an attribute describes it; a relationship connects en‐
+tities with a cardinality (one-to-one, one-to-many, many-to-many) and an optionality (mandatory or optional
+participation, the difference between &quot;a trip must have a driver&quot; and &quot;a trip may have a promotion&quot;). A weak
+entity has no independent identity and is keyed partly by its parent — an order line is identified by (or‐
+der_id, line_number). An associative entity resolves a many-to-many by turning the relationship itself into
+an entity, and the senior move is recognising that it almost always carries its own attributes: driver_vehicle
+is not just a link, it has assigned_from and assigned_to.
+Run a modeling interview in this order and narrate it. Extract candidate entities from the nouns in the prose,
+then prune: anything with no identity and no attributes of its own is an attribute, not an entity. State the grain
+of every fact-like table in one sentence — &quot;one row per trip&quot;, &quot;one row per trip status change&quot; — before writing
+a single column, because grain errors are the ones that survive to production. Resolve every many-to-many
+into an associative entity and ask what attributes the association carries. Mark optionality explicitly and decide
+what a NULL foreign key means. Then name everything consistently and read the model back as English
+sentences: &quot;each driver may be assigned to zero or more vehicles over time&quot;.
+112</p></section><section id="page-113"><small>Page 113</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Interview probe. The business says &quot;a rider can have several payment methods and a payment method can be
+shared by a family&quot;. How do you model it, and what breaks if you get the grain wrong? Strong answer. Many-to-
+many, so an associative entity rider_payment_method(rider_id, payment_method_id, is_default,
+linked_at_utc, unlinked_at_utc). Grain is one row per rider per payment method per link interval, not per rider.
+If you flatten it to a default_payment_method_id column on rider, you silently lose shared methods, and any
+revenue attribution joining trips to payment methods fans out and double-counts. Red flag. Candidate adds pay‐
+ment_method_1, payment_method_2 columns, or claims a many-to-many can be modeled with a foreign key on
+either side.
+</p><h3 id="naming-and-conventions-that-signal-seniority-118">Naming and conventions that signal seniority</h3><p>
+Conventions are cheap to adopt and instantly legible to an interviewer. Use snake_case everywhere, because
+unquoted identifiers fold differently across engines — Postgres lower-cases, Snowflake upper-cases — and
+mixed case forces quoting forever. Singular table names ( trip, not trips) read better in joins and avoid the
+pluralization edge cases; the important thing is picking one and never mixing. Do not prefix tables with tbl_
+or dimensions with dim_ in the logical model, though layer prefixes in the physical schema path ( raw.,
+core., mart.) are useful. Booleans get an is_ or has_ prefix and are never nullable — three-state booleans
+are a modeling failure hiding an enum. Timestamps end in _at_utc for instants, _date for dates in a named
+business timezone. Store instants in UTC, always, and carry a separate local_date column when the business
+reports on local days, because deriving it at query time defeats partition pruning. Suffix every measure with its
+unit: fare_amount_usd, distance_meters, duration_seconds. For money, store minor units as integers or a
+fixed-scale decimal, never a float, and keep the currency code alongside the amount unless the column name
+pins it.
+</p><h3 id="logical-versus-physical-one-model-three-engines-119">Logical versus physical: one model, three engines</h3><p>
+The logical model should survive the migration; only its realization changes.
+Concern Postgres Snowflake Iceberg lakehouse
+Primary key Enforced, indexed Declarable, not enforced except for
+hybrid tables
+Declarable in v3 metadata, not enforced; you
+validate in the pipeline
+Foreign key Enforced with cascade
+options
+Metadata only, used by the optimizer
+for join elimination
+Not enforced; becomes a data-quality test
+Surrogate
+key
+GENERATED ALWAYS AS
+IDENTITY
+IDENTITY sequence, gaps expected Hash of the business key, since no cross-
+writer coordination exists
+Physical lay‐
+out
+Heap plus B-tree in‐
+dexes, CLUSTER
+Micro-partitions plus optional
+clustering key
+Partition spec plus sort order plus file-level
+stats
+Update pat‐
+tern
+In-place row update Copy-on-write micro-partitions MERGE INTO, copy-on-write or merge-on-
+read
+Schema
+change
+ALTER TABLE, some‐
+times rewriting
+Metadata-only for most changes Metadata-only, field-ID based, safe renames
+The pattern: enforcement moves from the engine to the pipeline as you move right. In Postgres the database
+refuses bad data; in a lakehouse you must assert it — uniqueness tests, referential tests, not-null tests — as
+part of the load. Candidates who declare unenforced primary keys in Snowflake and assume they hold are the
+ones who ship duplicate dimension rows.
+113</p></section><section id="page-114"><small>Page 114</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+</p><h3 id="worked-mini-exercise-a-ride-hailing-domain-120">Worked mini-exercise: a ride-hailing domain</h3><p>
+Requirements: riders request trips in a city; a trip is served by one driver in one vehicle, and a driver may
+switch vehicles over time; each completed trip has exactly one fare with base, distance, time and surge
+components, optionally reduced by one promotion; the app must reconstruct the full status history of a trip;
+drivers operate in one home city but may complete trips elsewhere.
+Reading it: entities are rider, driver, vehicle, city, trip, fare, promotion. Driver-to-vehicle is many-to-many over
+time, so driver_vehicle becomes an associative entity with validity columns. Fare is one-to-one with a
+completed trip and could be columns on trip, but keeping it separate lets pricing evolve without touching the
+trip grain. Status history is one row per state change, a weak entity keyed by (trip_id, event_seq). Promo‐
+tion participation is optional, so the foreign key on trip is nullable and its meaning is documented as &quot;no
+promotion applied&quot;.
+FARE
+bigint trip_
+id PK
+TRIP
+int base
+amount
+usd
+cents
+_
+_
+_
+PROMOTION
+bigint trip_
+id PK
+int distance
+amount
+usd
+cents
+_
+_
+_
+1
+CITY
+1
+1
+RIDER
+discounts
+0..N
+hosts
+0..N
+requests 0..N
+0..N
+serves
+bigint rider
+id FK
+_
+is priced by 1
+int surge
+amount
+usd
+cents
+_
+_
+_
+1
+bigint driver
+id FK
+_
+int discount
+amount
+usd
+cents
+_
+_
+_
+int city_
+id FK
+bigint promotion
+id FK
+_
+1
+emits
+TRIP
+STATUS
+EVENT
+_
+_
+timestamp requested
+at
+_
+_
+utc
+0..N
+bigint trip_
+id PK
+date local
+date
+_
+int event
+_
+seq PK
+string status
+1
+string status
+DRIVER
+timestamp occurred
+at
+utc
+_
+_
+1
+DRIVER
+VEHICLE
+_
+bigint driver
+id PK
+_
+bigint vehicle
+id PK
+_
+VEHICLE timestamp assigned
+from
+utc PK
+_
+_
+timestamp assigned
+to
+utc
+_
+_
+is assigned
+0..N
+1
+is assigned to
+0..N
+Figure 4.1 — Worked mini-exercise: a ride-hailing domain
+Say the grains out loud: one row per trip; one row per trip per status change; one row per driver-vehicle
+assignment interval; one row per priced trip. Then state the constraint the model cannot enforce — no two
+overlapping driver_vehicle intervals for the same driver — and how you would enforce it, with an exclusion
+constraint in Postgres or a uniqueness test on the lakehouse load.
+</p><h3 id="why-dimensional-modeling-still-wins-for-analytics-121">Why dimensional modeling still wins for analytics</h3><p>
+Third normal form optimises for update anomalies. Analytics has almost none: facts are appended, not
+mutated. Analytics optimises for a different pair of properties, and dimensional modeling buys both.
+114</p></section><section id="page-115"><small>Page 115</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+The first is query predictability. In a star schema every analytic query has the same shape — scan one large
+fact table, join a handful of small dimensions on equality of surrogate keys, filter on dimension attributes,
+aggregate. The optimiser has one plan family to get right. In a normalised model the same question can
+require an eight-table join whose optimal order depends on selectivity the planner must guess. Stars make the
+plan boring, and boring plans have stable p99 latency.
+The second is human comprehensibility. A star is a noun surrounded by adjectives. An analyst who has never
+seen your warehouse can look at fct_sales_line, dim_product, dim_store, dim_date and write a correct
+query in two minutes. That is not aesthetics — it is the dominant cost term in most analytics organisations.
+The physics cooperates too. Columnar engines store the fact table&#x27;s narrow integer keys and numeric measures
+in tightly packed, well-encoded columns; a wide denormalised row with repeated product descriptions com‐
+presses worse and forces the scan to read columns nobody asked for. Dimensions are small — a million-row
+dim_product is maybe 200 MB — so the engine broadcasts them. Spark&#x27;s
+spark.sql.autoBroadcastJoinThreshold defaults to 10 MB, and AQE promotes a sort-merge join to a broad‐
+cast hash join once it sees actual shuffle-stage statistics, turning the star into one shuffle-free pass over the fact
+table. Add dynamic partition pruning — a predicate on dim_date.fiscal_quarter becomes a runtime filter
+on fct.date_key — and the engine skips fact partitions before reading them.
+Interview probe. Your star schema query takes 40 minutes. The fact table is 4 TB, the five dimensions are all
+under 50 MB. What is happening and how would you check? Strong answer. Almost certainly the dimension joins
+are not broadcasting, so a 4 TB shuffle is paid five times. Check the Spark UI for SortMergeJoin nodes where
+BroadcastHashJoin was expected. Common causes: stale statistics so the planner over-estimates dimension
+size, spark.sql.autoBroadcastJoinThreshold set to -1 by an inherited config, AQE disabled, or a dimension
+that is a view over a join whose size cannot be estimated. Also check whether dynamic partition pruning fired — if
+the date filter lives on the dimension and DPP is off, you are scanning all history. Red flag. Candidate immediately
+proposes denormalising everything into one big table without measuring, or reaches for .cache() on a 4 TB rela‐
+tion.
+</p><h3 id="the-four-step-design-process-122">The four-step design process</h3><p>
+Kimball&#x27;s four steps are an ordering that prevents the two failure modes that kill dimensional models: a grain
+that is not a single sentence, and facts chosen before dimensions. Run them against a retail chain with 1,800
+stores, online orders, promotions and returns.
+Step 1: select the business process. Pick an operational event the business already measures and a source
+system already emits. &quot;Customer buys items at a checkout&quot; is a process. &quot;Merchandising KPIs&quot; is not — it is
+reports built on three processes.
+Step 2: declare the grain. State in one sentence exactly what one row represents, in business language,
+before you think about columns. &quot;One row per product scanned on one POS transaction line.&quot;
+This is the highest-leverage decision in the model and the one interviews probe hardest. The grain fixes the
+dimensionality of the fact table, determines which measures are legal, and determines whether COUNT(*)
+means anything. What goes wrong when it is fuzzy:
+•
+•
+Mixed grain. Someone adds an order-level row carrying shipping cost to a line-level table, distinguished by
+record_type. Every query now needs a filter nobody remembers, and SUM(amount) double counts.
+Grain drift. The pipeline emits one row per line, then a new source emits one row per line per warehouse
+allocation. Row counts double overnight and no schema check catches it, because the columns are un‐
+changed.
+115</p></section><section id="page-116"><small>Page 116</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+•
+•
+Over-aggregated grain. You store daily product-store totals to save space. Months later Marketing needs
+basket affinity — which items share a receipt — and the answer is unrecoverable. Store at the atomic
+grain; build aggregates as derived tables.
+Fan-out on join. A line-grain fact joined to a dimension that is actually multi-valued silently multiplies rev‐
+enue.
+Step 3: identify the dimensions. Ask how people will describe this event: date, product, store, customer,
+promotion, cashier, payment method.
+Step 4: identify the facts. Only measures true at the declared grain: extended sales amount, quantity, dis‐
+count, extended cost. Gross margin percentage is not a fact — it is not additive; store numerator and denomin‐
+ator.
+Interview probe. The business wants &quot;average order value&quot; from a line-grain fact table. What do you build?
+Strong answer. AOV is SUM(extended_sales_amount) / COUNT(DISTINCT order_id) at line grain, where or‐
+der_id is a degenerate dimension on the fact. I would not create an order-grain fact just for this; I would expose
+AOV as a metric definition in the semantic layer with that exact expression, so it cannot be computed as AVG of a
+line amount. If order-header attributes such as shipping method are needed, a separate order-grain accumulating
+snapshot is justified, and the two facts conform through shared dimensions. Red flag. Candidate writes AVG(ex‐
+tended_sales_amount) and does not notice it is the average line value.
+116</p></section><section id="page-117"><small>Page 117</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+</p><h3 id="the-retail-star-123">The retail star</h3><p>
+DIM
+DATE
+_
+1
+date key
+DIM
+PRODUCT
+_
+bigint product
+_
+key
+string product
+sku
+_
+FCT
+SALES
+LINE
+_
+_
+1
+string category_
+name
+DIM
+STORE
+_
+1
+DIM
+CUSTOMER _
+1
+1
+product key
+store key
+customer key
+0..N
+0..N
+0..N
+0..N
+promotion key 0..N
+junk key 0..N
+bigint date
+_
+key
+bigint product
+_
+key
+bigint store
+_
+key
+bigint customer
+_
+key
+bigint promotion
+_
+key
+bigint sale
+_junk
+_
+key
+string pos
+transaction
+id
+_
+_
+int quantity
+DIM
+PROMOTION
+_
+decimal extended
+sales
+amount
+_
+_
+1
+DIM
+SALE
+JUNK
+_
+_
+Figure 4.2 — The retail star
+</p><h3 id="fact-tables-in-depth-124">Fact tables in depth</h3><p>
+Four types cover essentially everything. Name the type before the columns.
+</p><h3 id="transaction-facts-125">Transaction facts</h3><p>
+One row per event at the atomic grain of the source. Insert-only, and sparse: a row exists only when something
+happened. This is the default.
+CREATE TABLE fct_sales_line (
+date_key BIGINT NOT NULL,
+product_key BIGINT NOT NULL,
+store_key BIGINT NOT NULL,
+customer_key BIGINT NOT NULL, -- &quot;unknown&quot; member, never NULL
+promotion_key BIGINT NOT NULL,
+sale_junk_key BIGINT NOT NULL,
+pos_transaction_id STRING NOT NULL, -- degenerate dimension
+117</p></section><section id="page-118"><small>Page 118</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+pos_line_number INT NOT NULL,
+quantity INT NOT NULL,
+extended_sales_amount DECIMAL(18,4) NOT NULL,
+extended_discount_amount DECIMAL(18,4) NOT NULL,
+extended_cost_amount DECIMAL(18,4) NOT NULL
+)
+USING iceberg
+PARTITIONED BY (days(transaction_ts))
+TBLPROPERTIES (&#x27;sort-order&#x27;=&#x27;store_key, product_key&#x27;);
+Two production details separate senior candidates: never allow NULL foreign keys (use -1 &quot;unknown&quot; and -2
+&quot;not applicable&quot; members so inner joins do not silently drop rows), and partition on a date derived from the
+event timestamp, not the load date.
+</p><h3 id="periodic-snapshot-facts-126">Periodic snapshot facts</h3><p>
+One row per entity per period, whether or not anything happened. Dense, predictable row counts, appended
+per period. Use it when the question is &quot;what was the level&quot;, not &quot;what happened&quot;: inventory on hand per
+product-store-day, account balance per month, headcount per week.
+CREATE TABLE fct_inventory_daily_snapshot (
+date_key BIGINT NOT NULL,
+product_key BIGINT NOT NULL,
+store_key BIGINT NOT NULL,
+quantity_on_hand INT NOT NULL, -- semi-additive
+inventory_value_amt DECIMAL(18,4) NOT NULL, -- semi-additive
+units_sold_today INT NOT NULL -- fully additive
+) USING iceberg PARTITIONED BY (date_key);
+Row count is deterministic: 1,800 stores times roughly 60,000 SKUs is about 108 million rows per day at the
+full cross product. Snapshot only stocked combinations instead.
+</p><h3 id="accumulating-snapshot-facts-127">Accumulating snapshot facts</h3><p>
+One row per pipeline instance, updated in place as it moves through milestones. The grain is the workflow, not
+the event. Columns are milestone date keys plus lag measures. Use it for anything with a defined lifecycle:
+order to cash, claim adjudication, support ticket.
+CREATE TABLE fct_order_fulfillment (
+order_key BIGINT NOT NULL,
+customer_key BIGINT NOT NULL,
+order_placed_date_key BIGINT NOT NULL,
+payment_date_key BIGINT NOT NULL, shipped_date_key BIGINT NOT NULL,
+delivered_date_key BIGINT NOT NULL,
+order_amount DECIMAL(18,4) NOT NULL,
+days_order_to_ship INT,
+days_ship_to_deliver INT,
+is_currently_open BOOLEAN NOT NULL
+) USING iceberg;
+-- -1 until the milestone occurs
+This is the one type that requires MERGE, which is why it sits awkwardly on immutable object storage and why
+Iceberg or Delta Lake matters here. Expect a follow-up on merge-on-read versus copy-on-write: this fact is
+update-heavy, so merge-on-read with frequent compaction usually wins.
+118</p></section><section id="page-119"><small>Page 119</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+</p><h3 id="factless-fact-tables-128">Factless fact tables</h3><p>
+Keys and no measures. Two uses: recording events whose only content is that they happened (student
+attended class, customer viewed a promotion), and coverage tables recording what was possible so you can
+ask negative questions. The classic: which promoted products did not sell? The sales fact cannot answer it,
+because non-events leave no rows. Build fct_promotion_coverage listing every product-store-date under
+promotion, then LEFT JOIN sales and keep rows where the sales key is NULL.
+</p><h3 id="additivity-129">Additivity</h3><p>
+Class Definition Example Safe aggregation
+Additive Sums across every dimension extended_sales_amount SUM anywhere
+Semi-addit‐
+ive
+Sums across all dimensions
+except time
+quantity_on_hand, bal‐
+ance
+SUM across product and store, last-value or AVG
+across dates
+Non-addit‐
+ive
+Never sums margin percent, unit price Store numerator and denominator, aggregate
+then divide
+Semi-additive measures are where naive SUM produces confidently wrong numbers. Summing daily inventory
+value over September gives thirty times the September balance. The right monthly figure is the balance on the
+last snapshot date, or the daily average, and that choice must be encoded once rather than rediscovered per
+dashboard.
+Interview probe. How do you stop an analyst from summing a semi-additive measure across time? Strong an‐
+swer. You cannot stop it in the fact table, so move the aggregation rule up. Name the column so the hazard is
+visible ( quantity_on_hand_snapshot), do not expose the raw column in the BI layer, and define the metric in the
+semantic layer with an explicit non-sum time aggregation — dbt metrics and Cube both support a last-value or
+period-ending window. Add a test asserting the exposed monthly metric equals the last-day value. Red flag. Can‐
+didate says &quot;document it in the wiki&quot; and stops there.
+</p><h3 id="dimension-tables-in-depth-130">Dimension tables in depth</h3><p>
+Dimensions hold attributes — textual, discrete, used for filtering, grouping and labelling. Measures are
+continuous and live on the fact. The boundary is occasionally arguable (unit list price is both a product
+attribute and a measure at time of sale; store both), but the test is: would you ever SUM it?
+Hierarchies — product to subcategory to category, store to district to region — live flattened as columns in
+one dimension. The redundancy costs a few hundred megabytes and buys single-join drill-down.
+Conformed dimensions are the same dimension table, or a strict subset with identical keys and attribute
+values, shared across fact tables. Conformance is what makes cross-process analysis possible: comparing
+forecast to actual requires that &quot;product&quot; means the same thing in both. The enterprise bus matrix is the plan‐
+ning artefact — processes as rows, conformed dimensions as columns.
+119</p></section><section id="page-120"><small>Page 120</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Business process Date Product Store Customer Promotion Supplier
+POS retail sales X X X X X
+Online orders X X X X
+Inventory snapshot X X X X
+Purchase orders X X X X
+Returns X X X X
+Demand forecast X X X
+The matrix is also a roadmap: each row is a deliverable star.
+Degenerate dimensions are operational identifiers with no attributes of their own — pos_transaction_id,
+order_id, invoice number. They stay on the fact as bare columns; dim_transaction with one column is pure
+overhead.
+Junk dimensions collapse low-cardinality flags — is_gift_wrap, payment_method, channel, is_man‐
+ager_override — into one dimension holding the observed combinations. Four flags with 2, 5, 3 and 2 values
+give at most 60 rows, replacing four fact columns with one key.
+Role-playing dimensions are one physical dimension referenced several times in different semantic roles.
+fct_order_fulfillment has four date keys, all pointing at dim_date. Keep one physical table and expose
+named views ( dim_order_date, dim_ship_date) with prefixed columns so joins are unambiguous.
+Outriggers and snowflaking. A snowflaked dimension normalises the hierarchy into child tables; an outrigger
+is a secondary dimension joined off a primary one, such as a date outrigger for product_first_stocked_date.
+Both add joins, break the one-hop model, and defeat simple broadcast plans. Use outriggers sparingly; avoid
+snowflaking almost always.
+Mini-dimensions solve high-cardinality, rapidly changing attributes. A customer dimension with age_band,
+income_band, credit_score_band and churn_risk_band would churn on nearly every row every month if
+tracked in place. Split the volatile bands into dim_customer_demographic, band continuous values so cardinal‐
+ity stays in the low thousands, and put a second key on the fact. The fact then captures the profile as of the
+transaction.
+Multi-valued attributes need a bridge: an account with several holders, a visit with several diagnoses, a
+product in several categories. Joining the fact directly to a multi-valued dimension fans out and inflates
+measures. The bridge carries a group key plus a weighting factor summing to 1.0 per group.
+-- Allocated revenue: each category takes its weighted share, so totals reconcile
+SELECT c.category_name,
+SUM(f.extended_sales_amount * b.weighting_factor) AS allocated_revenue
+FROM fct_sales_line f
+JOIN br_product_category_group b ON b.category_group_key= f.category_group_key
+JOIN dim_category c ON c.category_key= b.category_key
+GROUP BY c.category_name;
+Drop * b.weighting_factor and you get impact reporting — the revenue each category touched — which
+sums to more than actual revenue and must be labelled as such.
+120</p></section><section id="page-121"><small>Page 121</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+</p><h3 id="star-snowflake-and-galaxy-131">Star, snowflake and galaxy</h3><p>
+Dimension of com‐
+parison
+Star Snowflake Galaxy
+Structure One fact, flat dimensions One fact, normalised hierarchies Many facts, conformed di‐
+mensions
+Dimension storage Redundant, usually under 5
+percent of total
+Minimal Shared once
+Joins per query One hop per dimension Several hops per hierarchy One hop, plus drill-across
+Broadcast friendli‐
+ness
+Excellent Degraded — planner must size joined
+dimensions
+Excellent
+Maintainability Changes touch one wide table Changes ripple across child tables Needs conformance gov‐
+ernance
+BI tool friendliness Native Poor — tools mis-infer cardinality Good if drill-across is sup‐
+ported
+When to use Default Huge, rarely-used dimension branch The realistic enterprise end
+state
+A galaxy is not a design choice; it is what a bus matrix becomes once you have several stars.
+</p><h3 id="surrogate-keys-at-scale-132">Surrogate keys at scale</h3><p>
+Dimensions use surrogate integer keys rather than natural business keys because natural keys get reused,
+change format after an acquisition, arrive as 40-character strings that bloat the fact table, and cannot
+represent multiple versions of one entity.
+Approach Mono‐
+tonic
+Determ‐
+inistic
+Distributed cost Notes
+Sequence or IDENTITY Yes No Central coordination Fine in Snowflake, Postgres, Delta Lake identity
+columns; bottleneck at high insert rates
+row_number() over max
+existing key
+Yes No One shuffle to a
+single ordering
+Standard Spark pattern; the max-key read must be
+serialised
+Hash of business key
+plus version
+No Yes Zero Idempotent, restartable; collision risk needs sizing
+UUID No No Zero 16 bytes, terrible clustering, avoid on facts
+monotonically_increasing_id() is the trap. It is monotonic but not consecutive, encodes the partition index
+in the high bits, and changes when partitioning changes — unusable as a stable key across runs.
+from pyspark.sql import DataFrame, Window, functions as F
+def assign_sequential_keys(
+new_members: DataFrame, key_col: str, current_max: int
+) -&gt; DataFrame:
+&quot;&quot;&quot;Gapless keys. No partitionBy, so all rows land in one task: dimension-sized inputs only.&quot;&quot;&quot;
+w = Window.orderBy(F.col(&quot;business_key&quot;))
+return new_members.withColumn(key_col, F.row_number().over(w) + F.lit(current_max))
+121</p></section><section id="page-122"><small>Page 122</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+def assign_hash_keys(df: DataFrame, key_col: str, cols: list[str]) -&gt; DataFrame:
+&quot;&quot;&quot;Coordination-free and deterministic: reruns produce identical keys.&quot;&quot;&quot;
+payload= F.concat_ws(&quot;||&quot;, *[F.coalesce(F.col(c).cast(&quot;string&quot;), F.lit(&quot;~&quot;)) for c in cols])
+return df.withColumn(key_col, F.xxhash64(payload))
+The practical rule: hash keys for anything generated by a distributed job, because idempotency under retry
+beats key density; sequential keys only for dimensions small enough that a single-task window is free. With
+xxhash64, size the collision risk — at 64 bits a billion members gives roughly a 3 percent chance of one
+collision by the birthday bound, so for large dimensions truncate sha2(…, 256) to 128 bits instead. Use a sep‐
+arator that cannot appear in the payload and a fixed null token, or (&quot;A&quot;, &quot;BC&quot;) and (&quot;AB&quot;, &quot;C&quot;) hash
+identically.
+</p><h3 id="the-metric-layer-boundary-133">The metric layer boundary</h3><p>
+Three places a calculation can live, chosen by who owns the definition and how often it changes.
+•
+•
+•
+In the fact table — physical measurements of the event, and anything whose inputs are not recoverable
+later: extended amounts computed once at load, cost at time of sale, allocated freight. Immutable, additive,
+expensive to recompute.
+In a view or derived model — reusable but mechanical shaping: currency conversion at the rate in effect
+on the transaction date, a fiscal-calendar remap, a filter to non-cancelled orders. dbt models are the natural
+home. These change with business rules, so keep them out of physical storage where a change means a
+backfill.
+In the semantic layer — anything with a non-trivial aggregation rule or a contested definition: ratios,
+distinct counts, semi-additive time behaviour, period-over-period comparisons, &quot;active customer&quot;. Their
+failure mode is disagreement between dashboards, so define them once for every tool.
+The test: if two teams could reasonably disagree about the number, it is a semantic-layer metric. If it is
+arithmetic on one row, it is a fact column.
+</p><h3 id="why-history-is-the-question-they-always-ask-134">Why history is the question they always ask</h3><p>
+Dimensional history is the single most reliably asked data-modeling question in a senior loop, for three
+reasons. It is universal — every company has a customer, product or account whose attributes drift. It is cheap
+to state and expensive to get right, so it separates people who have shipped a pipeline from people who have
+read about one. And it has a fractal set of follow-ups: idempotency, out-of-order arrival, deletes, point-in-time
+joins, restatement. An interviewer can start with &quot;how do you track a customer&#x27;s address changes?&quot; and stay on
+that thread for forty minutes.
+Answer crisply with the standard vocabulary, because it compresses ten sentences into one. Natural key (also
+business key or durable key): the identifier the source system owns, customer_id. Surrogate key: a ware‐
+house-generated key identifying one version of one entity, customer_sk. Tracked attributes: columns whose
+change creates history. Untracked attributes: columns you overwrite in place. Effective interval: [effect‐
+ive_from, effective_to) — half-open. Current flag: is_current. Valid time versus transaction time:
+when a fact was true in the world versus when the warehouse learned it.
+122</p></section><section id="page-123"><small>Page 123</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+</p><h3 id="scd-types-0-through-7-135">SCD types 0 through 7</h3><p>
+Kimball&#x27;s numbering is not academic trivia; interviewers use it as shorthand. Know all of them, and know that
+types 5, 6 and 7 are compounds rather than genuinely new ideas.
+Type Mechanism Right when Cost
+0 Retain original, never update Attribute is definitional: original credit score,
+signup channel, date of birth
+Free
+1 Overwrite in place Corrections, untracked attributes, no analytical
+demand for history
+Free, destroys audit
+trail
+2 New row per change, effective dated Default when history has analytical value Grain change, joins
+get harder
+3 Add previous_x column Exactly one prior value matters, e.g. a single
+sales-territory realignment
+Fixed depth, schema
+churn
+4 Current table plus separate history table Hot current lookups, rare history reads, very
+wide dimension
+Two objects to keep
+consistent
+5 Type 4 mini-dimension plus type 1 outrigger
+key on the base dimension
+High-cardinality volatile attributes on a huge di‐
+mension
+Extra join, conceptu‐
+ally heavy
+6 Type 1 plus 2 plus 3 in one table Users want both &quot;as-was&quot; and &quot;as-is&quot; without
+a second join
+Denormalized, update
+fan-out
+7 Fact carries both surrogate key and natural
+key; current view on top
+Same as 6, but keeps the dimension clean Two keys in every fact
+Type 0 is enforcement, not storage: the loader simply never updates the column, and a unit test asserts it. Type
+1 is UPDATE ... SET — the trap is that it silently rewrites history in every fact that joins to it, so a report run
+last quarter no longer reproduces.
+</p><h3 id="type-2-the-implementation-they-actually-want-136">Type 2, the implementation they actually want</h3><p>
+Structure:
+CREATE TABLE dim_customer (
+customer_sk BIGINT NOT NULL, -- surrogate, one row per version
+customer_id VARCHAR(32) NOT NULL, -- natural key
+email VARCHAR(255), -- tracked
+address_state CHAR(2), -- tracked
+loyalty_tier VARCHAR(16), -- tracked
+marketing_optin BOOLEAN, -- untracked, type 1
+row_hash CHAR(64) NOT NULL, -- SHA-256 of tracked columns
+effective_from TIMESTAMP NOT NULL, -- inclusive, UTC
+effective_to TIMESTAMP NOT NULL, -- EXCLUSIVE, UTC
+is_current BOOLEAN NOT NULL,
+PRIMARY KEY (customer_sk)
+);
+ANSI SQL, two statements in one transaction. Standard MERGE cannot both close a row and insert its replace‐
+ment for the same source row, so either run two statements or use the union trick shown below.
+BEGIN;
+-- 1. Close versions whose tracked attributes changed
+UPDATE dim_customer d
+123</p></section><section id="page-124"><small>Page 124</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+SET effective_to= s.change_ts,
+is_current= FALSE
+FROM stg_customer s
+WHERE d.customer_id= s.customer_id
+AND d.is_current
+AND d.row_hash &lt;&gt; s.row_hash
+AND s.change_ts &gt; d.effective_from; -- guards out-of-order replay
+-- 2. Insert the new version, plus first-ever sightings
+INSERT INTO dim_customer (customer_sk, customer_id, email, address_state,
+loyalty_tier, marketing_optin, row_hash,
+effective_from, effective_to, is_current)
+SELECT NEXT VALUE FOR customer_sk_seq,
+s.customer_id, s.email, s.address_state, s.loyalty_tier,
+s.marketing_optin, s.row_hash,
+s.change_ts, TIMESTAMP &#x27;9999-12-31 00:00:00&#x27;, TRUE
+FROM stg_customer s
+LEFT JOIN dim_customer d
+ON d.customer_id= s.customer_id
+AND d.row_hash= s.row_hash
+AND d.effective_from= s.change_ts
+WHERE d.customer_sk IS NULL; -- idempotency: exact version already landed
+COMMIT;
+The lakehouse form uses a single MERGE over a source that has been unioned with itself: one copy carries the
+matching key so the old row gets closed, one copy carries a NULL key so the insert branch fires. This is the
+canonical Delta Lake and Iceberg pattern.
+MERGE INTO dim_customer AS t
+USING (
+-- copy A: matches the open row, triggers the close
+SELECT s.customer_id AS merge_key, s.*
+FROM stg_customer s
+JOIN dim_customer d
+ON d.customer_id= s.customer_id
+AND d.is_current
+AND d.row_hash &lt;&gt; s.row_hash
+UNION ALL
+-- copy B: never matches, triggers the insert
+SELECT CAST(NULL AS STRING) AS merge_key, s.*
+FROM stg_customer s
+) AS src
+ON t.customer_id= src.merge_key
+AND t.is_current
+WHEN MATCHED AND t.row_hash &lt;&gt; src.row_hash THEN UPDATE SET
+t.effective_to= src.change_ts,
+t.is_current= FALSE
+WHEN NOT MATCHED THEN INSERT (
+customer_sk, customer_id, email, address_state, loyalty_tier,
+marketing_optin, row_hash, effective_from, effective_to, is_current
+) VALUES (
+xxhash64(src.customer_id, CAST(src.change_ts AS STRING)),
+src.customer_id, src.email, src.address_state, src.loyalty_tier,
+src.marketing_optin, src.row_hash,
+src.change_ts, TIMESTAMP &#x27;9999-12-31 00:00:00&#x27;, TRUE
+);
+Two things a reviewer will check. First, the surrogate key is a deterministic hash of natural key plus effect‐
+ive_from, not a monotonically increasing counter — counters do not survive concurrent writers or a partial
+re-run, and a hash makes the whole job idempotent. Use 128-bit if the dimension exceeds roughly 100 million
+124</p></section><section id="page-125"><small>Page 125</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+versions, since 64-bit collides with meaningful probability past a few hundred million rows. Second, copy B in
+the union must be deduplicated upstream: if the staging batch contains two changes for the same customer,
+you need one row per distinct change_ts and the intervals must chain, which usually means a LAG-based pre-
+pass rather than a single merge.
+Staged source row for
+natural key
+Open version
+exists
+yes
+no
+row
+hash of
+_
+tracked columns
+differs
+no
+Untracked
+attribute differs
+yes
+no
+yes
+change
+_
+ts greater
+than open
+effective
+from
+_
+yes
+no
+No-op
+Type 1 update in place
+on open row
+Close open row and set
+effective
+_
+change
+to to
+ts
+_
+Late-arriving change:
+split an existing
+interval
+Insert new version with
+is
+current true
+_
+Restate affected facts
+Figure 4.3 — Type 2, the implementation they actually want
+</p><h3 id="types-4-5-6-and-7-137">Types 4, 5, 6 and 7</h3><p>
+Type 4 splits dim_customer_current (one row per natural key, type 1 semantics, small and cacheable) from
+dim_customer_history (the full type 2 chain). Right when the dimension is wide and 95% of queries want
+current values only. The cost is that the two must be written in the same transaction or reconciled nightly.
+Type 5 is type 4 plus an outrigger. Take the volatile, high-cardinality attributes — age_band, income_band,
+risk_score_decile — out of a 200-million-row customer dimension and put every observed combination into
+a small dim_customer_demographics mini-dimension, typically a few thousand rows. The fact carries both
+customer_sk and demographics_sk. The base dimension additionally carries a type 1 cur‐
+rent_demographics_sk so you can report on today&#x27;s segment without touching facts. That type 1 pointer is
+what makes it type 5 rather than plain type 4.
+125</p></section><section id="page-126"><small>Page 126</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Type 6 collapses 1, 2 and 3 into one table: the type 2 row chain, plus a current_loyalty_tier column that is
+overwritten on every version of the natural key, plus optionally prior_loyalty_tier. Queries choose &quot;tier at
+time of purchase&quot; ( loyalty_tier) or &quot;tier today&quot; ( current_loyalty_tier) with no extra join. The write cost
+is real: every change rewrites all historical rows for that key.
+Type 7 gets the same outcome without the fan-out. The fact stores customer_sk and customer_id. Historical
+analysis joins on customer_sk; current-state analysis joins customer_id to a vw_dim_customer_current view
+defined as WHERE is_current. In a lakehouse this is usually the right answer, because rewriting every
+historical row of a Type 6 dimension means rewriting large Parquet files for a one-column change.
+Interview probe. Your Type 2 job re-runs after a failure. Why might you get duplicate versions, and how do you
+prevent it? Strong answer. The default merge closes the open row and inserts a new one keyed on a sequence.
+On re-run, the previously closed row no longer matches is_current, so the change looks new again and a
+second version is inserted with the same effective_from. Prevent it by making the operation a function of the
+input: derive customer_sk from hash(natural_key, effective_from), add the AND d.effective_from =
+s.change_ts anti-join on the insert branch, and guard the close with change_ts &gt; effective_from. Then the
+merge is idempotent and re-running is a no-op. Ideally also make the batch atomic by writing through a single
+table transaction. Red flag. Candidate says &quot;we just truncate and reload the dimension&quot; — that destroys
+surrogate keys already referenced by facts.
+</p><h3 id="the-correctness-details-they-dig-into-138">The correctness details they dig into</h3><p>
+Sentinel versus NULL for the open interval. effective_to = NULL is semantically honest but forces (ef‐
+fective_to IS NULL OR ts &lt; effective_to) in every predicate, which defeats predicate pushdown and
+min/max file pruning on the column. A high-date sentinel — 9999-12-31 — keeps every range predicate a
+simple BETWEEN-style comparison and keeps Parquet/Iceberg statistics usable. Pick the sentinel, document it,
+and never let two teams use 9999-12-31 and 2999-12-31.
+Half-open intervals. effective_to must be exclusive. If a closed row ends at 2026-03-01 10:00:00 and the
+next begins at the same instant, an inclusive upper bound matches both, and a point-in-time join fans out and
+doubles revenue. Half-open also removes the &quot;subtract one second, or one millisecond, or one microsecond?&quot;
+bug that appears when a source upgrades its timestamp precision. Assert it:
+SUM(CASE WHEN next_from &lt;&gt; effective_to THEN 1 ELSE 0 END) = 0 over LEAD(effective_from) per nat‐
+ural key, plus exactly one is_current row per key.
+Timezones. Store effective_from/ effective_to in UTC as TIMESTAMP (Iceberg timestamptz), and carry
+the business&#x27;s local date separately if reports are cut on local calendar days. The classic failure is a daily SCD
+job in a DST-observing zone: on the spring-forward day the &quot;midnight&quot; boundary shifts an hour and one
+version gets a negative-length interval.
+Change detection by hash. Comparing 60 columns with IS DISTINCT FROM is unreadable and slow. Hash the
+tracked columns instead:
+SHA2(CONCAT_WS(&#x27;||&#x27;,
+COALESCE(email, &#x27;~N~&#x27;),
+COALESCE(address_state, &#x27;~N~&#x27;),
+COALESCE(loyalty_tier, &#x27;~N~&#x27;)), 256) AS row_hash
+Two subtleties. Use an explicit null token, because CONCAT_WS skips nulls and (&#x27;AB&#x27;, NULL) would hash
+identically to (NULL, &#x27;AB&#x27;). And cast numerics and timestamps to a canonical string format — otherwise a
+source that starts emitting 1.50 instead of 1.5 produces a phantom version for every row in the dimension.
+126</p></section><section id="page-127"><small>Page 127</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Tracked versus untracked. Keep the split in metadata, not scattered through SQL. A dbt model config or a
+YAML contract listing scd2_tracked_columns drives both the hash expression and the merge, so adding a
+column is a one-line change and is reviewable. Untracked columns are updated in place on the current row
+only — or, if you want them consistent across versions, on all rows of the key, which is a decision to make ex‐
+plicitly.
+</p><h3 id="point-in-time-joins-139">Point-in-time joins</h3><p>
+A fact must join to the dimension version that was current when the event happened, not the version current
+today.
+SELECT f.order_id,
+f.order_ts,
+f.order_amount,
+d.loyalty_tier AS tier_at_order_time,
+c.loyalty_tier AS tier_today
+FROM fct_orders f
+JOIN dim_customer d
+ON d.customer_id= f.customer_id
+AND f.order_ts &gt;= d.effective_from
+AND f.order_ts &lt; d.effective_to -- half-open, no fan-out
+LEFT JOIN vw_dim_customer_current c
+ON c.customer_id= f.customer_id;
+In practice you resolve this once, at fact load time, and persist customer_sk on the fact — the range join is ex‐
+pensive (it degrades to a broadcast nested loop or a sort-merge with a range condition), and freezing the key
+makes historical reports reproducible. Query-time range joins are for ad hoc analysis and for facts loaded
+before the dimension existed.
+This is exactly the feature-store point-in-time correctness problem. A training set that joins a label at time t to
+a feature value computed after t leaks the future and produces a model that looks excellent offline and fails
+in production. Feature stores implement as_of_join semantics — the same half-open interval lookup, usually
+with an additional TTL so a stale feature returns null rather than a value from six months ago. Saying &quot;SCD2
+point-in-time joins and feature-store as-of joins are the same operation&quot; is a strong signal in an interview.
+Interview probe. An analyst reports that total revenue changed after you added a column to a Type 2 dimension.
+What happened? Strong answer. Almost certainly the column was added to the tracked set, which generated
+new versions and split existing intervals; a fact join with an inclusive effective_to, or a join on natural key
+without a time predicate, now matches multiple versions and fans out the measure. Detect it with a row-count
+assertion before and after the join, and a uniqueness test that no (customer_id, instant) pair maps to more
+than one version. Fix the interval predicate; the metric change is a join defect, not a data change. Red flag. Can‐
+didate reaches for SELECT DISTINCT or GROUP BY to make the duplicates disappear.
+</p><h3 id="late-arriving-facts-140">Late-arriving facts</h3><p>
+The fact references a customer_id that has no dimension row yet — common when the operational database
+replicates on a slower cadence than the event stream. Three options, in increasing order of quality.
+Route the fact to an &quot;unknown member&quot; row with a reserved key ( customer_sk = -1). Simple, but the fact is
+permanently mis-attributed unless you reprocess. Better: create an inferred member — insert a dimension
+row with the natural key, all tracked attributes null or &#x27;&lt;inferred&gt;&#x27;, effective_from set to the fact&#x27;s event
+timestamp, and a flag is_inferred = TRUE. The fact joins correctly on the key immediately. When the real
+127</p></section><section id="page-128"><small>Page 128</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+record arrives, the loader sees an inferred current row and, rather than closing it and creating a version, over‐
+writes it in place (type 1) and clears the flag — because the attributes were never actually different, they were
+merely unknown. Only if the source&#x27;s own created_at is later than the inferred effective_from do you also
+correct the interval start. Monitor COUNT(*) WHERE is_inferred as a freshness alarm; a growing count means
+the dimension feed is broken.
+</p><h3 id="late-arriving-dimensions-141">Late-arriving dimensions</h3><p>
+Harder: a change arrives with an effective_from that lands inside an already-closed interval. You cannot
+append; you must split.
+Algorithm, per natural key:
+1.
+2.
+3.
+4.
+5.
+6.
+Find the version V where new_from &gt;= V.effective_from AND new_from &lt; V.effective_to.
+Set V.effective_to = new_from — truncating the old interval.
+Insert V_new with the new attributes, effective_from = new_from, effective_to = V.effect‐
+ive_to_original, is_current = V.is_current_original, and a fresh surrogate key.
+If the change also alters attributes for later intervals — for example a corrected birth_country that was
+wrong from the beginning — propagate the corrected column forward across all subsequent versions rather
+than splitting each one.
+Restate facts: UPDATE fct_orders SET customer_sk = V_new.customer_sk WHERE customer_id = ...
+AND order_ts &gt;= new_from AND order_ts &lt; V_new.effective_to. Scope it by partition so you rewrite
+only affected days.
+Re-run downstream aggregates for the affected date range, and record the restatement in an audit table so
+anyone comparing yesterday&#x27;s report to today&#x27;s has an explanation.
+In practice, teams bound this: accept retroactive changes within a lookback window (say 7 days), and route
+anything older to a manual restatement process with sign-off. Say that out loud in an interview — unbounded
+retroactive restatement is an operational liability, not a feature.
+</p><h3 id="deletes-142">Deletes</h3><p>
+Sources that do not emit deletes are the norm for batch extracts. Three techniques:
+•
+•
+•
+Full-key reconciliation. Extract the complete key set each run, anti-join against current dimension rows,
+and close anything missing with effective_to = extract_ts, is_deleted = TRUE. Correct but requires a
+full key scan, and a truncated extract will &quot;delete&quot; your entire dimension — always gate it on a threshold,
+for example abort if more than 2% of keys disappeared in one run.
+CDC tombstones. Debezium emits an event with op = &#x27;d&#x27; and a null after payload, followed by a Kafka
+tombstone (null value) for log compaction. Treat op = &#x27;d&#x27; as a close-out, not a physical delete, unless the
+deletion is itself a regulatory erasure.
+Soft-delete flags. The source sets status = &#x27;DELETED&#x27;; treat it as a tracked attribute so the deletion
+becomes an ordinary Type 2 version. Cheapest and most auditable when available.
+Never hard-delete a dimension row that facts reference; you orphan the facts. Physical deletion belongs to
+GDPR erasure, where the right move is usually to null the PII columns across all versions while keeping the
+surrogate keys intact.
+128</p></section><section id="page-129"><small>Page 129</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+</p><h3 id="bitemporal-modeling-143">Bitemporal modeling</h3><p>
+Type 2 tracks one timeline: when an attribute was true. Bitemporal tracks two. Valid time is when the fact
+was true in the business world. Transaction time is when the warehouse recorded it. Four timestamps per
+row: valid_from, valid_to, tx_from, tx_to.
+The reason to pay this cost is a genuine need to answer &quot;what did we believe on date X about date Y?&quot;
+Insurance policy endorsements are backdated. Finance restates prior-period ledgers. Regulators ask why a
+report published in March said one thing when the corrected data says another — and &quot;we overwrote it&quot; is not
+an acceptable answer. In those domains the query patterns are:
+•
+•
+•
+Current belief about current state: WHERE tx_to = SENTINEL AND valid_to = SENTINEL.
+Current belief about a past date: WHERE tx_to = SENTINEL AND valid_from &lt;= :as_of_business AND
+valid_to &gt; :as_of_business.
+Reproducing a published report: WHERE tx_from &lt;= :report_run_ts AND tx_to &gt; :report_run_ts AND
+valid_from &lt;= :as_of_business AND valid_to &gt; :as_of_business.
+A correction never updates a row&#x27;s valid time. It closes the row in transaction time and inserts a replacement
+with the same valid interval and new attributes, so the earlier belief remains queryable. Iceberg and Delta
+snapshots give you a coarse transaction-time capability for free via time travel, but that is table-level and
+expires with retention; bitemporal columns are row-level and permanent. Use table time travel for debugging,
+bitemporal columns when the business asks the question.
+</p><h3 id="snapshots-as-the-simpler-alternative-144">Snapshots as the simpler alternative</h3><p>
+Before building SCD2, ask whether a periodic snapshot suffices: write the full dimension every day, partitioned
+by snapshot_date. Point-in-time becomes an equality join on date.
+Dimension Daily snapshot Type 2
+Storage Rows times days; 10M rows daily is roughly 3.6B rows/year, though
+columnar compression on mostly-unchanged data is very effective
+One row per actual change; typically
+1.05 to 1.5 times base size
+Load logic INSERT OVERWRITE PARTITION — no merge, trivially idempotent Merge with close-out, hash detec‐
+tion, interval invariants
+PIT join Equality on snapshot_date, cheap and pushdown-friendly Range join or resolved surrogate key
+on the fact
+Change resolu‐
+tion
+Whatever the snapshot cadence is; intra-day changes are invisible Exact to the change timestamp
+Late-arriving
+change
+Rewrite affected date partitions, mechanically simple Interval split plus fact restatement
+&quot;When did this
+change?&quot;
+Requires a self-join with LAG across partitions Read effective_from
+Right when Dimension under a few million rows, daily grain acceptable, team
+small
+Sub-daily changes matter, dimension
+large, facts must freeze a key
+Snapshots are underrated. For a 500k-row dimension, a year of daily snapshots is trivial in Parquet and
+eliminates an entire class of merge bugs. The honest senior answer is: default to SCD2 for large or high-value
+dimensions where facts must carry a frozen surrogate key, use daily snapshots for small dimensions and for
+staging areas, and derive an SCD2 view from snapshots with LAG when someone later needs intervals.
+129</p></section><section id="page-130"><small>Page 130</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Interview probe. You have daily snapshots and someone now needs proper effective dating. How do you build
+SCD2 from them without a rewrite? Strong answer. Hash the tracked columns per snapshot row, use
+LAG(row_hash) OVER (PARTITION BY customer_id ORDER BY snapshot_date) to keep only rows where the hash
+changed, then LEAD(snapshot_date) over those survivors gives effective_to, defaulted to the sentinel for the
+last one. Resolution is limited to one day, and the first interval starts at the first snapshot rather than the true
+creation date, so document that. It is a single window-function query and it backfills the whole history in one pass.
+Red flag. Candidate proposes iterating day by day and merging each snapshot into the dimension sequentially,
+which is O(days) jobs for a job that is one query.
+</p><h3 id="inmon-versus-kimball-the-argument-underneath-the-argument-145">Inmon versus Kimball: the argument underneath the argument</h3><p>
+Bill Inmon&#x27;s corporate information factory says: land everything into one integrated, normalized (3NF)
+enterprise warehouse keyed on enterprise-wide business keys, then feed dependent marts out of it. The core is
+the system of record; marts are disposable projections. Ralph Kimball&#x27;s bus architecture says: skip the
+normalized layer, build dimensional marts directly from source, and integrate by forcing them to share con‐
+formed dimensions — the same dim_customer, same grain, same keys.
+The real difference is where integration cost is paid. Inmon pays it up front, once, and must resolve every
+source&#x27;s definition of &quot;customer&quot; before the first dashboard ships. Kimball pays it incrementally per subject
+area and relies on governance to keep dimensions conformed.
+Under change Inmon CIF Kimball bus
+Time to first value Months of enterprise modeling One business process at a time
+New source added Absorbed into the core; marts often unaffected Every affected mart may need rework
+Definition changes Change core once, rebuild marts Change every mart that touched it
+Unanticipated question Answerable from the core Often a new fact table plus backfill
+Typical failure mode Never ships; boils the ocean Mart sprawl; five conflicting revenue numbers
+The honest answer to &quot;which do you prefer&quot; is that the layers are complementary and modern stacks collapsed
+them. Most well-run lakehouses are Inmon-shaped in the middle and Kimball-shaped at the edge: an integra‐
+tion layer nobody queries directly, and dimensional or wide models everybody queries. Then give the condi‐
+tion. One dominant source and delivery pressure: go dimensional first, retrofit integration when sources three
+and four arrive. Twenty sources, retention obligations, several teams loading concurrently: build the
+integration layer first, because retrofitting one under live marts is a multi-year project.
+Interview probe. You acquire a competitor with its own CRM. Both have a &quot;customer&quot;. How does that land
+differently in an Inmon core versus a Kimball bus? Strong answer. In the CIF you extend the core: a customer en‐
+tity on an enterprise business key plus a source-system mapping resolving both natural keys into it. Marts inherit
+the merge once the mapping is populated. In the bus you widen dim_customer, run identity resolution, then de‐
+cide per fact table whether history gets re-keyed to the surviving surrogate key — a backfill of every fact with a
+customer foreign key. Kimball is cheaper for the first source and dearer for the fifth. Red flag. Candidate says
+&quot;Kimball is obsolete because storage is cheap&quot;, or treats it as tooling preference rather than a question of where
+integration cost lands.
+130</p></section><section id="page-131"><small>Page 131</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+</p><h3 id="data-vault-2-0-146">Data Vault 2.0</h3><p>
+Data Vault is an integration-layer pattern built for one requirement: absorb structural and business change
+without rewriting history, while loading many sources in parallel.
+•
+Hub — the distinct list of one business key. Hash key, business key, load timestamp, record source. Never a
+•
+•
+descriptive attribute.
+Link — the association between two or more hubs. Always many-to-many by construction, because today&#x27;s
+one-to-many becomes tomorrow&#x27;s many-to-many and you do not want a DDL change then.
+Satellite — descriptive attributes on exactly one hub or link, historized by load timestamp with a hash diff
+of the payload. One satellite per source per rate-of-change is normal.
+Hash keys replace sequence surrogates: the primary key of hub_customer is SHA-256 of the standardized
+business key. That is what makes parallel loading work — any loader derives its parent&#x27;s key from its own row
+without reading the hub. Everything is insert-only, so restatement is impossible and audit is trivial: the vault
+answers &quot;what did we believe on 14 March, and which file told us&quot;.
+CREATE TABLE hub_customer (
+customer_hk BINARY(32) NOT NULL, -- SHA-256 of upper(trim(customer_id))
+customer_id VARCHAR(64) NOT NULL, -- the business key
+load_ts TIMESTAMP NOT NULL,
+record_source VARCHAR(64) NOT NULL,
+PRIMARY KEY (customer_hk)
+);
+CREATE TABLE link_customer_policy (
+customer_policy_hk BINARY(32) NOT NULL, -- hash of the two parent hash keys
+customer_hk BINARY(32) NOT NULL,
+policy_hk BINARY(32) NOT NULL,
+load_ts TIMESTAMP NOT NULL,
+PRIMARY KEY (customer_policy_hk)
+);
+CREATE TABLE sat_customer_crm (
+customer_hk BINARY(32) NOT NULL,
+load_ts TIMESTAMP NOT NULL,
+hash_diff BINARY(32) NOT NULL, -- hash of the descriptive payload
+record_source VARCHAR(64) NOT NULL,
+full_name VARCHAR(200),
+risk_band VARCHAR(8),
+PRIMARY KEY (customer_hk, load_ts)
+);
+The satellite loader inserts only when hash_diff differs from the latest row for that key. That is the change
+detection, and it makes a satellite an SCD type 2 without the end-dating write. Reconstructing current state
+means taking the latest row per parent per satellite, then joining the spine:
+WITH cust_current AS (
+SELECT customer_hk, full_name, risk_band
+FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY customer_hk
+ORDER BY load_ts DESC) AS rn
+FROM sat_customer_crm s) t
+WHERE rn = 1
+)
+SELECT h.customer_id, c.full_name, c.risk_band, hp.policy_number
+FROM hub_customer h
+JOIN cust_current c ON c.customer_hk= h.customer_hk
+JOIN link_customer_policy l ON l.customer_hk= h.customer_hk
+JOIN hub_policy hp ON hp.policy_hk= l.policy_hk;
+131</p></section><section id="page-132"><small>Page 132</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+That ROW_NUMBER is the tax, paid once per satellite. PIT tables precompute it: per business key and snapshot
+date, store the exact load_ts to use in every satellite, turning window functions into equality joins. Bridge
+tables precompute the hash-key spine of a frequently traversed hub-link path so a report joins one bridge plus
+satellites instead of six hops. Both are derivable and safe to rebuild.
+Regulated enterprises adopt it because insert-only plus record_source plus load timestamps gives a defens‐
+ible audit trail by construction, because source-aligned teams load without coordinating key sequences, and
+because a new source is additive DDL rather than a migration.
+State the criticism yourself. Query complexity is high enough that no analyst should see the raw vault; a
+modest report touches 15 to 30 tables. Row counts multiply because every source and rate-of-change gets its
+own satellite. And the vault answers nothing by itself: you still build a dimensional or wide presentation layer
+on top, so you maintain two models plus the transformation between them. Data Vault is a good integration
+layer and a terrible serving layer.
+Interview probe. Why is Data Vault loadable in parallel when a Kimball star generally is not? Strong answer. Star
+loads are ordered — dimensions first, because facts need surrogate keys that exist only after the dimension row is
+written, and late-arriving dimensions force placeholder rows. In a vault the key is a deterministic hash of the
+business key, so every loader derives parent keys locally. Hub inserts are idempotent set-inserts of distinct keys;
+links and satellites need no lookup. Order stops mattering, so the load graph is flat and restartable. Red flag.
+Candidate claims Data Vault queries faster, or cannot name the presentation layer as a required companion.
+</p><h3 id="one-big-table-and-wide-denormalized-tables-147">One Big Table and wide denormalized tables</h3><p>
+One Big Table is a single wide fact with dimension attributes pre-joined in: fct_orders with 250 columns in‐
+cluding customer city, product category and campaign name. Three properties made it viable.
+Columnar layout means a query reading 6 of 250 columns reads roughly 2% of the bytes, so width is nearly
+free at read time. Repeated attributes compress hard — product_category across a million rows in a row
+group is dictionary or run-length encoded down to almost nothing, so denormalization costs a fraction of the
+naive estimate. And row-group min/max statistics give predicate pushdown on those attributes without an
+index; filtering on customer_country in a star requires joining the dimension first, whereas in an OBT it
+prunes files.
+Nested and repeated fields are the third leg. Instead of header plus lines tables, store order_lines AR‐
+RAY&lt;STRUCT&lt;sku STRING, qty INT, unit_price DECIMAL(12,2)&gt;&gt;. Parquet encodes the one-to-many natively
+with repetition and definition levels, and UNNEST recovers the flat grain. Correct when children are only ever
+read with the parent.
+Maintenance is the counterargument. When an attribute changes — a product recategorized, a customer relo‐
+cated — a star updates one dimension row; an OBT rewrites every historical fact carrying it, which on Iceberg
+or Delta is a large MERGE producing delete files or a partition rewrite. An OBT therefore freezes attributes as of
+event time. If the business wants as-of-transaction semantics, that is free; if it wants restatement to today&#x27;s
+value, OBT is wrong. Usual compromise: keep a star or vault upstream as the maintainable model, materialize
+wide tables as a regenerable serving layer.
+</p><h3 id="activity-schema-and-event-first-modeling-148">Activity schema and event-first modeling</h3><p>
+Activity schema goes the other way: one table, one row per entity_id, activity, ts, plus a small payload.
+Everything a customer did — signed_up, viewed_pricing, paid_invoice — is one stream, and analysis is
+132</p></section><section id="page-133"><small>Page 133</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+temporal self-joins between activities. New behaviours need no DDL, funnels and attribution are natural,
+nothing needs conforming. The limits: every metric is a window function over a very large self-join, typed
+entity attributes have nowhere to live but JSON, and questions like revenue by region and product line are
+awkward because dimensions are not first-class. Use it as a behavioural layer beside a dimensional model, not
+instead of one.
+</p><h3 id="modeling-in-a-lakehouse-what-bronze-silver-and-gold-constrain-149">Modeling in a lakehouse: what bronze, silver and gold constrain</h3><p>
+Medallion architecture is a modeling discipline, not a folder convention. One rule per layer.
+•
+•
+•
+Bronze — raw, append-only. Source fidelity is the contract: original payload, ingestion timestamp, source
+file or offset. No repair, no dedup, no business logic. Bronze exists so you can replay.
+Silver — conformed, typed, deduplicated, at the natural entity or event grain. Data contracts are enforced
+here, CDC is collapsed into historized entities here, and SCD type 2 lives here. Silver is the Inmon core or
+the Data Vault in medallion clothing.
+Gold — business-facing. Stars, wide aggregates, OBTs. Grain is chosen for consumption and query cost
+drives design.
+The rule that keeps it honest: gold must be reproducible from silver, silver from bronze. The moment a fix is
+applied only in gold, you have three copies rather than three layers. The semantic layer sits above gold, not
+inside it: gold gives tables at a correct grain, the semantic layer supplies definitions and the join graph.
+133</p></section><section id="page-134"><small>Page 134</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Data Vault plus presentation
+Sources
+Inmon corporate information
+factory Kimball bus architecture
+Sources
+Sources
+Raw vault hubs links
+satellites
+3NF enterprise core
+Staging
+Business vault with PIT
+and bridge
+Dependent marts
+Conformed dimensional
+marts
+Star or wide serving
+tables
+Semantic and metric
+layer
+BI and reverse ETL
+Figure 4.4 — Modeling in a lakehouse: what bronze, silver and gold constrain
+</p><h3 id="semantic-and-metric-layers-150">Semantic and metric layers</h3><p>
+The metric layer exists because the same KPI gets computed five ways: finance excludes cancelled orders and
+tax, growth includes trial revenue, a notebook uses a different date grain. Each is defensible alone; the
+aggregate is a governance failure. A metric layer moves definitions into version-controlled code — name,
+expression, aggregation, valid dimensions, time grain, default filter — and compiles SQL when a tool asks for
+net_revenue BY region, month.
+semantic_models:
+- name: orders
+model: ref(&#x27;fct_orders&#x27;)
+defaults: {agg_time_dimension: ordered_at}
+entities:
+- {name: order_id, type: primary}
+- {name: customer_id, type: foreign}
+dimensions:
+- name: ordered_at
+type: time
+type_params: {time_granularity: day}
+134</p></section><section id="page-135"><small>Page 135</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+measures:
+- {name: gross_revenue, expr: item_total_amount, agg: sum}
+- {name: refunded_amount, expr: refund_amount, agg: sum}
+metrics:
+- name: net_revenue
+type: derived
+type_params:
+expr: gross_revenue - refunded_amount
+metrics: [gross_revenue, refunded_amount]
+The dbt semantic layer couples tightly to the transformation DAG and compiles to warehouse SQL; Cube adds
+pre-aggregation, caching and a REST/GraphQL API for embedding. Both enforce dimensional consistency: a
+metric declares which dimensions it may be sliced by, so an invalid slice is rejected rather than silently fanned
+out. That rejection is the feature. Costs are an extra compile step, weaker arbitrary SQL, and pre-aggregation
+freshness. Adopt it once more than two surfaces consume the same numbers.
+Interview probe. avg_order_value = sum(revenue) / count(distinct order_id) is sliced by shipment carrier
+and stops reconciling. Why? Strong answer. Carrier is at shipment grain, not order grain. The join fans out multi-
+shipment orders, so the numerator double counts while the distinct count does not — the ratio is wrong in a way
+that looks plausible. Fix by making the metric layer grain-aware: declare carrier invalid for order-grain metrics, or
+define an allocated-revenue measure at shipment grain. Red flag. Candidate blames &quot;the join&quot; without naming the
+fan-out or the distinct-count asymmetry.
+</p><h3 id="modeling-for-nosql-and-serving-151">Modeling for NoSQL and serving</h3><p>
+Dimensional and vault modeling are storage-first: model the domain, let a planner handle access. Key-value
+and document stores invert that — enumerate access patterns, then design keys so each is one bounded read.
+DynamoDB single-table design puts heterogeneous entities in one table under generic PK/ SK so related
+items share a partition and return in a single Query.
+Entity PK SK
+Customer profile CUST#8831 PROFILE
+Order header CUST#8831 ORDER#2026-08-14#A91
+Order line ORDER#A91 LINE#003
+Status queue GSI STATUS#SHIPPED 2026-08-14#A91
+Trade-offs to name: no ad hoc queries, so an unforeseen pattern costs a new global secondary index or a
+backfill; denormalized copies are kept consistent by the writer via transactional writes or a change stream;
+item size caps nesting. Documents follow the same discipline — embed a child collection when it is bounded
+and always read with the parent, reference it otherwise.
+</p><h3 id="modeling-for-streaming-152">Modeling for streaming</h3><p>
+Three primitives. Append-only event tables are the log: immutable facts keyed by event time. Compacted
+state topics are the table view: keyed topics with cleanup.policy=compact where the latest value per key
+survives and tombstones delete — a dimension living in Kafka. Materialized views are continuously main‐
+tained aggregates in Flink keyed state, Structured Streaming, or incremental lakehouse views. The core
+decision is which side of a join is a stream and which is a table: enriching orders with customer attributes is a
+135</p></section><section id="page-136"><small>Page 136</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+stream-table join on compacted state, while joining orders to payments is a stream-stream join whose
+watermark and retention you size deliberately.
+Say that a streaming model degrades into a batch model by design. Append-only events are bronze; com‐
+pacted state is current-state silver, and its changelog is SCD type 2 source data; materialized views are gold. If
+streaming fails, replaying the same events in batch must produce the same tables — which is why event-time
+semantics, idempotent keys and deterministic transforms matter more than framework choice.
+</p><h3 id="choosing-an-approach-153">Choosing an approach</h3><p>
+Scenario Choose Why
+One SaaS source, small team, six-week
+deadline
+Kimball star in gold Conformance cost is low with one source
+20 sources, regulated, several loading
+teams
+Data Vault silver plus star gold Parallel loads, audit, additive change
+Exploratory product analytics on click‐
+stream
+Activity schema or wide event table Questions are temporal, not dimensional
+BI tool that joins badly, or per-query cost
+matters
+OBT in gold Zero joins; pruning and compression carry
+width
+One KPI in BI, notebooks and an
+embedded app
+Metric layer over gold Single definition, dimension validation
+Sub-10 ms user-facing lookups Single-table DynamoDB design Access-pattern-first keys, bounded reads
+Live fraud scoring Events, compacted state, materialized
+view
+Event-time joins, replayable into batch
+</p><h3 id="modeling-interview-questions-154">Modeling interview questions</h3><p>
+Q. Do you prefer Inmon or Kimball?
+Neither as dogma; layer them. One dominant source with delivery pressure means dimensional first. Many
+sources, concurrent teams and audit obligations mean integration layer first, because retrofitting one under
+live marts costs far more than building it early.
+Q. What is a hash key actually for in Data Vault?
+Decoupling. Because the key is a deterministic function of the standardized business key, every loader
+computes parent keys locally, so all objects load in parallel with no lookup ordering. It is not a performance
+feature — hash joins on BINARY(32) are usually slower than on BIGINT.
+Q. When would you refuse Data Vault?
+Few sources, small team, no audit requirement, analysts querying the warehouse directly. Its costs are fixed —
+two models, a presentation layer, PIT maintenance, high join counts — while its benefits scale with source
+count and regulatory pressure.
+Q. An OBT has 300 columns and one attribute is wrong for two years. What now?
+Fix the upstream silver entity and rebuild affected partitions from the deterministic transformation. A bounded
+MERGE is an acceptable stopgap, but the real defect is having no reproducible path from silver to gold.
+136</p></section><section id="page-137"><small>Page 137</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+Q. Where do slowly changing dimensions live in a medallion architecture?
+Silver. Bronze is raw and replayable so it cannot end-date anything; gold is a projection. Silver holds validity
+intervals, and gold exposes them as a type 2 dimension or flattens the current row.
+Q. Why a metric layer when dbt models exist?
+Models materialize tables and cannot cover every slice without a combinatorial explosion of aggregates. The
+metric layer holds definitions plus a join graph and compiles aggregation at query time, so a metric is defined
+once and invalid dimensions are rejected rather than reimplemented per dashboard.
+Q. How does modeling for DynamoDB differ from modeling a warehouse?
+Warehouse modeling is storage-first and planner-mediated; NoSQL is access-pattern-first. Enumerate the
+queries, design keys so each is one bounded read, and accept duplication with writer-maintained consistency.
+The enumeration is the real work, since a missed pattern costs an index or a backfill.
+Q. Design the schema for a food-delivery marketplace serving exec dashboards and courier payouts.
+Grain first. Order placement, courier assignment and payout are different processes at different grains, so they
+need different facts.
+Silver holds conformed type 2 entities — customer, restaurant, courier, menu_item with valid_from/
+valid_to — plus a CDC-derived order_state_history at status-change grain. Gold holds fct_order at one
+row per order with durable dimension keys and additive measures ( item_subtotal, delivery_fee, couri‐
+er_tip, promo_discount); fct_order_line at line grain for basket analysis; and fct_delivery_leg at couri‐
+er-leg grain, because one trip batches several orders. That is the fan-out trap: putting delivery distance on
+fct_order is how you double count kilometres. Payouts join fct_delivery_leg to an effective-dated pay-rate
+dimension at the leg timestamp, which is why the courier dimension must be type 2.
+Then say the part interviewers wait for: define net_revenue, contribution_margin and on_time_rate in the
+metric layer with fct_order as base and delivery-leg dimensions excluded from order-grain metrics; and
+serve the courier app&#x27;s &quot;my deliveries today&quot; screen from a key-value store keyed COURIER#&lt;id&gt; with sort key
+LEG#&lt;ts&gt;, fed by the same event stream, not from the lakehouse.
+</p><h3 id="chapter-4-checklist-155">Chapter 4 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Inmon pays integration cost up front in a 3NF core; Kimball pays it per mart through conformed dimen‐
+sions.
+Hubs hold business keys, links hold relationships, satellites hold historized attributes; nothing else goes
+anywhere else.
+Hash keys remove load-order dependencies, enabling fully parallel insert-only loads.
+A raw vault is unqueryable by humans: PIT, bridge and a presentation layer are mandatory.
+OBT works because columnar pruning and dictionary encoding make width nearly free; it fails when
+history must be restated.
+Nested and repeated fields replace joins when children are only read with their parent.
+Activity schema is strong for funnels, weak for multi-entity dimensional reporting.
+Bronze is raw and replayable, silver is conformed and holds SCD history, gold is consumption-shaped; each
+rebuilds from the layer below.
+The metric layer exists because one KPI gets computed five ways; grain and valid dimensions must be
+metadata, not convention.
+NoSQL modeling is access-pattern-first: enumerate queries, then design keys.
+137</p></section><section id="page-138"><small>Page 138</small><p>Chapter 4. Data Modeling: from Relational Theory to the Lakehouse
+•
+•
+Streaming decomposes into append-only events, compacted state and materialized views, mapping onto
+bronze, silver and gold.
+When asked to design a schema, state the grain before writing a single column.
+138</p></section><footer><a href="../chapter-3-distributed-systems-for-data-engineers/">← Previous chapter</a><a href="../chapter-5-file-formats-and-physical-data-layout/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

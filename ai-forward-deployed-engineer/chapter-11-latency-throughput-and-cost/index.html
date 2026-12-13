@@ -1,0 +1,661 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 11. Latency, Throughput and Cost</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI Forward Deployed Engineer · All chapters</a><h1>Chapter 11. Latency, Throughput and Cost</h1><a href="../../The-AI-Forward-Deployed-Engineer-Interview-Guide.pdf#page=291">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-vocabulary-you-must-use-precisely-339">The vocabulary you must use precisely</a><a href="#where-the-milliseconds-go-340">Where the milliseconds go</a><a href="#prefill-and-decode-are-two-different-machines-341">Prefill and decode are two different machines</a><a href="#the-levers-in-order-of-leverage-342">The levers, in order of leverage</a><a href="#caching-in-depth-343">Caching in depth</a><a href="#speculative-and-parallel-patterns-344">Speculative and parallel patterns</a><a href="#measuring-properly-345">Measuring properly</a><a href="#setting-a-latency-budget-with-the-customer-346">Setting a latency budget with the customer</a><a href="#token-accounting-from-first-principles-347">Token accounting from first principles</a><a href="#a-single-rag-request-itemised-348">A single RAG request, itemised</a><a href="#unit-economics-the-number-a-finance-team-will-accept-349">Unit economics: the number a finance team will accept</a><a href="#where-the-money-actually-goes-350">Where the money actually goes</a><a href="#the-levers-and-roughly-what-each-saves-351">The levers, and roughly what each saves</a><a href="#guardrails-against-runaway-spend-352">Guardrails against runaway spend</a><a href="#attribution-which-customer-is-expensive-and-why-353">Attribution: which customer is expensive, and why</a><a href="#talking-about-cost-with-a-customer-354">Talking about cost with a customer</a><a href="#interview-questions-355">Interview questions</a><a href="#chapter-11-checklist-356">Chapter 11 checklist</a></nav></details></aside><article><section id="page-291"><small>Page 291</small><p>Chapter 11. Latency, Throughput and Cost
+Chapter 11. Latency, Throughput and Cost
+This chapter is about the two numbers a customer will hold you to after the demo lands: how fast the system
+feels and how much it costs to run. This part covers speed — the vocabulary interviewers expect you to use
+precisely, where the milliseconds actually go in a realistic retrieval-augmented generation (RAG) request, the
+prefill and decode regimes that determine which optimisation applies, caching, parallelism, and how to
+measure and budget. It is graded because latency is the most common reason a working pilot fails to convert:
+the answers are correct, the users stop waiting. Forward deployed engineers get asked to fix this on a customer
+call with a trace open, not in a design doc.
+•
+</p><h3 id="the-vocabulary-you-must-use-precisely-339">The vocabulary you must use precisely</h3><p>
+Sloppy language here reads as inexperience. Use these terms exactly.
+•
+•
+•
+•
+Time to first token (TTFT). Wall-clock time from the user&#x27;s action to the first visible character of the
+answer. In a RAG system this includes everything upstream of the model — retrieval, reranking, prompt
+assembly — plus network and prefill. It is not &quot;the model&#x27;s TTFT&quot; unless you say so.
+Inter-token latency (ITL). The gap between successive output tokens once generation is running, typically
+10–40 ms per token for a hosted mid-tier model. Also called time per output token.
+Tokens per second (TPS). The reciprocal of ITL. Two different quantities share the name: per-stream TPS,
+what one user sees, and aggregate TPS across all concurrent streams on a deployment. Batching raises
+aggregate TPS and lowers per-stream TPS. Always say which one you mean.
+Total generation time. Roughly . A 600-token answer at 25 ms per token costs 15
+seconds of decode no matter how good your retrieval is.
+End-to-end request latency. Client action to the last byte the user needs, including retrieval, tool calls,
+guardrails, citation validation, and any post-processing you do after the model finishes.
+The perceptual point: in a streaming interface, users judge speed almost entirely by TTFT and by whether the
+stream stalls. A response that starts in 600 ms and takes 9 seconds to finish feels faster than one that starts in
+3 seconds and finishes in 5, because reading speed is roughly 4–6 tokens per second and a 25 ms ITL outruns
+the reader. Once the stream is faster than reading, further ITL improvements are invisible. That single fact
+reorders your whole optimisation list.
+There is one exception worth naming to the customer early: if the output is not read linearly — a JSON object
+your UI must parse, a table that renders only when complete, a tool call the agent must execute — then
+streaming buys nothing and total generation time is the perceived latency. Reasoning models make this worse,
+because thinking tokens are generated before the first user-visible token.
+Interview probe. Your chat product has p50 TTFT of 900 ms and p50 end-to-end of 7 s. The customer says it
+feels slow. Where do you look first? Strong answer. Ask what &quot;slow&quot; means in their workflow, then split the met‐
+ric. If the interface streams and users read the answer, 900 ms TTFT should not feel slow, so I suspect either the
+tail — check p95 and p99 TTFT, not p50 — or a stall mid-stream from a tool call or guardrail buffering the output. I
+would also check whether the UI actually renders tokens as they arrive or buffers the response and renders once,
+which is the single most common cause of &quot;the model is slow&quot; reports that turn out to be a frontend bug. Red
+flag. Candidate proposes a smaller model before looking at a trace, or optimises p50 when the complaint is
+almost certainly tail behaviour.
+291</p></section><section id="page-292"><small>Page 292</small><p>Chapter 11. Latency, Throughput and Cost
+</p><h3 id="where-the-milliseconds-go-340">Where the milliseconds go</h3><p>
+Here is a concrete budget for an enterprise RAG assistant: hosted mid-tier model, hybrid vector search over a
+few million chunks, a cross-encoder reranker, roughly 6,000 input tokens and 400 output tokens. Your
+numbers will differ; the shape rarely does.
+Request handling and
+auth 15 ms
+Query rewrite small
+model 350 ms
+Embed query 40 ms
+Vector search top 50 35
+ms
+Rerank 50 to 8 180 ms
+Prompt assembly 20 ms
+Provider queue and
+network 60 ms
+Prefill 6k input tokens
+400 ms
+First token at about
+1100 ms
+Decode 400 tokens 7300
+ms
+Validate citations and
+finalise 120 ms
+Figure 11.1 — Where the milliseconds go
+292</p></section><section id="page-293"><small>Page 293</small><p>Chapter 11. Latency, Throughput and Cost
+Span p50 p95 In TTFT Attack it?
+Request handling, auth, tenant lookup 15 ms 40 ms yes No. Noise.
+Query rewrite via small model call 350 ms 1,100 ms yes Yes. Biggest cheap win.
+Embed rewritten query 40 ms 120 ms yes Yes, via cache.
+Vector search, top 50 35 ms 210 ms yes Only if p95 is index pressure.
+Rerank 50 candidates to 8 180 ms 400 ms yes Yes. Cut candidates.
+Prompt assembly and token counting 20 ms 45 ms yes No.
+Provider queue and network 60 ms 500 ms yes Partly. Region, retries.
+Prefill of 6,000 input tokens 400 ms 700 ms yes Yes. Prompt caching.
+TTFT total 1,100 ms 3,100 ms— —
+Decode, 400 tokens at ~55 TPS 7,300 ms 11,000 ms no Yes. Shorten output.
+Post-processing and validation 120 ms 300 ms no Yes. Stream it.
+End-to-end 8.5 s 14.4 s— —
+Read the table as an interviewer would. Decode dominates end-to-end and is invisible to a reading user. TTFT
+is dominated by two items: the query-rewrite model call and prefill. Vector search — the thing engineers
+instinctively tune — is 3% of TTFT at p50. If you spend a week making the index 40% faster you will have
+bought 14 ms, and nobody will notice. If you delete the query-rewrite hop for the 70% of queries that do not
+need it, you buy 350 ms off TTFT immediately.
+The p95 column matters more than the p50 column. Note that p95 TTFT is nearly 3x p50, driven mostly by
+the rewrite call and provider queueing. End-to-end p95 latency is not the sum of per-span p95s — spans do
+not spike together — but it is a useful worst case for the timeout you set.
+</p><h3 id="prefill-and-decode-are-two-different-machines-341">Prefill and decode are two different machines</h3><p>
+Every autoregressive generation has two phases with opposite bottlenecks, and confusing them produces
+useless optimisation.
+Prefill processes all input tokens in one forward pass. It is compute-bound: the GPU does large matrix multi‐
+plications and saturates its floating-point units. Cost scales with input length, roughly linearly in practice for
+the sequence lengths you care about, and it happens once. Prefill is what makes TTFT sensitive to prompt size.
+Decode generates one token at a time. Each step reads the entire set of model weights and the growing key-
+value cache from memory to produce a single token, so it is memory-bandwidth-bound and the arithmetic
+units sit mostly idle. Cost scales with output length. Decode is what makes total generation time sensitive to
+answer length.
+293</p></section><section id="page-294"><small>Page 294</small><p>Chapter 11. Latency, Throughput and Cost
+Prefill Decode
+Bottleneck Compute Memory bandwidth
+Scales with Input tokens Output tokens
+Affects TTFT Total generation time
+Batching
+helps
+Modestly A lot, for aggregate throughput
+Your levers Shorter prompts, prompt caching, fewer
+retrieved chunks
+Shorter answers, structured output, smaller model, parallel
+sub-answers
+The practical consequence: adding 4,000 tokens of retrieved context might add 250 ms to TTFT, while asking
+the model to &quot;explain your reasoning first&quot; might add 300 tokens of output and 6 seconds to total time. Input
+is cheap in time; output is expensive. Candidates routinely have this backwards.
+Interview probe. You enabled provider prompt caching and TTFT dropped 30%, but users say it feels the same.
+Why? Strong answer. Prompt caching only removes prefill work, so it only moves TTFT — end-to-end is still
+dominated by decoding several hundred output tokens, which caching does not touch. If TTFT was already under
+a second and the interface streams, a 300 ms improvement is below the perception threshold. To change the felt
+experience I would attack output length instead: instruct a length limit, move the long-form part behind an expand
+action, or split the answer so the useful first paragraph is generated first. Red flag. Candidate believes prompt
+caching speeds up generation, or cannot say which phase a given optimisation targets.
+</p><h3 id="the-levers-in-order-of-leverage-342">The levers, in order of leverage</h3><p>
+Work down this list. Do not skip to model swaps.
+1. Stream everything. Server-sent events from the model, through your gateway, to the UI. The common
+failure is a middlebox or a validation step that buffers. If you must validate the output, validate incrementally
+or validate a copy while streaming the original, and be prepared to retract.
+2. Shrink the output. The highest-leverage change in most systems. Give an explicit budget in the system
+prompt (&quot;answer in at most 120 words&quot;), set max_tokens as a hard stop, and use structured output so the
+model emits fields rather than prose scaffolding. Moving from a 500-token essay to a 150-token answer plus
+citations removes ~6 s at 55 TPS. Structured output also lets the UI render fields as they arrive.
+3. Shrink the input. Retrieve 8 well-reranked chunks instead of 20 mediocre ones. Strip boilerplate headers
+and footers from chunks at index time, not request time. Drop conversation turns beyond what the task needs.
+This buys prefill time and, as Chapter 6 covers, usually improves answer quality too.
+4. Cache the stable prefix. See below.
+5. Parallelise independent work. Retrieval and an intent classifier do not depend on each other. Multiple tool
+calls with no data dependency should be issued concurrently. This is ordinary async engineering and it is
+where most candidates leave 400 ms on the floor.
+294</p></section><section id="page-295"><small>Page 295</small><p>Chapter 11. Latency, Throughput and Cost
+Incoming query
+Embed and vector search
+Load user profile and
+entitlements
+Rerank
+Intent classifier small
+model
+Assemble prompt
+Stream answer
+Figure 11.2 — The levers, in order of leverage
+6. Use a smaller or faster model for subtasks. Query rewriting, intent classification, and routing do not need
+a frontier model. A small fast model turns a 350 ms hop into an 80 ms hop.
+7. Cascade. Route the common, easy case to the cheap fast path and escalate only when a confidence signal or
+a classifier says so. Measure the escalation rate; a cascade that escalates 60% of traffic is two calls, not one.
+8. Precompute. Anything not dependent on the live request belongs offline: embeddings, document summar‐
+ies, entity extraction, per-tenant glossaries, the static portion of the system prompt.
+import asyncio
+import os
+from dataclasses import dataclass
+from anthropic import AsyncAnthropic
+client = AsyncAnthropic()
+ANSWER_MODEL= os.environ[&quot;ANSWER_MODEL&quot;] ROUTER_MODEL= os.environ[&quot;ROUTER_MODEL&quot;] # small, fast
+# set per environment, never hardcode
+@dataclass(slots=True)
+class RetrievalResult:
+chunks: list[str]
+latency_ms: float
+async def answer(query: str, tenant_id: str, policy_prefix: str):
+# Independent work runs concurrently: two of three spans become free.
+retrieval_task= asyncio.create_task(retrieve(query, tenant_id))
+intent_task= asyncio.create_task(classify_intent(query))
+profile_task= asyncio.create_task(load_profile(tenant_id))
+295</p></section><section id="page-296"><small>Page 296</small><p>Chapter 11. Latency, Throughput and Cost
+retrieval, intent, profile= await asyncio.gather(
+retrieval_task, intent_task, profile_task
+)
+async with client.messages.stream(
+model=ANSWER_MODEL,
+max_tokens=400, system=[
+{
+# hard stop on decode time
+# Stable across every request for this tenant -&gt; cacheable prefix.
+&quot;type&quot;: &quot;text&quot;,
+&quot;text&quot;: policy_prefix,
+&quot;cache_control&quot;: {&quot;type&quot;: &quot;ephemeral&quot;},
+},
+# Volatile suffix must come after the cache breakpoint.
+{&quot;type&quot;: &quot;text&quot;, &quot;text&quot;: f&quot;User role: {profile.role}. Intent: {intent}.&quot;},
+],
+messages=[
+{
+&quot;role&quot;: &quot;user&quot;,
+&quot;content&quot;: f&quot;&lt;context&gt;\n{chr(10).join(retrieval.chunks)}\n&lt;/context&gt;\n\n{query}&quot;
+,
+}
+],
+) as stream:
+async for text in stream.text_stream:
+yield text
+The ordering in that system list is the whole trick: everything invariant goes before the cache breakpoint,
+everything per-request goes after it. Put the timestamp or the user&#x27;s name at the top of your system prompt
+and your cache hit rate goes to zero.
+</p><h3 id="caching-in-depth-343">Caching in depth</h3><p>
+Caching is where the arithmetic matters, because hit rate multiplies everything.
+Exact-match response caching. Hash the normalised request, store the response. Hit rates on free-text
+natural language are low — typically low single digits for open chat, because users phrase things differently
+every time. It is nearly free to implement, so do it, but do not build a plan around it.
+Normalised-key caching. Lowercase, strip punctuation and stopwords, sort filter parameters, canonicalise the
+tenant and locale. On a narrow internal assistant with templated questions (&quot;what is the PTO policy in
+Ireland&quot;) this can lift a 3% hit rate to 15–25%. Measure it before promising it.
+Provider prompt caching. The provider keeps the key-value cache for a prefix you mark, so subsequent
+requests skip prefill for the matched portion. Typical effect: a large reduction in the prefill component of TTFT
+and a substantial discount on cached input tokens. It requires a byte-identical prefix, so structure the prompt
+as: static instructions, then tenant policy, then tool definitions, then retrieved context, then the user turn. Hit
+rates of 80–95% are realistic for a fixed system prompt with a short time-to-live; expect misses after idle
+periods and after any deploy that edits the prompt.
+Embedding caching. Query embeddings are deterministic for a given model and text. Cache on
+sha256(model_id + normalised_text). Hit rates of 20–40% on repeated queries, and near 100% on docu‐
+ment re-indexing runs, which is where it saves real money.
+Retrieval result caching. Cache the reranked chunk IDs keyed by normalised query plus tenant plus a corpus
+version stamp. This skips search and rerank — around 215 ms in the budget above. The corpus version stamp
+is mandatory; a stale retrieval cache serves deleted documents, which is a security incident, not a performance
+regression.
+296</p></section><section id="page-297"><small>Page 297</small><p>Chapter 11. Latency, Throughput and Cost
+Semantic caching. Embed the query, look for a stored query within a cosine similarity threshold, return its
+answer. This is the one with teeth. At a 0.95 threshold you might see 15–30% hit rate on a support workload.
+The arithmetic that matters is the wrong-answer arithmetic: 1,000,000 requests per month, 20% hit rate is
+200,000 served from cache; if 3% of those hits are semantically different questions that the threshold
+accepted, that is 6,000 confidently wrong answers a month, all of them invisible to your model-quality evals
+because the model never ran. Mitigations: raise the threshold, scope the cache per tenant and per user role,
+exclude anything with numbers, dates, names or entitlements in the query, set a short time-to-live, and sample
+cache hits into an LLM-as-judge check offline.
+Cache Typical hit rate Saves Main risk
+Exact response 2–8% Everything Staleness
+Normalised key 15–25% on narrow domains Everything Over-normalising loses meaning
+Provider prompt cache 80–95% with stable prefix Prefill only Prefix drift silently disables it
+Embedding 20–40% live, ~100% on re-index 40 ms and API cost Model version change
+Retrieval result 10–20% Search plus rerank Serving deleted or unauthorised docs
+Semantic 15–30% Everything Wrong answers on near-miss queries
+Interview probe. How would you detect that a semantic cache is returning wrong answers? Strong answer. Off‐
+line, log every hit with the incoming query, the matched query, the similarity score and the served answer, then
+sample and judge whether the answers were actually appropriate — this gives a false-hit rate per similarity
+bucket, which is how you pick the threshold empirically instead of guessing 0.95. Online, watch for divergence in
+behavioural signals between cache-hit and cache-miss traffic: thumbs-down rate, immediate rephrase rate, escal‐
+ation to human support. A cache hit should look statistically like a miss; if hits are rephrased twice as often, the
+cache is lying. Red flag. Candidate treats the similarity threshold as a fixed constant, or ships semantic caching
+on a workload where answers depend on user entitlements.
+</p><h3 id="speculative-and-parallel-patterns-344">Speculative and parallel patterns</h3><p>
+Two patterns buy time by doing work before you know you need it.
+Start generation before retrieval completes. Safe only when the opening of the answer does not depend on
+retrieved content — an acknowledgement turn, a plan, or a structured preamble. In an agentic loop you can
+begin the reasoning step against the query alone and inject context at the next turn. Do not stream a
+substantive claim that retrieval might contradict; retracting streamed text is worse than waiting.
+Prefetch the likely next step. In a multi-step workflow, when step 2 is predictable from step 1 with high
+probability, kick it off speculatively. If the user is reviewing a contract clause, prefetch retrieval for the adjacent
+clauses. Cost is wasted calls on the mispredictions; the trade is worth it when the prediction is right more than
+about 60% of the time and the wasted call is cheap. Track the waste ratio explicitly — this is where speed
+optimisations quietly become cost problems, which part b picks up.
+</p><h3 id="measuring-properly-345">Measuring properly</h3><p>
+Three rules.
+Percentiles, not averages. Report p50, p95, p99 for TTFT and end-to-end separately. An average hides the tail
+entirely, and the tail is what the customer&#x27;s loudest user experiences. Publish histograms if you can.
+297</p></section><section id="page-298"><small>Page 298</small><p>Chapter 11. Latency, Throughput and Cost
+Measure at the edge. Instrument at the client or the outermost gateway, not around the model call. The
+model call is the part you did not write; the 400 ms of buffering in your reverse proxy and the 200 ms your
+frontend spends before it renders the first chunk are the parts you did. Emit a client-side TTFT event from the
+browser.
+Attribute with a trace. One trace per request, one span per item in the budget table, with token counts,
+cache-hit flags and model identifiers as span attributes. Then you can answer &quot;which span regressed&quot; in one
+query rather than by bisecting a deploy.
+import time
+from contextlib import contextmanager
+from opentelemetry import trace
+tracer = trace.get_tracer(&quot;rag.pipeline&quot;)
+@contextmanager
+def span(name: str, **attributes: str | int | float | bool):
+with tracer.start_as_current_span(name) as s:
+started = time.perf_counter()
+try:
+yield s
+finally:
+s.set_attribute(&quot;duration_ms&quot;, (time.perf_counter() - started) * 1000)
+for key, value in attributes.items():
+s.set_attribute(key, value)
+with span(&quot;rerank&quot;, candidates=50, kept=8, model=&quot;cross-encoder-v2&quot;):
+ranked = reranker.rank(query, candidates)[:8]
+Record TTFT as an explicit event on the root span the moment the first byte reaches the client, not when the
+provider SDK yields its first chunk.
+</p><h3 id="setting-a-latency-budget-with-the-customer-346">Setting a latency budget with the customer</h3><p>
+Do this in the first design session, before anyone has an opinion to defend. Ask what the user is doing while
+they wait and what they would do instead. A support agent with a customer on the phone has a hard 2 s TTFT
+ceiling. A lawyer reviewing a 40-page contract will tolerate 30 s if there is a progress indicator that names the
+step. A nightly batch job has no latency requirement at all and should be optimised purely for throughput and
+cost.
+Write the budget as a table with a p95 target per span, agreed in the statement of work, and put it in the same
+document as the quality targets — because every latency lever trades against quality, and the customer needs
+to make that trade knowingly rather than discovering it in week six.
+Interview probe. The customer demands sub-second responses for a workflow that currently takes 8 seconds.
+How do you handle the conversation? Strong answer. I would not promise it or refuse it. I would show the budget
+table, point out that decode of a 400-token answer is 7 of the 8 seconds and is a physical property of generating
+that many tokens, then reframe: sub-second TTFT is achievable, and I can demonstrate it this week. If they
+genuinely need the complete answer in under a second, the answer has to get shorter — a 60-token summary
+with an expandable detail view — and I would prototype both and let their users choose. Then I would agree p95
+TTFT as the contractual metric, because that is the one their users actually feel. Red flag. Candidate agrees to
+the number in the room, or lectures the customer about how LLMs work without offering a design that gets close.
+298</p></section><section id="page-299"><small>Page 299</small><p>Chapter 11. Latency, Throughput and Cost
+</p><h3 id="token-accounting-from-first-principles-347">Token accounting from first principles</h3><p>
+Every bill you will ever defend is built from four counters, and you should be able to name them without look‐
+ing:
+•
+Input tokens — everything you send: system prompt, tool schemas, retrieved chunks, conversation history,
+•
+•
+•
+the user&#x27;s message.
+Output tokens — everything the model generates, including tool call arguments.
+Cached input tokens — input that the provider has seen recently and can read from a prefix cache, billed
+at a large discount, typically on the order of one tenth of the normal input price. Writing to the cache
+usually costs slightly more than a normal input token, so caching is a bet that the prefix will be reused
+before it expires.
+Reasoning tokens — on reasoning models, the tokens spent thinking before the visible answer. They are
+billed as output. They are usually invisible in your logs unless you ask for the usage field, which is exactly
+how teams get surprised.
+The single structural fact that drives every optimisation decision: output is several times the price of input,
+commonly in the range of three to five times on the same model, and cached input is roughly a tenth of
+uncached input. So the price of one output token can be forty to fifty times the price of one cached input
+token. That asymmetry means a 6,000-token prompt is often cheaper than a 300-token answer, and it explains
+why &quot;shorten the prompt&quot; is frequently the wrong first move while &quot;stop the model rambling&quot; is frequently the
+right one.
+Because published prices change monthly, this chapter does the arithmetic in a variable. Let
+and use the ratios above: output , cached input read , cache write table before you quote anyone; the method survives the price changes, the numbers do not.
+. Look up today&#x27;s real
+</p><h3 id="a-single-rag-request-itemised-348">A single RAG request, itemised</h3><p>
+A mid-sized enterprise assistant: retrieval over a policy corpus, one model call, a small guardrail classifier in
+front, conversation memory of the last few turns.
+299</p></section><section id="page-300"><small>Page 300</small><p>Chapter 11. Latency, Throughput and Cost
+Component Tokens Rate Cost in units of
+System prompt and persona 1,200 input 0.00120
+Tool schemas, six tools 800 input 0.00080
+Retrieved chunks, eight at 500 tokens 4,000 input 0.00400
+Conversation history, three turns 1,400 input 0.00140
+User question 60 input 0.00006
+Input subtotal 7,460 0.00746
+Answer with citations 350 output at 0.00175
+Query embedding 60 embedding, negligible ~0.00001
+Reranker over 40 candidates — hosted reranker ~0.00030
+Safety classifier, small model 500 in / 5 out ~ 0.00003
+Total per request ≈ 0.00955
+So one request costs roughly $0.0096c$. Now scale it. Ten thousand licensed users, 30 percent daily active,
+four requests each on a working day, 21 working days:
+Read that as: the monthly model bill is about 2,400 times the price of a million input tokens. If your provider&#x27;s
+table says three currency units per million input tokens — an illustrative placeholder, not a quote — the bill is
+roughly 7,200 per month, or about 0.72 per active user per month. If the table says ten, it is 24,000 per
+month. Doing it this way means when the price sheet moves you change one number, not the model.
+Two sanity checks before you show anyone. First, does the token count come from a tokeniser or from your
+imagination? Count real prompts with the provider&#x27;s token counting endpoint or tiktoken-equivalent, on ten
+real examples, and take the 50th and 90th percentile. Second, is the request count from product analytics or
+from a slide? &quot;Four requests per active user per day&quot; is the assumption most likely to be wrong by a factor of
+three, in either direction.
+Interview probe. Your RAG cost estimate is 60 percent input tokens. Where do you look first to cut it, and what
+do you deliberately not cut? Strong answer. First look at what repeats identically on every request — system
+prompt and tool schemas here, 2,000 tokens — and move it behind a prompt cache, which takes that block to
+roughly a tenth of its cost with no behaviour change. Then look at retrieval: eight chunks at 500 tokens is 4,000
+tokens, and if the eval shows five chunks holds answer quality, that is a 1,500-token saving per request. What I do
+not cut blind is retrieved context, because that is the lever most likely to trade cost against correctness, so any
+reduction ships behind the golden set from Chapter 7. Red flag. Candidate proposes switching to a cheaper
+model as the first and only lever, without measuring which component dominates and without an eval to catch the
+quality drop.
+</p><h3 id="unit-economics-the-number-a-finance-team-will-accept-349">Unit economics: the number a finance team will accept</h3><p>
+Cost per request is an engineering metric. It is not the number a customer signs off. Senior engineers translate
+up the stack until they hit a unit the business already budgets for:
+300</p></section><section id="page-301"><small>Page 301</small><p>Chapter 11. Latency, Throughput and Cost
+Unit Who cares How you compute it
+Cost per request You, for regression
+tracking
+Ledger sum divided by request count
+Cost per conversation Product Requests per session times cost per request; sessions have long tails
+Cost per resolved ticket Support leadership Total monthly spend divided by tickets fully contained, not by tickets
+touched
+Cost per document pro‐
+cessed
+Operations Includes retries, OCR, chunking, embedding, and human review of low-
+confidence output
+Cost per active user per
+month
+Finance and procure‐
+ment
+Monthly spend divided by monthly active users; compares directly to the
+seat price
+The per-outcome number is the one that wins the argument, because it can be compared with the human cost
+of the same outcome. Take deflection: 100,000 support conversations a month, 40 percent fully contained by
+the assistant, average five model calls per conversation.
+Notice what that division does: the 60 percent that escalate still cost tokens, and their cost lands on the
+contained ones. If containment drops from 40 to 25 percent, cost per resolved ticket goes up by 60 percent
+while your cost per request does not move at all. That is the number to instrument, and it is the number that
+makes the business case, because the customer already knows their loaded cost per human-handled ticket. Do
+not guess it. Ask: &quot;What does a tier-one ticket cost you fully loaded, including tooling and supervision?&quot; Every
+support organisation has that number, usually in the single-digit-to-low-double-digit currency range, and once
+it is on the table the comparison writes itself.
+</p><h3 id="where-the-money-actually-goes-350">Where the money actually goes</h3><p>
+The itemised model above is the happy path. Real bills are dominated by things nobody put on the slide.
+•
+The system prompt multiplied by every request. A 4,000-token prompt that grew by accretion, sent
+250,000 times a month, is a million tokens of pure repetition per thousand requests. Uncached, this single
+item can be a third of the bill.
+•
+•
+•
+•
+•
+Retrieval stuffing. Top-k of 20 because someone set it during a demo and never revisited it. Chunks are
+the largest and most elastic input component, and beyond about five to eight well-reranked chunks most
+systems gain nothing measurable.
+Agent step explosion. An agent that averages eleven steps on a task solvable in four costs nearly three
+times as much, and each step carries the full accumulated transcript, so cost grows superlinearly in steps,
+not linearly.
+Reasoning tokens on tasks that do not need reasoning. Extended thinking on a routing classification
+can generate more hidden output tokens than the visible answer, at output prices.
+Retries on a flaky tool. A tool with a 10 percent timeout rate, retried twice, adds roughly 20 percent to
+every call path that touches it, and each retry replays the whole context.
+The eval suite. A golden set of 400 cases running the frontier model on every commit, forty commits a day,
+is 16,000 extra requests a day — often larger than production.
+301</p></section><section id="page-302"><small>Page 302</small><p>•
+Chapter 11. Latency, Throughput and Cost
+Re-embedding after a model change. Swapping embedding models means re-embedding the entire cor‐
+pus. Ten million chunks is a one-off but real line item, and it recurs every time someone upgrades.
+</p><h3 id="the-levers-and-roughly-what-each-saves-351">The levers, and roughly what each saves</h3><p>
+Lever Typical saving Cost of using it
+Prompt cache the static prefix 60–90 percent of the cached
+block
+Prefix must be byte-stable; cache writes cost
+more
+Trim system prompt and tool schemas 5–20 percent of input Regression risk; needs eval
+Tighter retrieval, better reranking 30–60 percent of chunk tokens Recall loss if reranker is weak
+Route easy traffic to a small model 40–80 percent on routed share Router errors; needs a confidence path back up
+Small model for classification and extrac‐
+tion
+80–95 percent on those sub‐
+tasks
+Extra eval surface per subtask
+Batch API for non-interactive work Commonly around half Latency measured in hours
+Cap max_tokens, instruct brevity 20–50 percent of output Truncation if capped too hard
+Deduplicate identical requests Equal to the duplicate rate Staleness; needs correct cache key
+Cap agent steps Proportional to steps removed Some hard tasks fail instead of costing more
+Two comments on this table. Model cascading is the highest-leverage item and the most over-claimed: the
+saving is real only if the escalation rate stays low, so quote it as &quot;80 percent of traffic at a tenth of the price, 20
+percent unchanged&quot;, which is about a 70 percent reduction, and instrument the escalation rate as a first-class
+metric. And output length control is underrated: because output is priced at roughly , cutting an answer
+from 800 to 350 tokens saves more than deleting 2,000 input tokens.
+302</p></section><section id="page-303"><small>Page 303</small><p>Chapter 11. Latency, Throughput and Cost
+Incoming request
+Dedup cache on
+normalised input
+Budget check per user
+and tenant
+Router picks model tier
+Retrieval with top k cap
+Prompt cache on static
+prefix
+Model call with max
+tokens cap
+Agent step counter and
+stop rule
+Usage ledger tagged by
+tenant and feature
+Daily cost report and
+anomaly alert
+Kill switch
+Figure 11.3 — The levers, and roughly what each saves
+</p><h3 id="guardrails-against-runaway-spend-352">Guardrails against runaway spend</h3><p>
+Every team that runs LLMs in production eventually has the same night. Ours was an agent whose search tool
+started returning an error string that the model interpreted as &quot;try a different query&quot;. No step cap. It looped for
+six hours across a few hundred concurrent sessions and spent a month&#x27;s budget before the morning. Nobody
+was paged, because there was no alert on spend — only on errors, and technically nothing was erroring.
+Four controls, all cheap, all worth building before launch.
+303</p></section><section id="page-304"><small>Page 304</small><p>Chapter 11. Latency, Throughput and Cost
+from dataclasses import dataclass
+from datetime import date
+CACHED_READ_RATIO= 0.1
+OUTPUT_RATIO= 5.0
+@dataclass(frozen=True)
+class Usage:
+input_tokens: int
+output_tokens: int
+cache_read_input_tokens: int = 0
+cache_creation_input_tokens: int = 0
+def cost_in_units(usage: Usage) -&gt; float:
+&quot;&quot;&quot;Cost in units of c, the price per million input tokens.&quot;&quot;&quot;
+billable = (
+usage.input_tokens
++ usage.cache_read_input_tokens * CACHED_READ_RATIO
++ usage.cache_creation_input_tokens * 1.25
++ usage.output_tokens * OUTPUT_RATIO
+)
+return billable / 1_000_000
+class BudgetExceeded(Exception):
+pass
+class SpendGuard:
+def __init__(self, ledger, limits: dict[str, float]) -&gt; None:
+self.ledger= ledger
+self.limits = limits # keys: per_request, per_user_day, per_tenant_day, global_day
+def preflight(self, tenant_id: str, user_id: str, estimated: float) -&gt; None:
+if self.ledger.kill_switch_engaged(tenant_id):
+raise BudgetExceeded(f&quot;kill switch engaged for tenant {tenant_id}&quot;)
+if estimated &gt; self.limits[&quot;per_request&quot;]:
+raise BudgetExceeded(f&quot;request estimate {estimated:.5f} over per-request cap&quot;)
+today= date.today()
+checks = [
+(&quot;per_user_day&quot;, self.ledger.spend(today, user_id=user_id)),
+(&quot;per_tenant_day&quot;, self.ledger.spend(today, tenant_id=tenant_id)),
+(&quot;global_day&quot;, self.ledger.spend(today)),
+]
+for key, spent in checks:
+if spent + estimated &gt; self.limits[key]:
+raise BudgetExceeded(f&quot;{key} budget exhausted: {spent:.2f}&quot;)
+•
+•
+•
+•
+Per-request cap. Estimate before you call, from prompt length and max_tokens. Refuse absurd requests
+rather than discovering them on the invoice.
+Per-user and per-tenant daily budgets. These catch the scripted client and the one enthusiastic power
+user. Degrade rather than hard-fail where you can: drop to the small model, shrink top-k, disable the agent
+loop.
+Global daily budget with a kill switch. A flag any on-call engineer can flip without a deploy. Test it in a
+game day; an untested kill switch is a comment.
+Anomaly alerting on spend rate, not just total. Alert when the hourly burn exceeds three times the trail‐
+ing seven-day median for that hour of day. Absolute thresholds fire late; rate thresholds fire in minutes.
+304</p></section><section id="page-305"><small>Page 305</small><p>Chapter 11. Latency, Throughput and Cost
+Interview probe. How do you stop an agentic loop from spending unbounded money, given that you cannot
+predict how many steps a task needs? Strong answer. Three independent limits, because any single one can be
+defeated. A hard step cap with a graceful terminal message, a cumulative token budget for the session checked
+before each step, and a wall-clock deadline. Plus a no-progress detector: if two consecutive steps produce the
+same tool call with the same arguments, stop, because that is the loop signature. The budget check is the
+important one, since ten cheap steps and three enormous ones cost the same and only the token budget sees
+both. Red flag. Candidate relies solely on max_iterations in the framework and has never considered that con‐
+text grows with each step, so late steps cost far more than early ones.
+</p><h3 id="attribution-which-customer-is-expensive-and-why-353">Attribution: which customer is expensive, and why</h3><p>
+You cannot manage a bill you cannot slice. Tag every model call at the point of the call — not in a wrapper
+someone can bypass — with tenant, feature, user, model, environment, and a request identifier that links to
+the trace. Providers offer metadata fields for this, but the durable record is your own ledger row, written
+whether the call succeeded, failed or was retried.
+SELECT
+tenant_id,
+feature,
+COUNT(*) AS calls,
+SUM(input_tokens + cache_read_tokens) AS input_tokens,
+SUM(output_tokens) AS output_tokens,
+ROUND(SUM(cost_units), 2) AS cost_units,
+ROUND(SUM(cost_units) / NULLIF(COUNT(DISTINCT conversation_id), 0), 5)
+AS cost_per_conversation
+FROM llm_usage
+WHERE ts &gt;= CURRENT_DATE - INTERVAL &#x27;1 day&#x27;
+GROUP BY tenant_id, feature
+ORDER BY cost_units DESC
+LIMIT 20;
+Ship the daily report in week one, before anyone asks for it. It takes an afternoon then and a fortnight later,
+when the ledger has gaps and half the calls are untagged. The report should answer, without a query: which
+tenants and features dominate, what the cost per conversation is by tenant, the cache hit rate, the escalation
+rate from the small model to the large one, and yesterday&#x27;s biggest single request. The last one is a surprisingly
+good bug detector.
+</p><h3 id="talking-about-cost-with-a-customer-354">Talking about cost with a customer</h3><p>
+Never give a point estimate. Give a range with the assumptions visible, because the range is honest and the
+assumptions are what you will renegotiate later.
+The structure that works: &quot;For 10,000 licensed users at 30 percent daily active and four questions each, the
+model spend lands between X and 3X per month. The low end assumes prompt caching on the shared prefix,
+five retrieved chunks, and short answers. The high end assumes no caching, long documents in context, and
+the agent taking multiple tool calls per question. What moves it up: longer documents, more concurrent tools,
+and users pasting large files. What you control: how much history we retain per conversation, whether we cite
+full passages or summaries, and whether overnight batch work is acceptable for reporting. If the pilot shows
+the number is too high, the first three things I would do are turn on caching for the shared prefix, cut retrieval
+depth with an eval to prove quality holds, and route the easy 70 percent of traffic to a smaller model —
+together those typically take 40 to 60 percent out, and I would show you the measurement before and after.&quot;
+305</p></section><section id="page-306"><small>Page 306</small><p>Chapter 11. Latency, Throughput and Cost
+That paragraph does four things at once: bounds the number, names the drivers, gives the customer agency,
+and pre-commits a remediation plan. In an interview, &quot;how much will this cost at ten thousand users?&quot; is not a
+request for a number — it is a request for that structure. Say the model out loud, state your assumptions, do
+the multiplication in the air, and finish with what you would measure in the pilot to replace each assumption.
+Interview probe. A customer says your estimate is three times their budget. What do you do? Strong answer.
+Find out which assumption is wrong before touching the architecture. Usually it is requests per active user or
+output length, both measurable in a two-week pilot. Then work the levers in order of quality risk: caching and
+output caps first because they are near-free, retrieval depth and routing next behind the golden set, and only then
+discuss scope — fewer features, batch instead of interactive, or a narrower user group. I would also check
+whether the comparison is right: if this replaces work that costs them ten times more per outcome, the
+conversation is about payback period, not about the token bill. Red flag. Candidate immediately promises a
+cheaper model and a lower price without measuring anything, or argues that cost does not matter because prices
+always fall.
+</p><h3 id="interview-questions-355">Interview questions</h3><p>
+Q. Why is output token price the thing that changes your optimisation strategy?
+Because output is typically three to five times the input price and cached input is roughly a tenth, one output
+token can cost forty to fifty times a cached input token. So verbose answers, chatty tool arguments and
+reasoning tokens dominate faster than large prompts. Cap max_tokens, instruct the model to be brief, prefer
+structured output over prose, and only then start trimming context.
+Q. Walk me through estimating monthly cost for a RAG assistant.
+Count tokens per request from real prompts, split into static prefix, retrieved context, history, question and
+answer. Price each at the current input, cached-input and output rates. Multiply by requests per active user per
+day, by active users, by working days. State the two assumptions most likely to be wrong — requests per user
+and output length — and say what you would measure in the pilot to replace them. Present a range, not a
+point.
+Q. When is prompt caching not worth it?
+When the prefix is not byte-stable, so you pay the write premium and get no reads: anything that injects a
+timestamp, a user name or freshly reranked chunks near the top of the prompt. Also when traffic is sparse
+enough that the cache expires between requests. Fix the first by ordering the prompt static-to-dynamic;
+measure cache hit rate as a first-class metric.
+Q. How do you decide which requests go to the small model?
+Classify on features you have before the call: query length, whether retrieval returned a confident top hit,
+whether tools are needed, and the tenant&#x27;s risk tier. Run both models on the golden set to find the traffic slice
+where the small model matches within your quality bar, route only that slice, and add an escalation path
+where a low-confidence answer is retried on the large model. Track escalation rate — if it drifts above roughly
+20 to 25 percent, the saving evaporates.
+Q. What is cost per resolved ticket and why use it?
+Total spend divided by the tickets fully handled without a human, not by tickets touched. It absorbs the cost of
+failed attempts, so it moves when containment drops even if per-request cost is flat, and it compares directly
+with the customer&#x27;s loaded cost per human-handled ticket, which is the actual business case.
+Q. Your bill doubled overnight with flat traffic. How do you find out why?
+306</p></section><section id="page-307"><small>Page 307</small><p>Chapter 11. Latency, Throughput and Cost
+Slice the ledger by tenant, feature and model for yesterday against the trailing week. Doubling with flat
+request counts means tokens per request rose: check cache hit rate first, then average output tokens, then
+agent steps per session, then retrieval depth. Common causes are a prompt edit that broke prefix stability, a
+deploy that raised top-k, or a tool starting to fail and triggering retries.
+Q. How do you budget for evals?
+Treat the eval suite as a production workload with its own tag and budget. Run a small smoke set on every
+commit with a cheap model, the full golden set nightly, and the frontier-model judge only on release candid‐
+ates. Cache judge results keyed by output hash so unchanged behaviour is not re-judged.
+Q. What would you put in place on day one that most teams add after their first incident?
+A usage ledger with tenant, feature and user tags on every call; a daily cost report; per-user and per-tenant
+daily budgets; and a tested kill switch. All four cost less than a day of work before launch and are painful to
+retrofit.
+</p><h3 id="chapter-11-checklist-356">Chapter 11 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Know the four counters: input, output, cached input, reasoning tokens, and that output is roughly three to
+five times input while cached input is roughly a tenth.
+Be able to itemise one request&#x27;s tokens and multiply to a monthly figure out loud, in variables, without a
+price sheet.
+Quote unit economics, not token counts: cost per resolved ticket, per document, per active user per month.
+Compare against the customer&#x27;s loaded human cost for the same outcome; ask them for that number.
+The usual money sinks: uncached system prompt, top-k of twenty, agent step explosion, reasoning on
+trivial tasks, tool retries, eval suites, re-embedding.
+Rank levers by quality risk: caching and output caps first, retrieval and routing behind the golden set,
+scope last.
+Cascading saves real money only while the escalation rate stays low, so instrument it.
+Three independent agent limits: step cap, cumulative token budget, wall-clock deadline, plus a no-progress
+detector.
+Budgets at per-request, per-user, per-tenant and per-day scope, with a kill switch you have actually tested.
+Alert on burn rate against the trailing median, not on an absolute monthly threshold.
+Tag every call with tenant, feature and user at the call site; build the daily cost report before anyone asks.
+Answer &quot;what does it cost at ten thousand users&quot; with a range, visible assumptions, the drivers, and a
+remediation plan.
+307</p></section><footer><a href="../chapter-10-llm-application-architecture/">← Previous chapter</a><a href="../chapter-12-reliability-observability-and-safety-in-production/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

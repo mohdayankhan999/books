@@ -1,0 +1,1045 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 20. Data and Feature Infrastructure</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 20. Data and Feature Infrastructure</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=487">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-data-centric-argument-stated-as-an-experiment-596">The data-centric argument, stated as an experiment</a><a href="#from-raw-event-to-training-example-597">From raw event to training example</a><a href="#label-sources-ranked-by-reliability-598">Label sources ranked by reliability</a><a href="#the-label-delay-problem-599">The label delay problem</a><a href="#human-annotation-as-an-engineering-system-600">Human annotation as an engineering system</a><a href="#choosing-what-to-label-601">Choosing what to label</a><a href="#weak-supervision-and-programmatic-labelling-602">Weak supervision and programmatic labelling</a><a href="#synthetic-data-603">Synthetic data</a><a href="#sampling-for-training-604">Sampling for training</a><a href="#what-a-feature-store-actually-solves-605">What a feature store actually solves</a><a href="#the-dual-store-architecture-606">The dual-store architecture</a><a href="#point-in-time-correctness-607">Point-in-time correctness</a><a href="#the-worked-example-608">The worked example</a><a href="#implementing-the-as-of-join-at-scale-609">Implementing the as-of join at scale</a><a href="#freshness-tiers-610">Freshness tiers</a><a href="#the-online-store-611">The online store</a><a href="#backfilling-a-new-feature-612">Backfilling a new feature</a><a href="#versioning-ownership-and-discovery-613">Versioning, ownership and discovery</a><a href="#monitoring-features-not-only-the-model-614">Monitoring features, not only the model</a><a href="#why-ml-data-quality-is-not-analytics-data-quality-615">Why ML data quality is not analytics data quality</a><a href="#the-checks-that-matter-616">The checks that matter</a><a href="#null-rates-need-a-statistical-threshold-617">Null rates need a statistical threshold</a><a href="#distribution-comparison-618">Distribution comparison</a><a href="#validating-a-training-set-before-the-run-619">Validating a training set before the run</a><a href="#validating-serving-input-620">Validating serving input</a><a href="#dataset-versioning-621">Dataset versioning</a><a href="#reproducibility-as-a-contract-622">Reproducibility as a contract</a><a href="#lineage-back-to-the-rows-623">Lineage back to the rows</a><a href="#dataset-cards-624">Dataset cards</a><a href="#privacy-in-training-data-625">Privacy in training data</a><a href="#storage-and-format-for-ml-data-626">Storage and format for ML data</a><a href="#ten-data-infrastructure-interview-questions-627">Ten data infrastructure interview questions</a><a href="#chapter-20-checklist-628">Chapter 20 checklist</a></nav></details></aside><article><section id="page-487"><small>Page 487</small><p>Chapter 20. Data and Feature Infrastructure
+Chapter 20. Data and Feature Infrastructure
+This chapter covers the machinery that stands between a raw event stream and a model that can be trained,
+retrained and trusted. This part builds the training data pipeline itself: how an event becomes a labelled
+example, where labels come from and what each source costs you in noise and bias, how to survive labels that
+arrive weeks after the prediction, how to run human annotation as an engineering system rather than a favour,
+and how to sample so that the resulting dataset answers the question you actually care about. It is graded
+heavily because it is the part of ML systems where senior engineers are separated from strong juniors: almost
+everyone can name an architecture, and almost no one can explain how a served feature value ends up next to
+a delayed conversion label without leakage. Feature stores and point-in-time correctness are part b; data
+quality, versioning and reproducibility are part c.
+</p><h3 id="the-data-centric-argument-stated-as-an-experiment-596">The data-centric argument, stated as an experiment</h3><p>
+The claim is not that models do not matter. It is a claim about where the remaining error lives on a mature
+production problem. Decompose the risk of your deployed system as approximation error (the best function in
+your hypothesis class is not the Bayes-optimal one), estimation error (finite training data), and label error
+(your targets disagree with the truth you actually want). On a fresh research benchmark, approximation error
+dominates and architecture work pays. On a two-year-old ranking or fraud system with a gradient-boosted
+tree or a mid-sized transformer already tuned, approximation error is small and the other two terms dominate.
+Two pieces of structure make this concrete. First, estimation error falls roughly as a power law in dataset size,
+, where is the number of training examples, is typically between $0.1$ and $0.5$ for tabular
+and recommendation problems, and is the irreducible floor. Doubling data buys you , which is a few
+percent — real, but slow. Second, label error does not shrink with at all. If a fraction of your labels are
+flipped uniformly at random in a binary problem, the Bayes-optimal classifier on the noisy distribution still
+equals the clean one, but the achievable accuracy is capped, and any estimate of a calibrated probability is
+compressed towards $0.5$:
+Here is the true conditional probability of the positive class and is what a well-fit model on the noisy
+labels converges to. Solve for : . At the entire dynamic range of your scores is
+squeezed into $[0.1, 0.9]$ and every downstream threshold, bid or expected-value calculation is wrong by a
+multiplicative factor no architecture change can recover. Fixing 10% label noise is not a data-hygiene chore; it
+is a larger effect than most modelling work you could do in the same quarter.
+The interview consequence is direct. When asked &quot;your model is at 0.71 AUC and the product needs 0.78&quot;, the
+strong candidate&#x27;s first three moves are error analysis on slices, an audit of label definition, and an audit of
+feature freshness in serving. Reaching for a bigger model first is a weak signal.
+Interview probe. Your CTR model&#x27;s offline AUC improved by 0.4 points after a new architecture, but online CTR
+did not move. What do you check first? Strong answer. Suspect the training data before the model. Check
+whether the offline set is built from logged served features or recomputed features, whether the new architecture
+consumes a feature that is fresher offline than online, and whether the AUC gain is concentrated in a slice that
+receives negligible traffic. AUC is rank-based and insensitive to calibration, so a gain there can also coexist with a
+calibration regression that the auction or ranking policy is sensitive to. Red flag. Candidate proposes a further ar‐
+chitecture change, or blames &quot;online-offline gap&quot; without naming a mechanism that could produce it.
+487</p></section><section id="page-488"><small>Page 488</small><p>Chapter 20. Data and Feature Infrastructure
+</p><h3 id="from-raw-event-to-training-example-597">From raw event to training example</h3><p>
+A training example is an assertion: at time , given exactly this feature vector, the outcome was pipeline bug is a violation of that sentence. The pipeline has five stages.
+. Every
+Request arrives
+Model server scores
+Response to user
+Impression and action
+events
+Feature log keyed by
+request id
+Label builder with
+attribution window
+Join on request id
+Sampling and reweighting
+Versioned dataset
+snapshot
+Trainer
+Figure 20.1 — From raw event to training example
+Log what the model saw. The single highest-value instrumentation decision in the whole chapter is that the
+serving path emits the feature vector it actually scored, keyed by a request identifier, rather than the pipeline
+reconstructing that vector later from source tables. Reconstruction fails for reasons that are structural, not
+sloppy: source tables are mutated in place, so a user&#x27;s lifetime_orders read at training time is the value
+488</p></section><section id="page-489"><small>Page 489</small><p>Chapter 20. Data and Feature Infrastructure
+today rather than the value at request time; late-arriving upstream data means a batch feature that was stale
+at serving looks fresh in the warehouse; a feature transformation is patched and history is silently rewritten; a
+cache miss caused the server to fall back to a default value that no offline query will ever reproduce. Each of
+these is training-serving skew that no amount of held-out evaluation will catch, because the held-out set is
+built by the same broken reconstruction.
+The logged record should carry the request id, the timestamp, the model and feature-transformation versions,
+the feature values as served (including sentinel values for cache misses), the score, and the action the system
+took, because the action determines which labels are even observable.
+from dataclasses import dataclass, field, asdict
+@dataclass(frozen=True)
+class ServedRecord:
+request_id: str
+event_ts_ms: int
+model_version: str
+feature_spec_version: str
+features: dict[str, float] missing_mask: dict[str, bool] score: float
+action: str policy_prob: float # exactly what the model consumed
+# True where a fallback default was used
+# &quot;shown&quot;, &quot;suppressed&quot;, &quot;held_out&quot;
+# propensity, for unbiased offline estimates
+Logging policy_prob — the probability that the deployed policy took this action — costs nothing at write
+time and is what makes inverse-propensity offline evaluation and unbiased counterfactual training possible
+later. Teams that skip it discover the need eighteen months on and then wait a full data-collection cycle.
+Joining labels. The label builder consumes downstream events and applies an attribution rule: which conver‐
+sion belongs to which impression, within what window, under what tie-break. This rule is a product decision
+masquerading as engineering. A 1-day click-attributed conversion and a 30-day view-attributed conversion
+produce different positive rates, different feature-label correlations and different optimal models. Write it
+down in the dataset spec.
+The join is a left join from feature logs to labels, not an inner join. Requests with no matching conversion
+event become negatives — but only after the attribution window has fully elapsed. An inner join silently
+deletes every negative and an early left join manufactures false negatives. Both are common and both are
+catchable in interview.
+Sampling and materialising. The final stages select a subset (below), attach weights, and write an immutable
+snapshot with a version identifier so that a training run is reproducible from an id alone.
+</p><h3 id="label-sources-ranked-by-reliability-598">Label sources ranked by reliability</h3><p>
+Rank sources by how close the recorded value is to the quantity the product cares about.
+489</p></section><section id="page-490"><small>Page 490</small><p>Chapter 20. Data and Feature Infrastructure
+Source Unit cost Latency Noise character Dominant bias
+Direct outcome, e.g. payment
+settled, chargeback filed
+near zero hours to
+months
+very low; mostly attri‐
+bution ambiguity
+survivorship — only observable
+for actions the policy allowed
+Implicit user signal, e.g. click,
+dwell, replay
+near zero seconds to
+minutes
+high and structured,
+not random
+position and presentation bias;
+popularity feedback loops
+Human annotation by trained
+specialists
+high, dollars
+per item
+days moderate; correlated
+across annotators
+guideline bias; annotator pool
+demographics
+Crowd annotation low to moder‐
+ate
+hours to days high; spammer con‐
+tamination
+task-framing bias; majority-
+culture bias
+Weak supervision from heurist‐
+ics
+very low after
+authoring
+minutes systematic, correlated
+between rules
+inherits the blind spots of who‐
+ever wrote the rules
+Model-generated or distilled la‐
+bels
+compute only minutes teacher&#x27;s errors, con‐
+fidently expressed
+teacher bias amplified; drift
+towards teacher&#x27;s prior
+Two properties matter more than the ranking. First, noise from implicit signals and weak supervision is correl‐
+ated with features, which is far worse than the uniform flip modelled above: a model can fit the noise process
+itself. Position bias is the canonical case, and the correct treatment is to model it explicitly — for instance,
+factorising the click probability as an examination term depending on rank and a relevance term depending on
+the item — rather than to denoise the labels.
+Second, direct outcomes are only observable where the policy acted. If your fraud system blocks a transaction,
+no chargeback can ever arrive, so the block set has no labels. This is the bandit-feedback problem, and the
+standard mitigations are a small randomised holdout that lets a fraction of would-be blocks through, and
+propensity logging so that the observed set can be reweighted towards the full population.
+</p><h3 id="the-label-delay-problem-599">The label delay problem</h3><p>
+Delay reshapes the whole design. A conversion may arrive in days, a chargeback in months, a churn label only
+after a 30-day inactivity window has closed. The naive fix — wait for the window, then train — costs you
+exactly that much freshness, which is intolerable when the item catalogue or the fraud pattern turns over
+faster than the window.
+The clean formulation: for an example at elapsed time since the prediction, let be the eventual
+conversion probability and let the delay of a converting example follow an exponential distribution with rate
+. If a conversion has been seen at delay , its likelihood contribution is
+If nothing has been seen yet at elapsed time flight, so its likelihood contribution is
+, the example is either a true negative or a conversion still in
+Training a two-headed model that outputs and under this likelihood lets you use fresh, incomplete data
+without treating in-flight conversions as negatives. That is delayed-feedback modelling, and its weakness is the
+exponential assumption: real delay distributions are heavy-tailed and multi-modal, with a spike at seconds and
+a bump at the end of a billing cycle. A mixture or a discrete hazard over delay buckets is the practical upgrade.
+490</p></section><section id="page-491"><small>Page 491</small><p>Chapter 20. Data and Feature Infrastructure
+Treatment When it fits Cost
+Wait out the full window delay is short relative to drift freshness loss equal to the window
+Delayed-feedback likelihood high-volume, moderate delay, drift matters extra head, delay assumption can be
+wrong
+Short proxy label, e.g. add-to-cart for
+purchase
+proxy correlates strongly with the true out‐
+come
+optimises the proxy; correlation drifts
+Fresh incomplete data plus importance
+weights
+you can estimate the fraction observed by
+elapsed time
+weight variance; needs a reliable
+delay model
+Two-model correction, fresh plus ma‐
+ture
+you can afford both and blend operational complexity
+Proxy labels deserve a warning. Optimising add-to-cart instead of purchase is fine until the model discovers
+items that are added and never bought. The proxy is a constraint on your loss, and the model will find the
+region where proxy and target diverge, because that is where the easy gains are.
+Interview probe. Chargebacks take up to 90 days. How do you retrain a fraud model weekly? Strong answer.
+Split the label into a fast component and a slow one. Train the weekly refresh on fast signals — declines,
+customer-reported disputes, manual review outcomes — and use the 90-day chargeback data to fit a correction
+or to validate that the fast-label model still ranks the mature labels correctly. Keep a stable, fully matured
+evaluation window as the arbiter so that freshness gains are never confirmed on incomplete labels. If the volume
+supports it, add a delay head so incomplete recent examples contribute with the right likelihood rather than being
+counted as negatives. Red flag. Candidate trains weekly on the last week of data with unconverted examples la‐
+belled zero, and does not notice the positive rate is now badly understated.
+</p><h3 id="human-annotation-as-an-engineering-system-600">Human annotation as an engineering system</h3><p>
+Treat annotation as a system with a specification, a test suite and an error budget.
+Guidelines first. Most label noise comes from ambiguous guidelines, not lazy annotators. If two careful people
+reading the same document disagree, that is a specification bug. Write the guideline, then run a pilot of 100 to
+200 items with the people who wrote it; every disagreement in the pilot becomes either a new rule or a
+worked example in the document. Expect three or four pilot rounds before agreement stabilises.
+Measure agreement, not accuracy. With chance agreement from the marginal label frequencies, then
+annotators on overlapping items, compute raw agreement and
+Kappa near $0.8$ is strong for a well-specified categorical task; below $0.6$ you have a guideline problem
+and should stop labelling rather than buy more of it. On skewed tasks kappa is deceptive: with a 2% positive
+is close to $1$, so kappa swings wildly on a handful of items — report per-class F1 between annotator
+rate, pairs alongside it.
+Adjudication and gold. Route disagreements to a senior adjudicator and feed the adjudicated cases back into
+the guideline. Seed roughly 5 to 10 percent of every batch with gold questions whose answer is known, and
+use rolling gold accuracy to gate payment and to retire annotators. Rotate the gold set; a static one is memor‐
+ised.
+Cost arithmetic, which interviewers do ask for. Suppose 40,000 items, triple-labelled, 25 seconds per item,
+and a fully loaded rate of 18 dollars per hour. That is seconds, or about 833 hours,
+491</p></section><section id="page-492"><small>Page 492</small><p>Chapter 20. Data and Feature Infrastructure
+or roughly 15,000 dollars, plus about 10 percent for gold items and adjudication — call it 16,500 dollars and,
+at 20 concurrent annotators working 6 productive hours a day, about seven working days. Being able to
+produce that estimate in thirty seconds is a strong signal, because it is the number the staffing decision hangs
+on.
+</p><h3 id="choosing-what-to-label-601">Choosing what to label</h3><p>
+You rarely label everything. Three signals compete: uncertainty, disagreement and diversity.
+import numpy as np
+def acquisition(probs: np.ndarray, emb: np.ndarray, k: int) -&gt; np.ndarray:
+&quot;&quot;&quot;probs: (M, N, C) class probs from M ensemble members. emb: (N, D).&quot;&quot;&quot;
+mean_p = probs.mean(axis=0) # (N, C)
+srt = np.sort(mean_p, axis=1)
+margin= srt[:, -1] - srt[:, -2] # small = uncertain
+total_h= -(mean_p * np.log(mean_p + 1e-12)).sum(axis=1)
+exp_h= -(probs * np.log(probs + 1e-12)).sum(axis=2).mean(axis=0)
+bald = total_h- exp_h # epistemic only
+score = bald- margin
+pool= np.argsort(-score)[: 10 * k] # cheap prefilter
+# greedy k-center over the prefiltered pool for diversity
+chosen = [int(pool[0])]
+d = np.linalg.norm(emb[pool] - emb[chosen[0]], axis=1)
+for
+_
+in range(k- 1):
+nxt = int(pool[int(np.argmax(d))])
+chosen.append(nxt)
+d = np.minimum(d, np.linalg.norm(emb[pool] - emb[nxt], axis=1))
+return np.array(chosen)
+The BALD-style term is worth understanding rather than memorising: the entropy of the mean prediction
+measures total uncertainty, the mean of the per-member entropies measures the part that is irreducible
+aleatoric noise, and the difference isolates the epistemic part — disagreement among plausible models, which
+is the part labelling can actually remove. Pure max-entropy selection instead floods your batch with genuinely
+ambiguous items that no annotator can resolve.
+Be honest about the limits. Random sampling is a strong baseline and is often within a few points of active
+learning at equal labelling budget while being immune to a real hazard: the actively selected set is not an
+unbiased sample of the input distribution, so it must never be used to estimate model performance or class
+priors, and a model trained only on it can be miscalibrated. Keep a separately drawn random stream for
+evaluation and for calibration fitting, always.
+</p><h3 id="weak-supervision-and-programmatic-labelling-602">Weak supervision and programmatic labelling</h3><p>
+A labelling function is a small program that emits a label or abstains. Fifty of them, each 70 to 90 percent
+accurate on the part of the space where they fire, can label a million examples for the cost of an afternoon.
+The problem is combination: majority vote treats a cluster of five near-duplicate regex rules as five
+independent votes.
+The standard fix is to fit a label model with one accuracy parameter per labelling function using only the
+observed agreement pattern — no ground truth needed, because if function has accuracy and functions
+are conditionally independent given the true label, the log-odds of the true label given the votes is additive:
+492</p></section><section id="page-493"><small>Page 493</small><p>Chapter 20. Data and Feature Infrastructure
+Here is function &#x27;s vote with $0$ for abstain, is the class prior, and is the number of func‐
+tions. The are recovered from pairwise agreement rates by expectation maximisation. The output is a prob‐
+abilistic label per example; train the end model on soft targets with a noise-aware loss, and let it generalise
+beyond the coverage of the rules. Correlated functions violate the independence assumption and inflate
+confidence — cluster the functions and either merge or model the dependency.
+</p><h3 id="synthetic-data-603">Synthetic data</h3><p>
+Three distinct things travel under this name. Augmentation applies label-preserving transforms — crops,
+noise, paraphrase, time warping — and works because it encodes a real invariance; if the transform is not
+actually label-preserving for your task, it is just noise injection. Simulation generates examples from a mech‐
+anistic model of the world, which is unbeatable for rare safety-critical events and always leaves a reality gap
+that domain randomisation narrows but does not close. Model-generated examples use a strong model to
+produce inputs, labels or both.
+The caveats are quantitative. If synthetic data has distribution and reality is , training on a mixture with
+weight on synthetic data biases the optimum towards by an amount that grows with and with the diver‐
+gence between them; the practical rule is to keep synthetic data as a supplement on regions where real data is
+thin, hold out a purely real evaluation set, and verify that the real-data slice metrics improve rather than just
+the aggregate. Recursive training — model trained largely on the output of model — narrows the effect‐
+ive support of the distribution each round, because sampling under-represents tails and the next model treats
+that thinned tail as the truth. Variance collapses first, then rare modes disappear entirely. Always anchor each
+generation to fresh real data.
+</p><h3 id="sampling-for-training-604">Sampling for training</h3><p>
+Negative sampling. In retrieval and CTR problems, negatives outnumber positives by 100:1 to 10,000:1.
+Sampling negatives reduces compute proportionally with almost no loss in ranking quality, provided the
+sampling distribution is right. Uniform negatives teach the model only to separate the obvious; hard negatives
+mined from the current model&#x27;s top-ranked non-positives teach the decision boundary but amplify label noise,
+since an unlabelled &quot;hard negative&quot; is often an unlogged positive. A mixture — most negatives uniform or
+popularity-sampled, a minority hard — is the standard compromise.
+Downsampling with the calibration correction. Keep every positive, keep each negative with probability .
+Let mark selection. Since and , Bayes gives
+Taking odds, the sampled odds are exactly the true odds divided by constant shift and the correction is one addition:
+, so on the logit scale the whole effect is a
+where is the model&#x27;s output on the downsampled data. This is why downsampling is safe for ranking, which
+is invariant to a monotone shift, and unsafe for any use of the raw probability — bidding, expected-loss
+thresholds, revenue forecasts — unless you apply the shift.
+493</p></section><section id="page-494"><small>Page 494</small><p>Chapter 20. Data and Feature Infrastructure
+import numpy as np
+def recover_true_prob(p_sampled: np.ndarray, keep_rate: float) -&gt; np.ndarray:
+logit= np.log(p_sampled / (1.0 - p_sampled)) + np.log(keep_rate)
+return 1.0 / (1.0 + np.exp(-logit))
+rng = np.random.default_rng(0)
+p_true= rng.uniform(0.001, 0.05, size=200_000)
+y = (rng.uniform(size=p_true.size) &lt; p_true).astype(np.int8)
+r = 0.05
+keep= (y == 1) | (rng.uniform(size=y.size) &lt; r)
+# empirical positive rate in the sample matches the predicted transform
+p_bar= p_true.mean()
+print(y[keep].mean(), p_bar / (p_bar + r * (1 - p_bar)))
+print(recover_true_prob(np.array([0.5]), r)) # 0.5 sampled -&gt; ~0.0476 true
+Importance weighting is the alternative: keep the sample, give each retained negative weight so the
+weighted empirical loss is unbiased for the full-data loss. It preserves calibration without a post-hoc shift but
+raises gradient variance by roughly the same factor, which is why downsampling plus the logit shift is usually
+preferred at extreme ratios.
+Stratification for slice coverage. Random sampling gives you a dataset whose slice composition mirrors
+traffic, which means the slices you are held accountable for — a new market, a rare device class, a protected
+group — may have a few hundred examples and unusable evaluation variance. Stratify explicitly: set a floor of
+examples per slice, record the sampling probability per stratum, and carry the reciprocal as a weight so that
+training-set composition and traffic composition remain reconcilable.
+Interview probe. You downsampled negatives 20 to 1 and your model&#x27;s average predicted probability is 20 times
+the observed rate. Is the model broken? Strong answer. No — that is the arithmetic working as expected.
+Keeping negatives with probability multiplies the odds by , so recover the true probability by subtract‐
+ing from the logit, or equivalently adding . Verify on a held-out set drawn without downsampling, be‐
+cause a set sampled the same way will look perfectly calibrated while being wrong. If the shift does not fully fix it,
+fit an additional calibration map on the unsampled holdout. Red flag. Candidate proposes retraining with class
+weights and does not know that weighting and downsampling have different variance and calibration behaviour.
+</p><h3 id="what-a-feature-store-actually-solves-605">What a feature store actually solves</h3><p>
+&quot;Feature store&quot; is a product category, and describing it as one is the answer that fails an interview. Describe it
+instead as the fix for three specific, recurring failures.
+Failure one: the same feature is implemented twice. A training pipeline computes user_txn_count_30d in
+Spark SQL over an event table. The serving path computes it again in Java against a Redis counter. The two
+implementations agree on the day they are written and diverge within a quarter — one uses a rolling 30 days
+and the other uses the last 30 calendar days, one counts reversals and the other does not, one uses UTC and
+the other local time. The model is trained on one distribution and scored on another. This is training-serving
+skew, and its signature is an offline metric that will not reproduce online with no bug visible in either pipeline
+in isolation.
+Failure two: features cannot be shared. The fraud team and the credit team both need &quot;merchant decline
+rate in the last hour&quot;. Neither can find the other&#x27;s implementation, so both build it, both pay the compute, and
+both maintain it. Worse, when a definition changes for a good reason, only one of the two gets fixed.
+494</p></section><section id="page-495"><small>Page 495</small><p>Chapter 20. Data and Feature Infrastructure
+Failure three: training data is built with future information. The training set is assembled by joining today&#x27;s
+feature table onto historical events. Every feature value is therefore the value as of today, not as of the event.
+Offline AUC is excellent and production performance is not. This is the failure the rest of this part is about,
+because it is the one interviewers probe hardest.
+</p><h3 id="the-dual-store-architecture-606">The dual-store architecture</h3><p>
+A feature store is two storage systems fed by one definition.
+The offline store holds the full history of every feature value with timestamps. It is columnar — Parquet or
+Iceberg on object storage, or a warehouse table — because the access pattern is &quot;scan hundreds of millions of
+rows across fifty columns to build a training set&quot;. Throughput matters; per-row latency does not.
+The online store holds only the current value of every feature for every entity. It is a key-value store, because
+the access pattern is &quot;fetch 200 features for one user in under 5 milliseconds&quot;. Latency matters; scan
+throughput does not.
+Feature definition - one
+spec
+Source event log -
+append only
+Batch compute - daily Stream compute - seconds
+Training spine - entity
+and timestamp
+Offline store - columnar
+history
+Online store - key value
+latest
+Training set - as of
+join
+Serving path - one multi
+get
+Figure 20.2 — The dual-store architecture
+The arrow that makes this work is the one from DEF into both compute paths. If the batch job and the stream‐
+ing job are two hand-written implementations of the same logic, you have bought a schema registry and a
+Redis cluster and solved nothing: failure one is still live, now with more infrastructure to maintain. A feature
+store earns its keep only when the definition is a single artefact — one SQL expression, one Python transform‐
+ation, one aggregation spec — that both the historical materialisation and the online materialisation are
+generated from. When the two paths genuinely cannot share code (a windowed aggregation in a stream
+engine versus the same window in a batch engine), the mitigation is a consistency test: recompute a sample
+of online values through the batch path and assert equality within tolerance, on a schedule, as a blocking
+alarm. Treat any team that cannot show you that test as having two implementations.
+495</p></section><section id="page-496"><small>Page 496</small><p>Chapter 20. Data and Feature Infrastructure
+</p><h3 id="point-in-time-correctness-607">Point-in-time correctness</h3><p>
+Let an entity have an event log truncated at some time:
+, where each record has an event time . A feature is a function of the log
+where is the entity, the truncation time, and the aggregation. Training example is an event at time
+with label . The correct feature value is . The naive join produces where is the time the train‐
+ing set was built, and .
+The leak is structural, not accidental. In most supervised problems the label is itself a function of events after
+:
+with the label window. Those exact events are inside the truncation window of whenever ,
+which is always. So the contaminated feature is a function of the label by construction, and their mutual
+information is positive before the model learns anything. The model will find it, because gradient descent finds
+whatever is cheapest.
+</p><h3 id="the-worked-example-608">The worked example</h3><p>
+Fraud scoring. Entity: account A17. Two features, one batch and one streaming. Transaction at 2026-04-15
+09:10, label &quot;chargeback filed within 30 days&quot; — resolved on 2026-05-15. The training set is built on
+2026-06-05.
+Feature chargebacks_90d, refreshed daily, and merchant_decline_rate_1h, refreshed hourly with a material‐
+isation delay:
+feature window end available at value
+chargebacks_90d 2026-04-15 00:00 2026-04-15 04:20 0
+chargebacks_90d 2026-05-01 00:00 2026-05-01 04:18 1
+chargebacks_90d 2026-06-05 00:00 2026-06-05 04:22 1
+merchant_decline_rate_1h 2026-04-15 08:00 2026-04-15 08:12 0.04
+merchant_decline_rate_1h 2026-04-15 09:00 2026-04-15 09:14 0.11
+merchant_decline_rate_1h 2026-04-15 10:00 2026-04-15 10:13 0.37
+Three join rules, three answers:
+join rule chargebacks_90d merchant_decline_rate_1h verdict
+latest value at build time 1 0.37 leaks the label directly
+window end at or before event time 0 0.11 leaks 14 minutes of future
+available at or before event time 0 0.04 matches production
+Row one is the catastrophe: chargebacks_90d = 1 is a one because of this transaction&#x27;s own chargeback. The
+model learns &quot;accounts with a chargeback are fraudulent&quot;, scores near-perfect offline, and is worthless online,
+where the value is always 0 at decision time.
+496</p></section><section id="page-497"><small>Page 497</small><p>Chapter 20. Data and Feature Infrastructure
+Row two is the subtle one and the reason interviewers keep asking. The 09:00 aggregate is logically &quot;com‐
+puted over data up to 09:00&quot;, which is before the event at 09:10, so joining on window end looks defensible.
+But that row did not land in the online store until 09:14. At 09:10 the serving path read 0.04. Training on
+0.11 teaches the model to rely on information the serving path does not have, and the resulting degradation
+is proportional to how much of the signal lives in that gap. The rule is therefore: the as-of join keys on avail‐
+ability time, not on event time or computation time. Every feature row needs two timestamps — the win‐
+dow end that defines what data went in, and the availability timestamp at which a reader could first have
+seen it. If your pipeline does not record , you cannot build a correct training set, and the honest fix is to pad
+the join by a conservative constant equal to the observed p99 of the materialisation lag.
+Label windows impose two more constraints. First, examples with have immature labels: a transac‐
+tion from three days ago cannot yet be a 30-day chargeback, and including it labels it negative by default,
+which biases the positive rate downward and teaches the model that recent means safe. Cut the training set at
+. Second, the feature window must end at or before and the label window must start strictly after it;
+any overlap is leakage even with a correct as-of join.
+Interview probe. Your offline AUC is 0.94 and the shadow deployment scores 0.71. How do you find the cause?
+Strong answer. Assume leakage first, then skew. Rank features by permutation importance and inspect the top
+few for point-in-time violations: pick a handful of training rows, replay the online store&#x27;s history at , and diff. If
+any feature differs systematically, the join used current or computation-time values. Then check materialisation lag
+per feature view against the join padding. Only if both are clean do I look at population shift between the training
+window and the shadow traffic. Red flag. Candidate reaches for regularisation, a bigger validation set, or &quot;the
+model overfits&quot;. A 23-point gap between offline and shadow on the same population is a data-construction bug,
+not a variance problem.
+</p><h3 id="implementing-the-as-of-join-at-scale-609">Implementing the as-of join at scale</h3><p>
+The as-of join is a range join: for each spine row find the feature row with the same entity and the
+largest availability time not exceeding . Expressed as a predicate join it is predicate evaluations for
+spine rows and feature rows, and query engines will happily plan it as a nested loop and run for a day.
+The practical implementation is a sort-merge: sort both sides by (entity, availability time) at
+, then a single linear merge at $O(N + M)$. Vectorised, it is a binary search per spine row
+after one sort. The trick that makes it a single searchsorted rather than a per-entity loop is to pack entity and
+timestamp into one monotone key.
+import numpy as np
+TS_SCALE= 1 &lt;&lt; 34 # exceeds any epoch-second timestamp we will see
+def asof_join(
+spine_ids: np.ndarray, # int64 entity ids, one per training row
+spine_ts: np.ndarray, # int64 event times, epoch seconds
+feat_ids: np.ndarray, # int64 entity ids of feature rows
+feat_avail_ts: np.ndarray, # int64 availability times, NOT window ends
+feat_values: np.ndarray, # float64 feature values
+ttl_seconds: int, # older than this counts as missing
+) -&gt; np.ndarray:
+&quot;&quot;&quot;Latest feature value available strictly at or before each event time.&quot;&quot;&quot;
+packed_feat= feat_ids * TS_SCALE + feat_avail_ts
+order = np.argsort(packed_feat, kind=&quot;stable&quot;)
+packed_feat= packed_feat[order]
+sorted_ids= feat_ids[order]
+sorted_ts= feat_avail_ts[order]
+sorted_vals= feat_values[order]
+497</p></section><section id="page-498"><small>Page 498</small><p>Chapter 20. Data and Feature Infrastructure
+packed_spine= spine_ids * TS_SCALE + spine_ts
+idx = np.searchsorted(packed_feat, packed_spine, side=&quot;right&quot;) - 1
+out = np.full(spine_ids.shape, np.nan, dtype=np.float64)
+ok = idx &gt;= 0
+ok[ok] &amp;= sorted_ids[idx[ok]] == spine_ids[ok] ok[ok] &amp;= spine_ts[ok] - sorted_ts[idx[ok]] &lt;= ttl_seconds out[ok] = sorted_vals[idx[ok]]
+return out
+# same entity
+# not stale
+Three details a reviewer checks. The entity equality test is mandatory: searchsorted on the packed key can
+land on the previous entity&#x27;s last row when an entity has no eligible history, and without the check you silently
+import another user&#x27;s feature. The TTL check reproduces what the online store does — a key that expired
+serves a miss, so the training set must show a miss too, otherwise you train on values production never sees.
+And side=&quot;right&quot; accepts a feature that became available in the same second as the event; if your
+timestamps are day-granular, use side=&quot;left&quot; instead, because &quot;available on the same day&quot; is not &quot;available
+before the event&quot;.
+At warehouse scale the same shape appears as different tactics:
+tactic when it applies cost
+Sort-merge on entity and time general case, one large spine two sorts plus a shuffle by entity
+Broadcast the feature side feature history fits in executor memory no shuffle, memory-bound
+Daily snapshot equi-join daily features, day-granular tolerance cheapest, quantises availability to a day
+Per-entity bucketing, pre-sorted repeated joins on the same key space pay the sort once, reuse
+The daily-snapshot approximation is the one most teams end up on, and it is legitimate for daily batch features
+— the availability jitter within a day is smaller than the refresh period. It is illegitimate for streaming features,
+where quantising to a day discards the entire signal and reintroduces the 14-minute leak as a 24-hour one.
+</p><h3 id="freshness-tiers-610">Freshness tiers</h3><p>
+A feature view usually mixes three tiers, and the serving path must assemble all three inside one latency
+budget.
+tier computed where typical stale‐
+ness
+example
+Batch scheduled job over the warehouse hours to a day lifetime spend, 90-day chargeback count
+Streaming stream processor over an event bus seconds clicks in the last 5 minutes, decline rate this hour
+Request-
+time
+in the serving process, from the pay‐
+load
+zero cart total, distance between request IP and billing
+country
+Request-time features never enter either store, which means they have no history and cannot be backfilled —
+the only way to get training data for them is to log the computed value at request time. That logging is the
+single highest-value line of code in a serving stack: a request-time feature that was not logged cannot be added
+to a model without waiting weeks to accumulate data.
+498</p></section><section id="page-499"><small>Page 499</small><p>Chapter 20. Data and Feature Infrastructure
+</p><h3 id="the-online-store-611">The online store</h3><p>
+Key design determines round trips. The right key is (entity_type, entity_id, feature_view) mapping to
+one value containing every feature in that view, serialised compactly. One entity, one feature view, one read.
+The wrong design is one key per feature, which turns a 200-feature model into 200 reads.
+The arithmetic decides the design. Take an 80 ms p99 budget for a ranking request: roughly 25 ms model
+forward pass, 15 ms business logic and network, leaving about 40 ms for features. A same-availability-zone
+key-value read has a p99 near 2 ms for a small payload. Sequentially, 40 / 2 = 20 reads. That is your entire
+budget for twenty features if you key per feature, and it is why the packed-view layout is not an optimisation
+but the design.
+Parallel fan-out does not rescue a bad key design, because of tail amplification. If one read exceeds 2 ms with
+probability , then the slowest of independent reads exceeds 2 ms with probability . For the fan-
+out to hold a 2 ms p99 you need
+With , , so . You need the single-read
+p99.95 to be 2 ms in order for the twenty-way fan-out to have a 2 ms p99. Almost no store gives you that. Fan
+out over feature views, of which there are five or six, not over features.
+Bandwidth is the other wall. Ranking 500 candidate items with 200 float32 item features each is
+KB per request. At 1,000 requests per second that is 400 MB/s, or about 3.2 Gbps, from the
+online store to each serving replica — before deserialisation, which in Python will dominate everything else.
+This is where an in-process cache for slow-moving item features stops being a nicety.
+store strength weakness
+In-memory KV such as Redis lowest latency, rich types, TTL memory cost, capacity per shard
+Wide-column such as Cassandra or Bigtable huge key spaces, cheap per row higher p99, tuning burden
+Managed KV such as DynamoDB operationally trivial, scales out cost at high read volume, item size caps
+Embedded store or in-process cache no network hop at all staleness, per-replica memory, cold start
+</p><h3 id="backfilling-a-new-feature-612">Backfilling a new feature</h3><p>
+A newly defined feature has no history, so training on it requires computing what it would have been at every
+historical decision point. The naive approach — materialise a daily snapshot for every entity over the training
+horizon — costs, for 100 million entities over two years, rows. At 200 bytes per
+row that is roughly 14.6 TB written to produce a training set you may discard.
+The correct approach backfills against the spine: compute the feature only at the pairs that actually ap‐
+pear in the training set. A 200-million-row spine is 365 times less work than the snapshot grid, and it is exactly
+the set of values the as-of join would have selected.
+The correctness requirement is that the backfill reproduce the value as it would have been, not as it looks now.
+That has hard prerequisites: the source must be an append-only log carrying both event time and ingest time,
+so the backfill can filter to records that had actually arrived by ; deletions and corrections must be recorded
+as new rows rather than in-place updates; and the transformation code must be pinned to the version in effect.
+499</p></section><section id="page-500"><small>Page 500</small><p>Chapter 20. Data and Feature Infrastructure
+If the source table is mutated in place — a dimension table overwritten nightly — history is unrecoverable and
+any backfill is a guess. Say so in an interview; it is a stronger answer than describing a backfill job.
+Interview probe. You add a feature, backfill it, and offline AUC jumps four points. What do you check before ship‐
+ping? Strong answer. Whether the backfill respected ingest time. A backfill over the current state of a mutable
+source gives every historical row the benefit of late-arriving data, which is a leak with the same shape as the
+current-value join. I would also verify that the online materialisation of the same definition, sampled over a day of
+live traffic, matches the backfilled values for the same entities, and check the feature&#x27;s staleness distribution
+offline against its expected online staleness. Red flag. Candidate treats a large offline gain from a new feature as
+good news requiring no investigation.
+</p><h3 id="versioning-ownership-and-discovery-613">Versioning, ownership and discovery</h3><p>
+Feature definitions are code and change like code, but a definition change is not a code change — it is a new
+feature. Changing the window of user_txn_count_30d to 45 days while keeping the name silently repartitions
+the training distribution of every model that consumes it. The rule: definitions are immutable, and a semantic
+change creates v2 alongside v1.
+That makes deprecation a reference-counting problem. The model registry must record which feature view
+versions each deployed model consumes, and the store must refuse to stop materialising a version with a live
+consumer. The usual sequence is: publish v2, migrate consumers one model at a time by retraining, watch the
+consumer count for v1 fall to zero, stop materialising v1 online, keep the offline history for reproducibility. The
+expensive mistake is deleting v1&#x27;s offline history, which makes the still-serving v1 model unretrainable.
+Ownership is per feature view, not per feature store: a named team, an on-call rotation, and a published
+freshness SLA (&quot;p99 staleness under 15 minutes&quot;). Discovery is a searchable catalogue carrying the definition,
+the owner, the freshness tier, lineage back to source tables, and the list of consuming models — that consumer
+list is what turns &quot;can I change this?&quot; from a mailing-list question into a query.
+</p><h3 id="monitoring-features-not-only-the-model-614">Monitoring features, not only the model</h3><p>
+Model metrics are the wrong alarm because they arrive late: with a 30-day label window, an accuracy regres‐
+sion is visible 30 days after it starts. Features are observable immediately, so monitor them directly.
+•
+•
+•
+•
+Null and default rate. The dangerous case is not a null; it is a null imputed to zero that looks like a
+legitimate observation. Track the imputation rate per feature and alarm on a step change.
+Online miss rate. The fraction of online lookups that find no key. A rising miss rate means the materialisa‐
+tion is falling behind or the key space has shifted, and the model is quietly scoring on defaults.
+Staleness. Per feature view, the distribution of &quot;now minus availability time&quot; of the value actually served.
+Alarm on the p99 against the published SLA. This is the single most useful feature alarm.
+Distribution drift. Bin the serving distribution and compare against the training distribution. The
+population stability index over bins, with the training proportion and the serving proportion in bin
+, is
+Values under about 0.1 are routine, and above about 0.25 warrant investigation; the thresholds are conven‐
+tions, not theory, and their real use is as a change detector against the same feature&#x27;s own history.
+500</p></section><section id="page-501"><small>Page 501</small><p>Chapter 20. Data and Feature Infrastructure
+The failure these exist to catch is the silent upstream break. A partition never lands. The batch job has nothing
+new to write, so it writes nothing, exits zero, and pages nobody. The online store keeps serving yesterday&#x27;s
+values, which are valid-looking numbers within the training range, so no null alarm and no schema alarm
+fires. The model degrades a little each day as the values age. Nothing in the system reports an error. Only a
+staleness monitor on the served value — not on the job&#x27;s exit code, and not on the model&#x27;s accuracy — catches
+it inside a day.
+Interview probe. Your batch pipeline silently stops updating one feature. Which monitor fires, and how fast?
+Strong answer. The staleness monitor on that feature view, within one refresh period plus the SLA margin — a
+few hours for a daily feature. Job success monitoring will not fire, because the job succeeded on empty input.
+Null-rate monitoring will not fire, because the last good values are still being served. Drift monitoring fires
+eventually, once the stale distribution diverges from live, but that takes days. Model metrics fire after the label
+window, which is the worst case. Red flag. Candidate says the model&#x27;s accuracy dashboard would catch it,
+without noticing that labels arrive weeks late and that a slow degradation stays inside normal daily variance.
+</p><h3 id="why-ml-data-quality-is-not-analytics-data-quality-615">Why ML data quality is not analytics data quality</h3><p>
+Analytics data quality has a forgiving property: errors are visible. If a revenue column doubles, someone
+looking at the dashboard notices. The feedback loop is a human with an expectation.
+Machine learning has no such loop. A feature that silently degrades — a categorical that starts arriving
+lowercased, a currency field that switches from cents to dollars, an upstream join that begins dropping ten
+percent of rows — does not throw. The trainer consumes it, the loss goes down, the offline metric moves by an
+amount indistinguishable from noise, and the model ships. The damage appears weeks later as a quiet relev‐
+ance regression that no unit test can catch, because there is no assertion anywhere that says &quot;this feature
+should mean what it meant last month&quot;.
+Three properties make ML worse than analytics here:
+•
+•
+•
+Models absorb corruption. A sufficiently flexible model fits whatever distribution you hand it. Corruption
+becomes a learned pattern rather than an error.
+The failure is asymmetric across time. Training data can be corrupted for a window, serving data for a
+different window. The model learns one mapping and is evaluated against another.
+Aggregates hide it. A feature can be broken for one country, one client version or one traffic source and
+move the global mean by less than a standard error, while the slice metric for those users falls off a cliff.
+The consequence is architectural, not procedural. Quality checks cannot live only in the warehouse, where
+they run nightly on tables. They must sit in the training path (before a run consumes a dataset) and in the
+serving path (before a request reaches the model), because those are the two places where bad data converts
+into bad predictions.
+Interview probe. A feature&#x27;s upstream service changed a categorical identifier from an integer to a UUID string.
+Your pipeline did not fail. What happened to the model, and which check would have caught it? Strong answer.
+The hashing or vocabulary layer maps unseen strings to the out-of-vocabulary bucket or to arbitrary hash slots, so
+the feature becomes either constant or pure noise. Loss barely moves because the model reallocates weight to
+correlated features, and the offline AUC drop is within run-to-run variance. The check that catches it is cardinality
+plus vocabulary overlap: compare the number of distinct values and the fraction of values present in the training
+vocabulary against a reference window. Overlap collapsing from 0.98 to 0.01 is unmissable, whereas a mean or a
+null rate is not — the column is fully populated and perfectly typed. Red flag. Candidate proposes only a null
+check and a schema check. Both pass here: the column is non-null and, if typed as string already or loosely
+typed, still conforms.
+501</p></section><section id="page-502"><small>Page 502</small><p>Chapter 20. Data and Feature Infrastructure
+</p><h3 id="the-checks-that-matter-616">The checks that matter</h3><p>
+Each check earns its place by catching a distinct failure mode. Learn them as a catalogue with the failure
+attached, because that is how they are probed.
+•
+•
+•
+•
+•
+•
+•
+Schema and type validation. Catches added, removed, renamed and retyped columns; nested field
+changes in a Protobuf or Avro payload. Cheap, deterministic, always blocking.
+Range and domain constraints. age in [0, 120], probability in [0, 1], currency in {USD, EUR,
+GBP}. Catches unit changes, sentinel values leaking in as -1 or 999999, and enum drift.
+Null-rate thresholds. Catches broken joins and failed upstream backfills. Must be a statistical threshold,
+not a fixed constant — see below.
+Cardinality checks. Distinct-count and vocabulary-overlap against a reference. Catches identifier format
+changes, hash-space changes, and a dimension table that silently truncated.
+Distribution comparison. Compares the current window&#x27;s histogram against a reference window. Catches
+everything the above miss: a shifted mean, a bimodal split, a re-scaled feature.
+Referential integrity. Every user_id in the events table exists in the users table; every label row joins to
+exactly one feature row. Catches partial upstream loads and duplicated joins that inflate row counts.
+Freshness. Maximum event timestamp is within the expected lag. Catches a stalled pipeline, which is the
+single most common production data incident and produces a model served stale features with no error
+anywhere.
+</p><h3 id="null-rates-need-a-statistical-threshold-617">Null rates need a statistical threshold</h3><p>
+The naive rule &quot;alert if null rate exceeds two percent&quot; fires constantly on small partitions and never fires on
+large ones. Let be the historical null rate for a column and the row count in the window under test. The
+observed null count is approximately binomial, so the observed rate has standard error
+and the alert threshold should be with check per window. With and $n = 1{,}000$, for a roughly one-in-a-thousand false-alarm rate per
+, so the threshold is
+about 3.3 percent — a fixed 2 percent rule would alert on noise. With threshold is 2.013 percent, so a real jump to 2.5 percent is caught that a fixed 3 percent rule would miss.
+, and the
+</p><h3 id="distribution-comparison-618">Distribution comparison</h3><p>
+For a feature binned into population stability index is
+buckets, let be the reference fraction in bucket and the current fraction. The
+which is the symmetrised Kullback-Leibler divergence between the two histograms. It is popular because it is
+bounded below by zero, is zero only when the histograms match, and — unlike a Kolmogorov-Smirnov test —
+does not become significant for trivially small differences once is in the millions. That last point is the whole
+argument: with a KS test rejects equality for a shift no one cares about, so a hypothesis test is the
+wrong tool at data-warehouse scale. Use an effect-size measure with a threshold, and reserve -values for
+small samples.
+502</p></section><section id="page-503"><small>Page 503</small><p>Check What it catches Schema and type Column added, removed, re‐
+typed
+Range and domain Unit change, sentinel leak,
+enum drift
+Null rate Broken join, partial backfill Cardinality and vocabulary
+overlap
+Identifier format change Distribution PSI Silent shift, rescaling Referential integrity Partial load, fan-out duplica‐
+tion
+Freshness Stalled pipeline Duplicate across splits Leakage, inflated offline met‐
+ric
+Label distribution Labelling job change, class
+collapse
+Slice coverage Missing segment, empty co‐
+hort
+Chapter 20. Data and Feature Infrastructure
+Where it runs Blocking?
+Ingestion, training entry, serving
+request
+Block everywhere
+Ingestion, training entry, serving
+request
+Block on train, clamp plus log
+on serve
+Warehouse job, training entry Warn in warehouse, block on
+train
+Warehouse job, training entry Block on train
+Warehouse job, training entry,
+serving batch
+Warn, block above hard
+threshold
+Warehouse job Block the publish
+Serving path and scheduler Block promotion, serve fall‐
+back
+Training entry Block
+Training entry Block
+Training entry Warn, block if a protected slice
+empties
+503</p></section><section id="page-504"><small>Page 504</small><p>Chapter 20. Data and Feature Infrastructure
+Raw ingest
+Gate one schema and
+freshness
+Curated tables
+Gate two integrity and
+nulls and cardinality
+Training snapshot
+Gate three dataset suite
+and leakage and slices
+Training run
+Gate four eval and slice
+thresholds
+Model registry
+Gate five shadow traffic
+checks
+Serving
+Gate six request schema
+and range
+Prediction or fallback
+Figure 20.3 — Distribution comparison
+</p><h3 id="validating-a-training-set-before-the-run-619">Validating a training set before the run</h3><p>
+Before a trainer reads a byte, run a dataset-level suite that fails the pipeline. Training on corrupt input wastes
+GPU hours and, worse, produces an artefact that looks legitimate. Three checks are specific to training data
+and are the ones candidates forget.
+Label distribution. Class balance, label null rate, and for regression the label&#x27;s mean and quantiles, all against
+the previous accepted snapshot. A labelling job that starts emitting a default value collapses the positive rate;
+the model then learns to predict the majority class and the accuracy metric goes up.
+504</p></section><section id="page-505"><small>Page 505</small><p>Chapter 20. Data and Feature Infrastructure
+Duplicates between splits. Exact or near-duplicate examples in both train and test inflate every offline metric.
+Hash the feature vector (or a canonicalised key) and intersect the split hash sets. For near-duplicates in text,
+use a MinHash or SimHash band; for user-level data, split by entity, not by row, and assert the entity sets are
+disjoint.
+Slice coverage. Every slice you promise to serve must have enough examples to learn and enough held-out
+examples to evaluate. A slice with 40 test examples gives an accuracy estimate with standard error
+— nearly eight points — so any &quot;regression&quot; you see there is noise.
+from __future__ import annotations
+import hashlib
+import numpy as np
+def psi(reference: np.ndarray, current: np.ndarray, bins: int = 20) -&gt; float:
+&quot;&quot;&quot;Population stability index between two 1-D numeric samples.&quot;&quot;&quot;
+edges= np.quantile(reference, np.linspace(0.0, 1.0, bins + 1))
+edges= np.unique(edges)
+p, _
+= np.histogram(reference, bins=edges)
+q, _
+= np.histogram(current, bins=edges)
+eps = 1e-6
+p = p / max(p.sum(), 1) + eps
+q = q / max(q.sum(), 1) + eps
+return float(np.sum((q- p) * np.log(q / p)))
+def null_rate_exceeds(n_null: int, n_rows: int, base_rate: float, z: float = 3.0) -&gt; bool:
+se = np.sqrt(base_rate * (1.0 - base_rate) / max(n_rows, 1))
+return (n_null / max(n_rows, 1)) &gt; base_rate + z * se
+def row_fingerprint(row: dict) -&gt; str:
+payload= &quot;|&quot;.join(f&quot;{k}={row[k]!r}&quot; for k in sorted(row))
+return hashlib.blake2b(payload.encode(), digest_size=16).hexdigest()
+def split_leakage(train_rows: list[dict], test_rows: list[dict]) -&gt; int:
+train_hashes= {row_fingerprint(r) for r in train_rows}
+return sum(row_fingerprint(r) in train_hashes for r in test_rows)
+def validate_snapshot(ref: np.ndarray, cur: np.ndarray, n_null: int,
+base_null: float, overlap: float) -&gt; list[str]:
+failures: list[str] = []
+if psi(ref, cur) &gt; 0.25:
+failures.append(&quot;distribution shift above hard threshold&quot;)
+if null_rate_exceeds(n_null, cur.size, base_null):
+failures.append(&quot;null rate above control limit&quot;)
+if overlap &lt; 0.90:
+failures.append(&quot;vocabulary overlap collapsed&quot;)
+return failures
+rng = np.random.default_rng(0)
+ref = rng.normal(0.0, 1.0, 200_000)
+cur = rng.normal(0.0, 1.0, 200_000) * 100.0 # a unit change
+print(round(psi(ref, cur), 3), validate_snapshot(ref, cur, 4_600, 0.02, 0.99))
+A PSI near zero means the histograms agree; the rescaled sample above pushes it far past the 0.25 hard
+threshold, which is the practical rule of thumb most teams settle on (below 0.1 ignore, 0.1 to 0.25 investigate,
+above 0.25 block).
+505</p></section><section id="page-506"><small>Page 506</small><p>Chapter 20. Data and Feature Infrastructure
+</p><h3 id="validating-serving-input-620">Validating serving input</h3><p>
+The same schema and range contract applies at request time, with a different failure policy: you cannot fail a
+user request just because a feature is odd.
+•
+•
+•
+•
+Schema violation — missing required field, wrong type — is a client bug. Reject with a 4xx and count it.
+Silently defaulting hides a broken caller for months.
+Out-of-domain value — a numeric outside its trained range, an unseen category. Clamp to the trained
+range or map to the out-of-vocabulary bucket, emit the prediction, and log the event with the feature
+name. Clamping is safe precisely because the model has no evidence beyond its training support; extrapol‐
+ating a tree model outside its range yields the boundary leaf anyway, and extrapolating a linear model
+yields an unbounded score.
+Feature unavailable — the feature store timed out. Impute with the training-time default (which the
+model saw during training if you trained with missingness) and set a degraded flag on the response.
+Too many degraded features — above a threshold, do not serve the model. Fall back to a simpler model,
+a cached prediction, or a heuristic, and make that fallback a first-class, tested code path with its own dash‐
+board.
+The rule of thumb: at request time, validate hard on contract violations and soft on distribution. Distributional
+checks belong in a batch job over logged requests, not in the request path, where they would add latency and
+could not be made statistically meaningful on a single example anyway.
+</p><h3 id="dataset-versioning-621">Dataset versioning</h3><p>
+&quot;The query that produced it&quot; is not a version. It is insufficient for three independent reasons, and being able to
+list them cleanly is a strong signal.
+1.
+2.
+3.
+Source mutability. The tables the query reads are updated, backfilled and late-arriving. Re-running the
+same SQL next month returns different rows.
+Non-determinism in the query itself. LIMIT without a total order, RAND() sampling, CURRENT_DATE, and
+anything depending on file layout or parallelism.
+Environment drift. UDF versions, engine version, timezone and collation settings, and floating-point
+aggregation order all change the output.
+The fix is a content-addressed snapshot: materialise the result, hash the bytes of each file, and hash the
+sorted list of file hashes to get a dataset ID. Two snapshots with the same ID are byte-identical by construction,
+and the ID is computable independently of any metadata service. Store the query alongside as documentation,
+not as the identity.
+Every model version records exactly one immutable dataset ID. The snapshot cannot be mutated or deleted
+while any live or auditable model references it — retention is driven by the reference count, not by age.
+The obvious objection is storage. A 2 TB table snapshotted daily is 730 TB a year, which nobody funds.
+Content-defined chunking fixes it: split files into variable-length chunks with an average size of a few
+megabytes, store each chunk once under its hash. If 3 percent of the data changes per day, day one costs 2 TB
+and each subsequent day costs about 60 GB, so a year is TB — roughly a 30-fold reduc‐
+tion.
+The caveat matters more than the headline: dedup only works if changed rows are localised. If the 3 percent of
+changed rows are scattered uniformly, every chunk is touched and the ratio collapses toward 1. So cluster or
+506</p></section><section id="page-507"><small>Page 507</small><p>Chapter 20. Data and Feature Infrastructure
+sort the snapshot by the key that correlates with change — usually a date or an entity ID — before writing.
+This is why partitioned, sorted Parquet deduplicates well and a randomly-ordered dump does not.
+Interview probe. Two engineers train the same model from the same Git commit and the same dataset ID on the
+same cluster image and get validation accuracies of 0.8412 and 0.8419. Is the pipeline broken? Strong answer.
+Almost certainly not. Floating-point addition is not associative, so any reduction whose order depends on thread
+scheduling — GPU atomics, multi-worker gradient all-reduce, non-deterministic cuDNN algorithm selection —
+produces different rounding, which amplifies through thousands of steps into a different point in parameter space.
+The honest contract is statistical reproducibility: the metric lands within a tolerance band established by
+deliberately re-running with several seeds. If the seed-to-seed standard deviation is 0.004, a 0.0007 gap is well
+inside noise. You can buy bitwise reproducibility with deterministic kernels, a fixed algorithm choice and a single
+device, at a real throughput cost, and it is worth paying only when debugging a divergence. Red flag. Candidate
+claims the run must be bitwise identical because the seed was fixed, or files a data bug without first measuring
+seed variance.
+</p><h3 id="reproducibility-as-a-contract-622">Reproducibility as a contract</h3><p>
+A training run is reproducible when five things are pinned and recorded in the model registry as part of the
+model&#x27;s metadata:
+Pinned artefact Recorded as What breaks without it
+Data Content-addressed dataset ID Cannot re-create the training set
+Code Git commit SHA of a clean tree &quot;Works on my branch&quot;
+Configuration Hash of the fully resolved config Silent hyperparameter drift
+Environment Container image digest, not a tag Library upgrade changes numerics
+Randomness Seeds for init, data order, dropout, augmentation Cannot separate a real change from seed noise
+Use separate, explicitly recorded seeds rather than one global seed, so you can vary data order while holding
+initialisation fixed. Record the resolved config, not the template plus overrides — the resolution logic is itself
+code that changes. Record the image digest, because a tag is a mutable pointer.
+What you can promise: given these five pins and the same hardware class, the run reproduces to within the
+seed-variance band, and every intermediate artefact can be re-derived. What you cannot promise: bitwise
+equality across different GPU generations, different world sizes, or a different library build. Say the second
+half out loud in an interview; it is the part that distinguishes experience from recitation.
+</p><h3 id="lineage-back-to-the-rows-623">Lineage back to the rows</h3><p>
+Given a deployed model, you must be able to answer: which rows did it train on? The chain is model version
+to dataset ID to snapshot manifest to source partitions to ingestion job runs. Keep it as a queryable graph
+rather than as log lines.
+Two forces make this non-optional. Regulators increasingly require it — you must be able to state what data
+trained a decisioning model, and to evidence that a deletion request was honoured. And incident response
+requires it: when a bad upstream backfill is discovered, the only question that matters is &quot;which models
+consumed the affected partitions?&quot;, and without a reverse index you answer it by retraining everything.
+507</p></section><section id="page-508"><small>Page 508</small><p>Chapter 20. Data and Feature Infrastructure
+</p><h3 id="dataset-cards-624">Dataset cards</h3><p>
+A dataset card is a short document stored with the dataset and versioned with it. The five sections that pay for
+themselves:
+•
+Provenance. Upstream systems, owners, and the licence or contractual terms under which the data may be
+used.
+•
+•
+•
+•
+Collection method. How rows come into existence, including any filtering — this is where selection bias is
+documented, for example &quot;only logged-in users&quot; or &quot;only sessions that reached checkout&quot;.
+Known biases and gaps. Geographic and demographic skew, seasonality, known missing periods.
+Intended use. What models this dataset is appropriate for.
+Limitations. What it must not be used for, particularly labels that are proxies rather than ground truth.
+The card is what stops the next team from using your click-proxy labels as if they were satisfaction labels.
+</p><h3 id="privacy-in-training-data-625">Privacy in training data</h3><p>
+•
+•
+•
+•
+•
+Discovery. Scan columns with pattern matchers plus a classifier over sampled values, and maintain a PII
+catalogue as metadata on the schema. Free-text columns are the hard case; treat them as PII by default
+until proven otherwise.
+Minimisation. Do not copy a field into the training set because it might help. Every PII field in a snapshot
+is a permanent obligation.
+Pseudonymisation. Replace direct identifiers with a keyed HMAC under a rotated key. A plain hash of an
+email is not anonymisation — the space is enumerable and a rainbow table inverts it in seconds.
+Deletion. A deletion request must remove the subject from raw stores, from every retained snapshot, and
+eventually from models. Snapshots are immutable, so deletion means writing a new snapshot version and
+tombstoning the old, which is why your deletion SLA is bounded below by your retraining cadence. Say
+that explicitly in a design interview: &quot;the model is compliant within one retrain cycle, and we shorten the
+cycle for models trained on personal data.&quot;
+Retention for logged features. Logged feature values are training data and inherit the same retention
+clock. Set a TTL per feature group, and default it to short.
+Interview probe. How do you honour a deletion request for a user whose data is in a model&#x27;s weights? Strong
+answer. Deletion from storage is mechanical. Deletion from weights is not: you remove the rows, invalidate
+affected snapshots, and retrain, so the guarantee is &quot;removed from all data stores immediately and from serving
+models within one retrain cycle&quot;. Machine unlearning methods exist but give approximate guarantees, so for
+models trained on aggregated behavioural data most organisations rely on retraining cadence plus differential-
+privacy or aggregation controls that bound any single user&#x27;s influence. The design lever is to keep the retrain
+cadence short and to keep per-user identifiers out of features wherever an aggregate will do. Red flag. Candidate
+says deleting the row from the warehouse is sufficient, with no mention of snapshots or the model.
+</p><h3 id="storage-and-format-for-ml-data-626">Storage and format for ML data</h3><p>
+Training reads are wide-table, column-subset, full-scan reads. That is exactly what columnar formats are built
+for: Parquet or ORC give you column projection (read 20 of 300 columns), predicate pushdown on partition
+and row-group statistics, and per-column compression that exploits type homogeneity. Tune the row-group size
+to your read pattern — larger groups amortise metadata but coarsen pushdown.
+508</p></section><section id="page-509"><small>Page 509</small><p>Chapter 20. Data and Feature Infrastructure
+The classic mistake is one file per example. Consider 100 million examples at 4 KB each, 400 GB total.
+Sequentially at 2 GB/s that is 200 seconds. As 100 million individual object GETs at 10 ms each with 1,024
+concurrent in-flight requests, the floor is seconds of pure latency, five times worse, before
+per-request overhead, listing costs and small-object metadata pressure. Shard instead: pack examples into
+shards of a few hundred megabytes.
+Sharding then has to satisfy the training loop&#x27;s shuffled-read requirement. SGD assumes examples are drawn
+approximately independently; reading a shard in order gives you a correlated block, and if the source was
+sorted by date or user, a batch can be nearly homogeneous, which biases gradients and batch-normalisation
+statistics. The standard resolution is a two-level shuffle: shuffle the shard order every epoch, then maintain an
+in-memory shuffle buffer of examples and sample uniformly from it. A buffer of approximates a global
+shuffle when is large relative to the correlation length of the source order — with 400-example shards and
+$B = 10{,}000$ a batch mixes roughly 25 shards.
+import torch
+from torch.utils.data import IterableDataset, DataLoader
+class ShardedShuffleDataset(IterableDataset):
+def __init__(self, shards: list[str], buffer_size: int = 10_000, seed: int = 0):
+self.shards, self.buffer_size, self.seed = shards, buffer_size, seed
+def _my_shards(self) -&gt; list[str]:
+info = torch.utils.data.get_worker_info()
+rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
+world = torch.distributed.get_world_size() if torch.distributed.is_initialized() else 1
+wid = info.id if info else 0
+nworkers = info.num_workers if info else 1
+g = torch.Generator().manual_seed(self.seed)
+order = torch.randperm(len(self.shards), generator=g).tolist()
+return [self.shards[i] for i in order][rank * nworkers + wid :: world * nworkers]
+def __iter__(self):
+g = torch.Generator().manual_seed(self.seed + 1)
+buf: list = []
+for shard in self._my_shards():
+for example in read_shard(shard): if len(buf) &lt; self.buffer_size:
+buf.append(example)
+# yields tensors from one file
+else:
+j= int(torch.randint(len(buf), (1,), generator=g))
+buf[j], out = example, buf[j]
+yield out
+while buf:
+yield buf.pop()
+The sharding constraint people miss: the shard count should be a multiple of world_size * num_workers.
+Otherwise some ranks get one extra shard, every other rank waits at the epoch barrier, and your step time is
+set by the slowest rank. With 1,000 shards and 8 ranks times 4 workers equals 32 readers, 1,000 is not
+divisible by 32 and eight readers do extra work every epoch. Round to 1,024.
+</p><h3 id="ten-data-infrastructure-interview-questions-627">Ten data infrastructure interview questions</h3><p>
+Q. Why can a corrupted feature leave offline metrics unchanged?
+Correlated features absorb the signal, and the metric is an average over the whole evaluation set while the
+corruption may affect a slice or add unbiased noise. Aggregate metrics have a noise floor of the same order as
+the effect. Slice metrics and feature-level distribution checks catch it; a global AUC does not.
+509</p></section><section id="page-510"><small>Page 510</small><p>Chapter 20. Data and Feature Infrastructure
+. The same absolute threshold is far too tight on
+Q. Warn or block?
+Block when the check is deterministic and a violation guarantees garbage: schema, type, referential integrity,
+split leakage. Warn when the check is statistical and a violation is merely suspicious: PSI, cardinality drift
+within tolerance, slice size. Blocking on statistical checks trains people to disable them.
+Q. Why is a fixed null-rate threshold wrong?
+Because the sampling error of an observed rate scales as small partitions and far too loose on large ones. Use .
+Q. PSI or a KS test?
+PSI, or another effect-size measure, at warehouse scale. A KS test&#x27;s -value depends on millions of rows it rejects for differences that do not matter. Use hypothesis tests when genuinely need a false-positive guarantee.
+, so with hundreds of
+is small and you
+Q. How do you detect leakage between train and test?
+Hash canonicalised rows and intersect the split hash sets for exact duplicates; MinHash bands for near-
+duplicates in text; and for entity data, split by entity and assert the entity sets are disjoint. Also check for time
+leakage: no test example may precede a training example in event time if the model will be applied forward in
+time.
+Q. What is the identity of a dataset?
+The hash of its bytes, aggregated over files into a single ID. Not the query, not the path, not the date, because
+sources mutate, queries are non-deterministic and paths are overwritten.
+Q. Storage cost of immutable snapshots?
+Content-defined chunking plus reference-counted retention. A 2 TB table with 3 percent daily churn costs
+about 24 TB a year instead of 730 TB, provided the snapshot is sorted so that changes are localised into few
+chunks.
+Q. Can you guarantee a reproducible training run?
+You can guarantee re-derivability of every artefact and a metric within the seed-variance band, given pinned
+data ID, commit, resolved config, image digest and seeds. You cannot guarantee bitwise equality across
+hardware or world size because floating-point reduction order changes.
+Q. What do you do with an out-of-domain value at serving time?
+Clamp numerics to the trained range, map unseen categories to the out-of-vocabulary bucket, log the event
+with the feature name, and increment a degradation counter. If the count of degraded features crosses a
+threshold, fall back to a simpler model or a cached prediction rather than serving a prediction from an input
+the model has never seen.
+Q. Why not one file per example?
+Per-object latency dominates. 100 million 4 KB objects at 10 ms and 1,024-way concurrency is roughly 977
+seconds of latency floor per epoch versus 200 seconds for a 400 GB sequential read, plus listing and metadata
+overhead. Shard to a few hundred megabytes and recover shuffling with shard-order permutation plus an in-
+memory shuffle buffer.
+510</p></section><section id="page-511"><small>Page 511</small><p>Chapter 20. Data and Feature Infrastructure
+, PSI with a 0.1 warn and 0.25
+</p><h3 id="chapter-20-checklist-628">Chapter 20 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+ML data quality differs from analytics quality because failures are silent; put checks in the training and
+serving paths, not only the warehouse.
+Know each check by the failure it catches: schema, range, null rate, cardinality and vocabulary overlap,
+distribution, referential integrity, freshness.
+Use statistical thresholds, not constants: null alert at block.
+Block on deterministic checks; warn on statistical ones, or people disable them.
+A training run must fail on label-distribution collapse, cross-split duplicates and empty slices before it
+consumes a GPU.
+At serving time reject contract violations, clamp out-of-domain values, log them, and have a tested fallback
+when too many features degrade.
+A dataset&#x27;s identity is a content hash, never the query that produced it.
+Reproducibility is five pins recorded in the registry: data ID, commit SHA, resolved config hash, image
+digest, seeds.
+Promise statistical reproducibility within the seed-variance band, not bitwise equality across hardware.
+Maintain lineage from model version to source partitions for both regulators and incident response.
+Deletion propagates to snapshots and is complete in models only after one retrain cycle; state that SLA ex‐
+plicitly.
+Store training data as sorted columnar shards of a few hundred megabytes, a multiple of world size times
+workers, and shuffle at both shard and buffer level.
+511</p></section><footer><a href="../chapter-19-the-ml-system-design-framework/">← Previous chapter</a><a href="../chapter-21-deployment-monitoring-and-the-model-lifecycle/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

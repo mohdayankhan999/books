@@ -1,0 +1,668 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 37. The Long Tail and Unseen Problems</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 37. The Long Tail and Unseen Problems</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=1071">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-eight-and-the-pattern-each-reuses-1431">The eight and the pattern each reuses</a><a href="#s72-design-a-counting-and-cardinality-service-1432">S72. Design a counting and cardinality service</a><a href="#s73-design-a-content-deduplication-service-1433">S73. Design a content deduplication service</a><a href="#s74-design-an-online-voting-or-polling-system-1434">S74. Design an online voting or polling system</a><a href="#s75-design-offline-capable-ticket-or-pass-validation-1435">S75. Design offline-capable ticket or pass validation</a><a href="#s76-design-an-e-signature-and-document-workflow-service-1436">S76. Design an e-signature and document workflow service</a><a href="#s77-design-a-helpdesk-and-ticketing-system-1437">S77. Design a helpdesk and ticketing system</a><a href="#s78-design-a-smart-home-hub-1438">S78. Design a smart-home hub</a><a href="#s79-design-an-online-proctoring-platform-1439">S79. Design an online proctoring platform</a><a href="#designing-something-you-have-never-seen-1440">Designing something you have never seen</a><a href="#the-five-axes-1441">The five axes</a><a href="#the-pattern-index-1442">The pattern index</a><a href="#the-five-architectures-that-cover-most-systems-1443">The five architectures that cover most systems</a><a href="#s80-design-a-webhook-delivery-service-1444">S80. Design a webhook delivery service</a><a href="#s81-design-a-coupon-and-promotion-engine-1445">S81. Design a coupon and promotion engine</a><a href="#s82-design-a-link-preview-and-unfurl-service-1446">S82. Design a link preview and unfurl service</a><a href="#s83-design-a-comment-and-threading-service-1447">S83. Design a comment and threading service</a><a href="#s84-design-an-audit-log-service-1448">S84. Design an audit log service</a><a href="#the-fifteen-minute-checklist-for-any-design-1449">The fifteen-minute checklist for any design</a></nav></details></aside><article><section id="page-1071"><small>Page 1071</small><p>Chapter 37. The Long Tail and Unseen Problems
+Chapter 37. The Long Tail and Unseen
+Problems
+The eight designs below each get roughly a page. They recur often enough that you will meet one, and each
+maps cleanly onto a primitive taught earlier, so the real exercise is the mapping: recognise the shape in ninety
+seconds, then spend your forty-five minutes on the one part that is genuinely hard.
+</p><h3 id="the-eight-and-the-pattern-each-reuses-1431">The eight and the pattern each reuses</h3><p>
+S77 helpdesk
+Workflow state machine
+and timers
+S79 proctoring
+S75 offline validation
+Signed credentials and
+offline cache
+S78 smart home hub
+S73 deduplication
+Content hashing and LSH
+S76 e-signature
+S72 counting service
+Sketches and sharded
+counters
+S74 voting
+Figure 37.1 — The eight and the pattern each reuses
+1071</p></section><section id="page-1072"><small>Page 1072</small><p>Chapter 37. The Long Tail and Unseen Problems
+Design Primitive it reuses Where it was taught The part that is actually new
+S72 counting sketches, sharded writes Chapter 8 sketches, Chapter 4 par‐
+titioning
+choosing exact against approximate
+per query
+S73 dedup hashing, inverted index Chapter 11 search indexes banding so lookup is sublinear
+S74 voting write contention, cache-
+aside
+Chapter 6 caching one vote per identity under a spike
+S75 offline valida‐
+tion
+signing, replicated allowlists Chapter 14 auth staleness window and double entry
+S76 e-signature workflow saga, object store Chapter 12 sagas tamper-evident audit chain
+S77 helpdesk state machine, scheduled
+jobs
+Chapter 7 queues pause-and-resume SLA clocks
+S78 smart home edge autonomy, desired
+state
+Chapter 5 replication hub keeps working offline
+S79 proctoring synchronised spike, media
+upload
+Chapter 3 estimation 153 Gbps ingest at one instant
+</p><h3 id="s72-design-a-counting-and-cardinality-service-1432">S72. Design a counting and cardinality service</h3><p>
+Asked at. Ad tech, social platforms, observability vendors · Very common, and it is the primitive the other
+seven borrow from.
+The interesting bit. Three questions that look identical to a product manager — how many events, how many
+distinct users, which are the top terms — have three different structures with three different memory and
+error profiles. Getting the mapping right is the whole answer.
+Shape of the answer. One API: incr(key, n), add_distinct(key, member), topk(key, k), all keyed by
+(metric, entity, time_bucket) with that tuple as the partition key. Exact counters are Redis or a KV row
+per shard; approximate structures are byte blobs in the same store, merged on read. Writes land on a Kafka
+topic partitioned by key so a single hot key is absorbed by a stream job rather than by the database, and the
+job flushes one update per key per second instead of one per event.
+Assume a hot key taking 50,000 increments per second. A single Postgres row supports roughly 1,000–2,000
+serialised updates per second before lock contention dominates, so split the counter into 64 shard rows: 780
+writes per second each, and a read sums 64 rows. Storage is trivial — 64 rows of 16 bytes is 1 KB per counter.
+Question Structure Memory per
+key
+Error Mergeable
+Total events 64 sharded counters 1 KB exact yes, sum
+Distinct users,
+large
+HyperLogLog, 12 KB 0.81% relative yes, register-wise
+max
+Distinct users,
+small
+exact set to 1,000 ids up to 8 KB exact yes, union
+Top 100 terms count-min sketch 2048 by 5 plus
+heap
+40 KB at most 0.13% of , overestim‐
+ate only
+yes, add
+1072</p></section><section id="page-1073"><small>Page 1073</small><p>Chapter 37. The Long Tail and Unseen Problems
+HyperLogLog error is ; at registers of 6 bits that is $12{,}288$ bytes and 0.81% standard
+error, so a true 10 million distinct users reads back as 9.92–10.08 million one standard deviation of the time.
+Count-min with width 2048 gives , so on a stream of events any counter overestimates by
+at most 1.33 million with probability .
+The deep dive that decides it. Mergeability is why sketches win, not memory. Store one HLL per (key,
+minute); a 30-day distinct-user query unions 43,200 sketches with a register-wise max, which is associative
+and idempotent, so late-arriving events and replayed Kafka partitions are safe. Exact distinct counts have no
+such property — you cannot add two COUNT(DISTINCT) results — so you would keep the raw id set, which at
+10 million 8-byte ids is 80 MB per key per day.
+Interview probe. Product wants the distinct-user number on the billing invoice. Do you use your HyperLogLog?
+Strong answer. No. 0.81% error on a $100,000 invoice is $810 either way, and &quot;either way&quot; is the problem — a
+customer who audits will find it. Bill from exact counters over the raw event log, run the sketch for the dashboard,
+and state the two numbers will differ by under 1%. Red flag. Candidate reaches for HyperLogLog for everything
+because it is the fun answer, and cannot state its error term.
+Follow-ups. (1) How do you make increments idempotent under at-least-once delivery? Carry an idempotency
+key per event and dedupe in the stream job with a bounded window — a 10-minute Bloom filter of event ids
+costs about 1.2 MB per million events at 1% false positives, and a false positive drops one increment, which for
+a counter in the millions is acceptable. (2) Sliding window instead of tumbling? Keep per-minute sketches and
+sum or merge the last 1,440 for a rolling day; hourly rollups cut that to 24 reads at the cost of one hour of
+granularity.
+</p><h3 id="s73-design-a-content-deduplication-service-1433">S73. Design a content deduplication service</h3><p>
+Asked at. Storage and backup vendors, content platforms, trust-and-safety teams · Common.
+The interesting bit. Exact duplicates are a hash table lookup and take one minute of the interview. Near-
+duplicates — the same article with a changed headline, the same image recompressed — require locality-
+sensitive hashing, and the only question that matters is how you avoid comparing the new document against
+all one billion existing ones.
+Shape of the answer. Two paths. On ingest, compute SHA-256 over normalised bytes and look it up: at 1
+billion documents that index is 32 bytes of digest plus an 8-byte doc id, 40 GB, sharded by digest prefix, and a
+hit means store a reference instead of the blob. Miss goes to the near-duplicate path: shingle the text into 5-
+word grams, compute a 64-bit simhash, and query the LSH index. Return a verdict of exact, near with a
+distance, or unique.
+The deep dive that decides it. Banding. Two 64-bit simhashes within Hamming distance 3 must agree exactly
+on at least one of any 4 disjoint 16-bit bands, by the pigeonhole principle. So build 4 index tables, each keyed
+on one band, and only compare candidates that collide in some band.
+Bands Bits per band Buckets Docs per bucket at 1B Candidates compared Max distance caught
+4 16 65,536 15,258 61,032 3
+6 11 2,048 488,281 2.9M 5
+8 8 256 3,906,250 31M 7
+Four bands is the usable depth: 61,000 candidates at one XOR-and-popcount each, over a contiguous bucket,
+is well under a millisecond, and index cost is 4 tables times 1 billion times 16 bytes, 64 GB. Six bands to catch
+1073</p></section><section id="page-1074"><small>Page 1074</small><p>Chapter 37. The Long Tail and Unseen Problems
+distance 5 costs 47x more comparisons — that is the trade-off, stated as a number rather than as &quot;it gets
+slower&quot;.
+MinHash is the alternative when similarity is Jaccard over sets rather than over text: 128 permutations banded
+16 by 8 gives a detection threshold near , but the signature is 512 bytes per document, so 512
+GB against simhash&#x27;s 8 GB. Choose minhash for set-shaped data such as playlists or purchase baskets, simhash
+for prose.
+Rule of thumb. Pick the LSH depth from the false-negative rate you can live with, then report the candidate count
+it implies. A candidate who names simhash but cannot say how many comparisons the lookup performs has not
+designed the index, only mentioned it.
+Follow-ups. (1) Deletes? Dedup by reference means the blob outlives the uploader; keep a reference count or,
+safer, sweep with mark-and-sweep nightly, because reference counters drift under retries. (2) Adversarial eva‐
+sion? Attackers pad and reorder to move past distance 3; add a second signal such as perceptual hashing for
+images and accept that near-dup detection is a cost imposed on the attacker, not a wall.
+</p><h3 id="s74-design-an-online-voting-or-polling-system-1434">S74. Design an online voting or polling system</h3><p>
+Asked at. Social platforms, live TV and sports apps, civic tech · Common.
+The interesting bit. The correctness requirement is one vote per identity, which is a uniqueness constraint,
+while the load pattern is a spike onto one row. Those two pull in opposite directions: uniqueness wants a
+strongly consistent write, throughput wants a sharded, eventually-consistent counter.
+Shape of the answer. Two writes per vote. First, insert into votes(poll_id, voter_id, option_id, ts)
+with a primary key of (poll_id, voter_id) — the database, not your application, enforces one vote per iden‐
+tity, and a duplicate submit gets a constraint violation you translate into a 200 with the existing vote. Second,
+increment a sharded tally asynchronously from the vote table via change data capture, so tallies are derived
+state you can always rebuild. Reads hit a cached result object.
+Assume a televised poll: 10 million votes in the 5-minute window is 33,000 writes per second peak. Sharding
+the tally 256 ways puts 130 increments per second on each shard. Two million concurrent viewers polling
+every 10 seconds is 200,000 read QPS on a single JSON blob — that goes to the CDN with a 5-second TTL,
+and 5 seconds of staleness at 33,000 votes per second means the displayed number trails by up to 165,000
+votes. Say that out loud and get the product owner to accept it; the alternative is 200,000 QPS at your origin
+for numbers nobody reads that precisely.
+The deep dive that decides it. Anonymity and verifiability genuinely conflict. To let a voter check their own
+vote was counted you must link them to their choice, which is exactly what anonymity forbids. The practical
+compromise is a blinded receipt: store (poll_id, voter_id) in the eligibility table and (poll_id, token,
+option_id) in the ballot table, where token is a random value handed to the client and never stored along‐
+side voter_id. The voter can verify their token appears with their option; nobody can walk from voter to
+option. This is weaker than cryptographic end-to-end verifiability and it depends on you not correlating by
+timestamp — say that rather than claiming the design is anonymous.
+Interview probe. How do you stop one person voting 10,000 times? Strong answer. Uniqueness on identity is
+the constraint, so the problem reduces to identity strength: authenticated account is strong, phone number is
+medium, cookie plus IP is decorative. State which tier the product buys, add rate limiting per identity and per
+source subnet, and keep an append-only audit log of accepted and rejected ballots so a disputed result can be
+recounted from raw records.
+1074</p></section><section id="page-1075"><small>Page 1075</small><p>Chapter 37. The Long Tail and Unseen Problems
+Follow-ups. (1) Final tally correctness? At poll close, stop accepting writes, then recompute from the vote table
+with a single aggregation job — the sharded counters are for the live display only. (2) A poll goes viral 100x
+forecast? Load shed by sampling the tally update path, never the vote insert path; losing display precision is
+acceptable, losing ballots is not.
+</p><h3 id="s75-design-offline-capable-ticket-or-pass-validation-1435">S75. Design offline-capable ticket or pass validation</h3><p>
+Asked at. Ticketing platforms, transit, event and travel companies · Occasional but a strong discriminator.
+The interesting bit. Throughput is not the challenge. A 60,000-seat stadium admitted through 200 gates over
+60 minutes is scans per second per gate. The challenge is that the scanner must
+return a verdict in under 300 milliseconds with no network at all, which makes the server-side uniqueness
+check unavailable exactly when you need it.
+Shape of the answer. Move the proof into the credential. Issue each ticket as a signed object — ticket id,
+event id, seat, validity window — signed with Ed25519 by an issuing key whose public key is pre-loaded on
+every scanner. Verification is local, costs roughly 50–100 microseconds on a phone-class CPU, and needs no
+network. The barcode carries about 100 bytes of payload plus a 64-byte signature, comfortable for a QR code.
+Signature validity is not admission validity, so the scanner also holds a revocation list, refreshed whenever it
+has connectivity. At 60,000 tickets with 1% revoked, that is 600 ids: a Bloom filter sized for 600 entries at 1%
+false positives is about 720 bytes, and a false positive means a valid ticket gets sent to a supervisor, which is
+the right failure direction. Every scan is written to a local append-only log and pushed to the server when
+connectivity returns.
+The deep dive that decides it. The staleness window and the double-entry risk it creates. If scanners sync
+every 60 seconds, then within any 60-second window a copied ticket can be admitted at gate A and gate B,
+because neither has heard about the other. The exposure is bounded and computable: sync interval times the
+number of gates. Choose the interval against the fraud cost — 60 seconds across 200 gates means at most 200
+duplicate admissions per ticket per window in theory, near zero in practice because a fraudster must physically
+reach two gates. Same-gate replay is fully prevented by the local log. Reconciliation on reconnect is set union,
+keyed by ticket id, with first_scan_wins and every subsequent scan recorded as a conflict for the fraud
+team; deliberately do not try to resolve conflicts automatically, because the correct action is human.
+In practice. Transit gates run this way and accept the same exposure. A gate that fails closed when the network
+drops strands passengers, which costs more in one rush hour than a season of duplicate rides — so they fail
+open with local signature checks and reconcile overnight.
+Follow-ups. (1) Key rotation? Ship two public keys, rotate the signing key on a schedule with an overlap
+window longer than your longest advance sale. (2) Screenshot resale? Rotating barcodes derived from a time-
+based code inside the app, which sacrifices the paper-ticket path.
+</p><h3 id="s76-design-an-e-signature-and-document-workflow-service-1436">S76. Design an e-signature and document workflow service</h3><p>
+Asked at. SaaS document platforms, fintech, HR tech · Occasional.
+The interesting bit. The system of record is not the document, it is the audit trail. If you are ever in court, the
+question is not &quot;do you have the PDF&quot; but &quot;can you prove what each party saw and when, and that nothing
+changed after&quot;.
+1075</p></section><section id="page-1076"><small>Page 1076</small><p>Chapter 37. The Long Tail and Unseen Problems
+Shape of the answer. An envelope is a workflow instance. Envelope holds the document reference and
+status; Recipient holds role, routing order and status; AuditEvent is append-only. Routing order encodes
+both patterns: recipients with the same order number are parallel and notified together, distinct order
+numbers are sequential and the next group is notified only when the previous group completes. The state
+machine is draft → sent → partially_signed → completed, with declined, voided and expired as ter‐
+minal states — the same state-machine-plus-timers shape as Chapter 12&#x27;s saga, minus compensation, because
+a declined envelope needs no rollback.
+Tamper-evidence is hashing. Store sha256 of the original document, of each signed intermediate, and of the
+final, and chain audit events: entry_hash = SHA256(prev_hash || event_json). Any edit to any event inval‐
+idates every subsequent hash, so a single published head hash certifies the whole chain. Add a trusted
+timestamp from an RFC 3161 authority on completion if the jurisdiction wants proof the signature predates a
+date.
+Capacity is unremarkable and worth one line: 1 million envelopes a year at 2 MB average is 2 TB per year,
+times a 7-year retention is 14 TB — object storage with a lifecycle rule to cold tier after 90 days, and object
+lock so retention cannot be shortened by a compromised admin.
+The deep dive that decides it. Reminders and expiry are the operational bulk of the system and they are a
+scheduling problem, not a business-logic problem. One row per pending recipient with a next_action_at
+timestamp, plus a poller that claims due rows in batches with SELECT ... FOR UPDATE SKIP LOCKED — re‐
+minders at day 3, 7 and 14, expiry at day 30. A million envelopes with 3 recipients each generates about 9
+million reminder evaluations a year, roughly 0.3 per second, so a single worker suffices; the failure mode is
+duplicate reminders after a crash, which is why each reminder send carries an idempotency key derived from
+(recipient_id, reminder_number).
+Follow-ups. (1) Signer disputes they signed? Serve the audit chain: IP, user agent, consent click, document hash
+at view time, and the fact that the hash at view equals the hash at sign. (2) Legal hold during retention expiry?
+Hold flags must suppress deletion, so make the lifecycle job consult a hold table rather than trusting a
+timestamp alone.
+</p><h3 id="s77-design-a-helpdesk-and-ticketing-system-1437">S77. Design a helpdesk and ticketing system</h3><p>
+Asked at. Enterprise SaaS, internal tooling teams, IT service providers · Common, and often given as an &quot;easy&quot;
+problem that gets hard fast.
+The interesting bit. Everything except the SLA timer is CRUD. The SLA timer is where senior candidates
+separate themselves, because a support clock does not run on wall time — it pauses when the ticket is waiting
+on the customer, and it only advances during business hours in the customer&#x27;s timezone.
+Shape of the answer. Ticket with a lifecycle of new → open → pending → resolved → closed plus re‐
+opened, an assignment engine that evaluates ordered rules (queue by product, skill match, round-robin within
+the eligible agent set, load cap per agent), and escalation as a timer that fires when an SLA is at 75% and
+again at breach. Search is a separate concern: index ticket subject, body and comments into an inverted index
+with tenant id as a filter, because agents search by phrase and by requester, and Chapter 11 already covers
+why that is not a LIKE query.
+Store elapsed time, not deadlines. Two fields — accumulated milliseconds and a running_since timestamp —
+survive a pause, a resume, a business-calendar change and a retroactive priority change; a stored due_at does
+not.
+1076</p></section><section id="page-1077"><small>Page 1077</small><p>Chapter 37. The Long Tail and Unseen Problems
+def sla_elapsed_ms(accumulated_ms: int, running_since: int | None,
+now: int, calendar: &quot;BusinessCalendar&quot;) -&gt; int:
+if running_since is None: # paused, clock frozen
+return accumulated_ms
+return accumulated_ms + calendar.business_ms_between(running_since, now)
+Event Effect on the clock Common bug
+Agent replies, status open clock runs forgetting the calendar, so nights count
+Set pending, waiting on cus‐
+tomer
+fold elapsed in, clear run‐
+ning_since
+leaving the clock running and breaching every SLA
+overnight
+Customer replies set running_since = now resetting accumulated to zero
+Priority raised P3 to P1 target changes, elapsed does not recomputing due_at from creation and instantly breach‐
+ing
+Worked example: 8 business hours of first-response SLA, calendar 09:00–17:00 Monday to Friday. Ticket
+opens Friday 16:00, consuming 1 hour before close; the remaining 7 hours land Monday 09:00–16:00, so the
+breach moment is Monday 16:00 and the 75% warning fires Monday at 14:00. If the customer is asked for logs
+Monday 10:00 and replies Tuesday 12:00, those 26 wall hours contribute zero.
+Red flag. Candidate stores due_at at ticket creation and computes breach as now &gt; due_at. Ask what happens
+when the customer goes quiet for a week, or when a P3 becomes a P1, and the design collapses.
+Follow-ups. (1) Timers at 10 million open tickets? Do not poll every ticket; keep a min-heap or a next_dead‐
+line_at index and only scan rows due in the next minute, which is thousands of rows, not millions. (2)
+Merged and linked tickets? Merging must pick one surviving SLA, normally the earliest-created, and the audit
+trail must show which clock was discarded.
+</p><h3 id="s78-design-a-smart-home-hub-1438">S78. Design a smart-home hub</h3><p>
+Asked at. Consumer IoT, device platforms, home security · Occasional, common at hardware companies.
+The interesting bit. The key requirement is negative: the lights must still turn on when the internet is down.
+That single sentence forces the control loop onto the local hub and demotes the cloud to configuration, history
+and remote access.
+Shape of the answer. Devices speak a low-power protocol — Zigbee, Thread, BLE — to a hub that holds the
+automation rules, the device registry and the last-known state. The hub runs rules locally and speaks MQTT
+over TLS to the cloud with QoS 1 for state reports and commands. Each device has two documents: reported
+state, which is last-known and possibly hours stale for a battery sensor that wakes every 6 hours, and desired
+state, which the hub retries toward until the device acknowledges. That split is the whole reconciliation
+model, and it is what makes the system tolerant of devices that are asleep.
+The hub is also the traffic reducer. 50 devices per home reporting every 30 seconds is 1.67 messages per
+second per home; 10 million homes talking directly to the cloud is 16.7 million messages per second, which is
+a large fleet of brokers. The hub aggregates into one rollup per 30 seconds, so the cloud sees
+messages per second — a 50x reduction and the justification for the hub existing at all, beyond offline opera‐
+tion.
+The deep dive that decides it. Command delivery with acknowledgement, and the honesty about what &quot;ac‐
+knowledged&quot; means. A command has four observable states: accepted by cloud, delivered to hub, sent to
+1077</p></section><section id="page-1078"><small>Page 1078</small><p>Chapter 37. The Long Tail and Unseen Problems
+device, confirmed by device state change. Only the fourth means the light is on. The UI must reflect an in-
+flight state rather than optimistically flipping the toggle, because a Zigbee device that missed the frame will
+otherwise show on while being off. Retry with exponential backoff for a bounded window — 30 seconds for a
+lock, longer for a thermostat — then surface a failure, and make commands idempotent with a command id so
+a retried &quot;unlock&quot; cannot become two actions.
+Firmware rollout is waves with a bake time: 1% of the fleet, hold 24 hours, then 5%, 25%, 100%, with an
+automatic halt if the post-update failure rate exceeds 0.5% or the check-in rate drops. At 10 million devices,
+the 1% wave is 100,000 devices — enough to see a 0.5% regression, small enough that bricking them is sur‐
+vivable. Always ship an A and B partition so a bad image rolls back locally without a truck roll.
+Follow-ups. (1) Hub dies? Devices retain last state, the cloud holds a backup of rules, and a replacement hub
+re-provisions from cloud config; document that automations are dead in the interim, because claiming
+otherwise is a lie. (2) Two hubs in one home? One is authoritative per device via a lease, otherwise both drive
+conflicting desired states.
+</p><h3 id="s79-design-an-online-proctoring-platform-1439">S79. Design an online proctoring platform</h3><p>
+Asked at. Ed tech, certification bodies, remote hiring platforms · Occasional, and a good ethics probe.
+The interesting bit. A hard start time. Every candidate connects within the same minute and then uploads
+media continuously for three hours, so this is a synchronised spike followed by a sustained ingest plateau, and
+the arithmetic decides the architecture before you draw anything.
+Shape of the answer. Assume 200,000 candidates for a 09:00 exam, all connecting within 60 seconds: 3,333
+new sessions per second, which is the number that kills a naive design. Media per candidate is webcam video
+at 500 kbps, audio at 64 kbps and screen capture at 200 kbps, about 764 kbps or 96 KB/s. Fleet ingest is
+GB/s, roughly 153 Gbps. Over a 3-hour exam that is 1.04 GB per candidate and 207
+TB per sitting.
+153 Gbps through your own media servers is a data-centre project. So do not: have the client record locally in
+10-second segments and PUT each segment straight to object storage through a presigned URL, with the CDN
+edge terminating TLS. Object storage absorbs 19.2 GB/s without complaint, the client buffers to disk through a
+network blip and back-fills, and your servers only handle control plane and events. Presigned URLs are minted
+in advance — issue a batch of 60 at session start rather than one round trip per segment, or the control plane
+sees 20,000 requests per second just for URLs.
+Events are the cheap, high-value stream: face-not-detected, second-face, tab-switch, paste, gaze-off-screen. At
+roughly 20 flags per candidate that is 4 million events per sitting, tens of bytes each — a few hundred
+megabytes, indexed by (session_id, ts) so a reviewer can jump the video to a flag.
+The deep dive that decides it. Reviewer workflow makes the economics work. Nobody watches 600,000 can‐
+didate-hours. Score sessions by flag severity, review only the top 5% — 10,000 sessions at 4 minutes of clipped
+review each is 667 reviewer-hours, about 84 reviewer-days, which is a staffing plan. Reviewers see clips
+around flags, not full recordings, and every decision is logged with the reviewer id.
+Interview probe. The model flags a candidate for looking away 40 times. Do you fail them? Strong answer. No.
+Automated flags are triage input, never a verdict — the false-positive population is systematically biased toward
+people with ADHD, poor lighting, small screens and shared rooms. State the integrity-versus-privacy trade-off
+explicitly: keep retention short, typically 30–90 days, scope capture to the exam window only, disclose exactly
+what is recorded before consent, and make a human decision reviewable and appealable. A candidate who op‐
+timises only detection accuracy here has failed the judgement question, not the technical one.
+1078</p></section><section id="page-1079"><small>Page 1079</small><p>Chapter 37. The Long Tail and Unseen Problems
+Follow-ups. (1) Candidate&#x27;s upload fails mid-exam? Buffer locally, keep the exam running, and back-fill on
+reconnect; blocking the exam on telemetry punishes the wrong party. (2) Sitting is 2 million, not 200,000?
+Stagger start times into 15-minute cohorts. A 10x spike is a scheduling problem before it is an engineering
+one, and saying so is the senior answer.
+</p><h3 id="designing-something-you-have-never-seen-1440">Designing something you have never seen</h3><p>
+You will get a prompt you have not rehearsed. It happens to almost everyone, and it is not the disaster
+candidates think it is — interviewers reuse prompts inside a team but not across companies, so the base rate of
+a novel prompt in any given loop is high. What is being scored is not recall. It is whether you can classify an
+unfamiliar workload and then reach for machinery you already understand.
+The move is to spend the first ninety seconds classifying rather than drawing. Say the classification out loud. It
+buys you thinking time, it tells the interviewer you have a method, and it produces the shortlist of components
+before you commit to any of them.
+</p><h3 id="the-five-axes-1441">The five axes</h3><p>
+Classify every unseen workload along exactly five axes. Each one is answerable with one arithmetic step and
+each one selects machinery.
+Axis Ask out loud Cheap measurement What it selects
+Read-heavy or
+write-heavy
+What is the read to write ratio
+at the hottest object?
+Reads per second divided by
+writes per second
+Cache and replica strategy, Chapter 7
+Consistency,
+per operation
+Which single operation would
+be wrong if it read stale data?
+Count the operations that must
+be linearizable
+Single-leader writes versus quorum
+versus eventual, Chapter 6
+Fan-out shape One write touches how many
+readers or downstreams?
+Writes per second times
+average recipients
+Fan-out on write versus fan-out on read,
+Chapter 8
+Contention How many writers per second
+hit the single hottest key?
+Peak writes divided by distinct
+keys, then multiply by skew
+Optimistic concurrency, sharded coun‐
+ters, or a per-key serialised writer,
+Chapter 9
+Binding con‐
+straint
+Is the SLO a p99 latency or a
+completion deadline?
+Compare the interactive p99
+target against the batch win‐
+dow
+Whether batching and queueing are free
+or forbidden
+Ratios matter more than absolutes. Above roughly 100 reads per write, the read path is the whole design and
+the write path can be a single leader with synchronous replication. Below about 10 reads per write, the
+interesting design is the write path and caching is close to useless — a cache with a 90 percent hit rate on a 5-
+to-1 workload saves you four reads and costs you an invalidation on every write.
+Consistency is per operation, never per system. In a booking system, search availability can be 30 seconds
+stale with no user harm, while confirm seat 14C must be linearizable. Candidates who answer &quot;strong con‐
+sistency&quot; for the whole system have thrown away the only cheap scaling lever they had.
+Contention is the axis people forget, and it is the one that actually breaks systems. A single row under
+optimistic concurrency control with a 2 ms transaction hold time tops out near $1/0.002 = 500$ successful
+writes per second in theory, and in practice you plan for 100 to 200 before retry storms eat the rest. If your
+hottest key exceeds that, you already know the answer is either shard rows summed on read or a single-
+writer queue partitioned by that key.
+1079</p></section><section id="page-1080"><small>Page 1080</small><p>Chapter 37. The Long Tail and Unseen Problems
+Red flag. Candidate draws a load balancer, three app servers and a database in the first two minutes, before
+stating a single number. That diagram is identical for a URL shortener and a stock exchange, which is exactly why
+it earns nothing.
+Rule of thumb. State all five axes in under two minutes, in one sentence each. &quot;This is read-heavy at about 500
+to 1, only the redemption operation needs linearizability, fan-out is one to a few hundred, the hottest key takes
+maybe 5,000 writes per second at peak, and the binding constraint is a 200 ms p99.&quot; You have now defined the
+design, and the rest of the round is filling it in.
+</p><h3 id="the-pattern-index-1442">The pattern index</h3><p>
+This table is the transfer mechanism. Left column is a phrase you will hear or derive from the prompt. Right
+column is the machinery and where it lives in this book. When you meet an unseen problem, decompose it
+into three or four of these rows and you have a design.
+1080</p></section><section id="page-1081"><small>Page 1081</small><p>Chapter 37. The Long Tail and Unseen Problems
+Requirement phrase Pattern, and where it lives
+Many readers of one item Cache-aside with request coalescing against thundering herd, read replicas, and a per-key hot-key
+fan-out of cache copies. Chapter 7
+One item contended by
+many writers
+Optimistic concurrency with a version column first, then sharded sub-counters summed on read,
+then a per-key single-writer queue. Chapter 6 and Chapter 9
+Fan-out to many recipients Fan-out on write into per-recipient materialised inboxes, fan-out on read for high-degree producers,
+hybrid at a threshold you name. Chapter 8
+A large object to store Blob store with presigned upload URLs, metadata row in the database, CDN in front, multipart
+upload above about 100 MB. Chapter 10
+A proximity query Geohash or S2 cell prefix as the partition key, or a quadtree for skewed density. Chapter 12
+Ordering within a stream Make the ordering key the partition key, one partition per entity, monotonic sequence numbers, and
+accept that global ordering costs you a single writer. Chapter 8
+An unbounded counter Approximate with HyperLogLog or count-min sketch when exactness is not required, otherwise
+stream aggregation into windowed rollups. Chapter 8
+A long-running operation Return 202 with a job id, durable job record, worker pool, status endpoint plus optional webhook.
+Chapter 8
+An unreliable external de‐
+pendency
+Circuit breaker, timeouts shorter than the caller&#x27;s, retry with exponential backoff and jitter, bulkhead
+thread pools, dead-letter queue. Chapter 14
+A spike at a known time Pre-warm caches and pre-scale, admission control with a queue and a fair lottery, load shedding of
+non-critical endpoints. Chapter 13
+A per-tenant noisy neigh‐
+bour
+Per-tenant token bucket quotas, weighted fair queueing on shared workers, and shard placement
+that isolates the largest tenants. Chapter 13
+A hold-then-confirm book‐
+ing
+Reservation row with a TTL, idempotency key on confirm, saga with compensating release, reaper
+for expired holds. Chapter 14
+Exactly-once user-visible
+effect
+Idempotency key stored with the result, at-least-once delivery plus a dedupe table keyed on
+producer sequence. Chapter 14
+Immutable history that
+must be provable
+Append-only log, hash chain over entries, write-once object storage with retention lock. Chapter 10
+Data that expires TTL at write time, tiering from hot store to blob storage, partition by time so deletes are partition
+drops. Chapter 5
+Search over free text Inverted index in a search cluster fed by change data capture, never LIKE on the primary data‐
+base. Chapter 11
+Interview probe. &quot;We need a leaderboard of the top 100 advertisers by spend, updated live.&quot; Which rows of that
+table apply? Strong answer. Three of them. An unbounded counter per advertiser, so sharded counters or stream
+aggregation. One item contended by many writers if one advertiser dominates, so shard that key. And many
+readers of one item for the leaderboard itself, so compute the top 100 every few seconds into a single cached
+blob rather than sorting on every request. Then name the freshness you are buying: a 5 second stale leaderboard,
+which nobody will notice, in exchange for a read path that is one cache get.
+</p><h3 id="the-five-architectures-that-cover-most-systems-1443">The five architectures that cover most systems</h3><p>
+Almost every problem in this chapter — and most in Part II — is one of the following five with different nouns.
+Learn the five shapes and the transfer is mechanical.
+One. The cached read path. Read-heavy, no strong consistency requirement on reads, latency-bound.
+1081</p></section><section id="page-1082"><small>Page 1082</small><p>Chapter 37. The Long Tail and Unseen Problems
+Client
+CDN or edge cache
+API service
+Key value cache
+Primary database
+Read replica
+Figure 37.2 — The five architectures that cover most systems
+Two. The asynchronous write pipeline. Write-heavy or slow-dependency work, throughput-bound, at-least-
+once delivery with idempotent consumers.
+1082</p></section><section id="page-1083"><small>Page 1083</small><p>Chapter 37. The Long Tail and Unseen Problems
+Client
+API service
+Outbox table
+Durable log or queue
+Worker pool
+Datastore Dead letter queue
+Job status store
+Figure 37.3 — The five architectures that cover most systems
+Three. The fan-out-on-write materialised view. One write, many readers who each need a cheap
+personalised read.
+1083</p></section><section id="page-1084"><small>Page 1084</small><p>Chapter 37. The Long Tail and Unseen Problems
+Producer write
+Write service
+Change log
+Fanout workers
+Per recipient inbox
+Hybrid path for high
+degree producers
+Reader feed API
+Figure 37.4 — The five architectures that cover most systems
+Four. The hold-and-confirm reservation. Contended finite inventory, linearizable at the moment of
+commitment only.
+1084</p></section><section id="page-1085"><small>Page 1085</small><p>Chapter 37. The Long Tail and Unseen Problems
+start1
+__
+Available
+Held
+Confirmed
+Released
+Figure 37.5 — The five architectures that cover most systems
+Five. The ingest-aggregate-serve analytics pipeline. High-volume append-only events, queries over
+aggregates rather than rows.
+1085</p></section><section id="page-1086"><small>Page 1086</small><p>Chapter 37. The Long Tail and Unseen Problems
+Event producers
+Ingest gateway
+Stream partitioned by
+entity
+Raw archive in blob
+storage
+Windowed aggregator
+Backfill and replay
+Columnar or OLAP store
+Query API
+Figure 37.6 — The five architectures that cover most systems
+The five designs below are deliberately unglamorous, and each is labelled with which of the five it is. That
+label is the answer to &quot;how do I design something I have never seen&quot;.
+</p><h3 id="s80-design-a-webhook-delivery-service-1444">S80. Design a webhook delivery service</h3><p>
+Asked at. Payments and fintech, developer platforms, SaaS infrastructure · Common
+This is architecture two, the asynchronous write pipeline, with the interesting twist that the consumer is
+somebody else&#x27;s server and it is unreliable by definition. That is what makes it a good interview problem: you
+cannot fix the failure, you can only contain it.
+Shape of the answer. Producers emit events; an ingest API writes them to a durable log via the outbox pattern
+so an event is never lost between the business transaction and the delivery pipeline. Delivery workers
+consume, sign the payload with an HMAC over body plus timestamp, POST with a 5 second timeout, and
+record the attempt. Failures re-enqueue with exponential backoff and jitter — 10 s, 1 m, 10 m, 1 h, 6 h, 24 h,
+giving roughly 32 hours of retry across 7 attempts — then land in a dead-letter store the customer can replay
+1086</p></section><section id="page-1087"><small>Page 1087</small><p>Chapter 37. The Long Tail and Unseen Problems
+from a console. Assume 50 million events per day: that is deliveries per second aver‐
+age, 1,750 at a 3x peak, and at a 2 KB payload only 100 GB per day of event bodies, so storage is trivial and
+concurrency is the whole problem.
+The gotcha that decides it. Head-of-line blocking per endpoint. If one customer&#x27;s endpoint starts timing out
+at 5 seconds and you have a single shared queue, that customer consumes your entire worker pool and every
+other customer&#x27;s webhooks stop. The answer is a queue or partition per endpoint plus a circuit breaker keyed
+on endpoint, and a concurrency cap per endpoint — say 20 in-flight — enforced by a token bucket in the
+cache. When the breaker opens after 10 consecutive failures, you stop dispatching that endpoint for 60
+seconds and let its backlog age rather than burning worker slots. Also state the ordering stance explicitly: you
+offer at-least-once with per-object ordering only if the customer opts into a single-concurrency endpoint,
+because ordering and parallelism are mutually exclusive.
+Follow-ups. How does the customer deduplicate? You send a stable event id and a monotonically increasing
+sequence per object, and they keep a seen-ids table; you never promise exactly-once over HTTP. What if a
+customer&#x27;s backlog is 10 million events? Cap the per-endpoint queue depth, shed the oldest with a notification,
+and expose a replay-from-archive API rather than letting an unbounded backlog become your storage problem.
+</p><h3 id="s81-design-a-coupon-and-promotion-engine-1445">S81. Design a coupon and promotion engine</h3><p>
+Asked at. E-commerce, food delivery, travel, subscription billing · Common
+This is architecture one, the cached read path, bolted onto a contended counter. Validation happens on every
+cart view and is read-heavy; redemption is a scarce resource and must not oversell.
+Shape of the answer. A promotion is a rule document — eligibility predicates, discount computation, budget
+caps, validity window — versioned and immutable once published. Rules are evaluated in a stateless service
+that loads the active rule set into memory and refreshes every 30 seconds; with 5,000 active promotions at 4
+KB each, that is 20 MB, so every service instance holds the whole set and rule lookup never touches a
+database. At 20,000 cart views per second and 500 checkouts per second, the read side is 40 to 1 and pure in-
+process cache; the write side is 500 redemptions per second spread over promotions with brutal skew, because
+one flash promotion takes most of it.
+The gotcha that decides it. Global redemption limits under skew. &quot;First 10,000 users get 50 percent off&quot; is a
+single contended counter and, in a flash sale, 20,000 concurrent claims against it. Do not use SELECT ... FOR
+UPDATE on one row; state the number — one row at a 2 ms hold time gives you a few hundred claims per
+second, an order of magnitude short. Split the budget into 32 shard rows of 313 each, claim with a conditional
+decrement on a randomly chosen shard, and fall through to two other shards before declaring the promotion
+exhausted. You will under-issue slightly at the tail as shards empty unevenly; say that out loud and say the
+business tolerance — issuing 9,960 of 10,000 is fine, issuing 10,400 is a real financial loss. Single-use-per-user
+coupons are the opposite case: a unique index on promotion_id, user_id is exactly right, because the con‐
+tention is one writer per key.
+Follow-ups. How do you stop stacked-coupon abuse? Evaluate the full basket once with an explicit stacking
+policy in the rule document, never by applying discounts sequentially per line item. How do you test a
+promotion before launch? Run the rule engine in dry-run mode against a replay of yesterday&#x27;s carts and report
+projected discount cost.
+</p><h3 id="s82-design-a-link-preview-and-unfurl-service-1446">S82. Design a link preview and unfurl service</h3><p>
+Asked at. Messaging platforms, social networks, collaboration tools · Occasional
+1087</p></section><section id="page-1088"><small>Page 1088</small><p>Chapter 37. The Long Tail and Unseen Problems
+Architecture one again, but the origin behind the cache is the open internet, which makes this the canonical
+&quot;unreliable external dependency&quot; problem.
+Shape of the answer. On paste, the client asks the unfurl service for a URL&#x27;s card. Normalise the URL — strip
+tracking parameters, lowercase host, resolve redirects — and hash it to a cache key. On a hit, return in one
+lookup; on a miss, enqueue a fetch and return a placeholder rather than blocking the message send. A fetcher
+pulls the page with a 3 second connect and 5 second total timeout, reads at most 512 KB, parses Open Graph
+tags, rehosts the thumbnail into your own blob storage and CDN, and writes the card with a TTL taken from
+cache headers, clamped to between 1 hour and 7 days. With 100 million messages per day and 8 percent
+containing a link, that is 8 million unfurls per day, roughly 93 per second average; a 90 percent cache hit rate
+leaves 9 per second of actual outbound fetching, which is a handful of workers.
+The gotcha that decides it. This service is an attacker&#x27;s proxy. Server-side request forgery is the answer that
+separates candidates here: resolve DNS yourself and reject private and link-local address ranges after
+resolution, not before, so a rebinding attack cannot slip past; refuse non-HTTP schemes; cap redirects at 3; run
+fetchers in a network-isolated egress subnet with no access to internal services and no credentials. Then the
+availability half: never let a slow origin become your latency. The cache is not an optimisation, it is the
+availability strategy — serve a stale card past its TTL if refresh fails, and rehost images so a dead origin does
+not produce broken previews in a two-year-old chat.
+Follow-ups. Who bears the cost of rehosting? You do, so cap thumbnails at 200 KB and one variant per size,
+and rely on the CDN for the read fan-out. What about pages that require login? Return a bare-domain card,
+and honour a publisher opt-out.
+</p><h3 id="s83-design-a-comment-and-threading-service-1447">S83. Design a comment and threading service</h3><p>
+Asked at. Social platforms, news and media, marketplaces, developer tools · Common
+A cached read path over a materialised ordering, with notifications on architecture three. The interesting part
+is that a comment tree is a graph query pretending to be a list.
+Shape of the answer. Store comments in one table partitioned by root_id so an entire thread lives on one
+shard and one read returns it. Encode position with a materialised path — a fixed-width sortable string like
+0001.0007.0002 — so ordering a whole thread top-down is a single range scan by path, and depth is deriv‐
+able without recursion. Cap display depth at 6 and collapse deeper replies behind a &quot;continue thread&quot; call.
+Assume 10 million comments per day, so 116 writes per second, and 1 billion comment reads per day, so
+11,600 reads per second: an 86 to 1 ratio, which means the first page of every hot thread lives in the cache as
+a rendered blob.
+The gotcha that decides it. Ranking plus pagination on a mutable tree. Sorting by &quot;best&quot; means the sort key
+changes while a user is paginating, so offset pagination duplicates and drops comments. Use a cursor that
+encodes the last seen score, comment_id pair and a snapshot timestamp, and accept that new comments ap‐
+pear only on refresh. For the hot-thread case — 50,000 comments on one post, all writes landing on one shard
+— say the number: 116 writes per second overall is nothing, but a single live thread on a sports final can take
+2,000 per second on one partition, and the fix is to buffer inserts through a per-root queue and rebuild the
+cached first page every 2 seconds rather than invalidating per comment.
+Follow-ups. How do you delete a subtree? Soft-delete by path prefix, then reconcile counts asynchronously.
+How do you keep counts right? Sharded counters per root with periodic reconciliation from the source table,
+because a comment count is decorative and does not deserve a transaction.
+1088</p></section><section id="page-1089"><small>Page 1089</small><p>Chapter 37. The Long Tail and Unseen Problems
+</p><h3 id="s84-design-an-audit-log-service-1448">S84. Design an audit log service</h3><p>
+Asked at. Enterprise SaaS, fintech, healthcare, cloud infrastructure · Common
+Architecture five, ingest-aggregate-serve, with an immutability requirement that changes the storage answer.
+Shape of the answer. Every service emits an audit event through a thin client that never blocks the caller:
+local buffer, batched POST, drop to disk if the collector is down. The collector validates a schema, assigns a
+per-tenant monotonic sequence number, and appends to a partitioned log. Two consumers read it: one writes
+raw events to immutable object storage with a retention lock, partitioned by tenant and day; the other indexes
+the last 90 days into a searchable store for the console. Assume 200,000 internal services events per second at
+1 KB, so 200 MB per second, 17 TB per day, 6.3 PB per year before replication — which is why the hot index
+holds 90 days and 1.5 PB sits in cheap object storage with 7-year retention.
+The gotcha that decides it. Provable non-tampering. An append-only table is not proof; a database adminis‐
+trator can update rows. Hash-chain the events per tenant — each entry stores hash(prev_hash + canonic‐
+al_body) — and publish the head hash hourly to a separate write-once store so a gap or edit is detectable.
+Then say what a hash chain does not give you: it proves nothing was altered, not that nothing was omitted, so
+pair it with sequence-number continuity checks per emitter. The second half is that audit logs are the one
+system where you drop the caller&#x27;s request rather than the log entry in some regulated flows, so state the
+stance explicitly: for authentication and permission changes the write is synchronous and failing the audit
+write fails the operation; for read-access logging it is fire-and-forget.
+Follow-ups. How do you honour a deletion request against immutable storage? Crypto-shredding — store
+personal fields encrypted with a per-subject key and destroy the key. How do you keep one huge tenant from
+swamping the index? Per-tenant ingest quotas and dedicated index shards above a volume threshold.
+</p><h3 id="the-fifteen-minute-checklist-for-any-design-1449">The fifteen-minute checklist for any design</h3><p>
+When the prompt is unfamiliar, run this. It is the same list every time, which is the point.
+Minute Do this Concretely
+0 to 3 Ask five questions Who are the actors, what are the top three operations, what scale, which operation cannot
+be stale, what is out of scope
+3 to 6 Compute five num‐
+bers
+Daily active users, writes per second at peak, reads per second at peak, bytes per item times
+items per day, hottest-key writes per second
+6 to 9 Classify and draw one
+diagram
+Name the five axes, then draw whichever of the five architectures matches, with five to seven
+boxes
+9 to 13 Two deep dives,
+offered by you
+Say &quot;the two parts I would go deep on are X and Y — which do you prefer?&quot;
+13 to
+15
+Name three trade-offs Each as a decision, what you chose, what you gave up, and the condition that flips it
+The five questions are always the same shape: actors, operations, scale, the one operation that needs lineariz‐
+ability, and the scope boundary. The five numbers are always the same too, and peak matters more than
+average — assume peak is 3x average unless told otherwise, and say you are assuming it.
+Offering the deep dives is the senior signal. Mid-level candidates wait to be asked; senior candidates name the
+two hardest parts themselves, which proves they can find risk without supervision. Staff-level candidates add a
+third thing: the operational consequence — what pages, what the rollback is, what the blast radius of the new
+component is.
+1089</p></section><section id="page-1090"><small>Page 1090</small><p>Chapter 37. The Long Tail and Unseen Problems
+Interview probe. You are 12 minutes in on a prompt you have never seen and you realise your data model is
+wrong. Strong answer. Say so, in one sentence, with the reason and the fix. &quot;Partitioning by user id means the
+hot-thread query fans out to every shard; I want to repartition by root id, which costs me the per-user query, and I
+would serve that from a secondary index.&quot; Interviewers score self-correction positively — it is the closest thing in
+the room to evidence of how you behave in a design review. Red flag. Candidate defends the first data model for
+ten minutes after the interviewer has pointed at the fan-out twice. That reads as inability to take feedback, and it
+downlevels people who otherwise knew the material.
+1090</p></section><footer><a href="../chapter-36-real-time-gaming-and-markets/">← Previous chapter</a><a href="../chapter-38-the-deep-dive-round-and-universal-follow-ups/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

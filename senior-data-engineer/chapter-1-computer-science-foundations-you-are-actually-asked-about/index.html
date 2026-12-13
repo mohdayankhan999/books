@@ -1,0 +1,802 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 1. Computer Science Foundations You Are Actually Asked About</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 1. Computer Science Foundations You Are Actually Asked About</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=38">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#complexity-when-the-unit-is-a-partition-not-a-row-25">Complexity When the Unit Is a Partition, Not a Row</a><a href="#the-structures-that-actually-show-up-26">The Structures That Actually Show Up</a><a href="#dynamic-arrays-and-hash-tables-27">Dynamic arrays and hash tables</a><a href="#heaps-trees-tries-skip-lists-28">Heaps, trees, tries, skip lists</a><a href="#bitmaps-and-roaring-bitmaps-29">Bitmaps and roaring bitmaps</a><a href="#sorting-and-why-stability-is-a-correctness-property-30">Sorting, and Why Stability Is a Correctness Property</a><a href="#external-merge-sort-with-the-arithmetic-31">External Merge Sort, With the Arithmetic</a><a href="#binary-search-interpolation-search-and-zone-maps-32">Binary Search, Interpolation Search, and Zone Maps</a><a href="#graphs-schedulers-dependencies-and-lineage-33">Graphs: Schedulers, Dependencies, and Lineage</a><a href="#hash-functions-as-infrastructure-34">Hash functions as infrastructure</a><a href="#collision-math-you-should-do-at-a-whiteboard-35">Collision math you should do at a whiteboard</a><a href="#sharding-modulo-consistent-hashing-rendezvous-jump-36">Sharding: modulo, consistent hashing, rendezvous, jump</a><a href="#bloom-filters-and-their-relatives-37">Bloom filters and their relatives</a><a href="#cardinality-estimation-with-hyperloglog-38">Cardinality estimation with HyperLogLog</a><a href="#frequency-and-quantiles-39">Frequency and quantiles</a><a href="#sampling-40">Sampling</a><a href="#similarity-minhash-and-lsh-41">Similarity: MinHash and LSH</a><a href="#picking-the-right-structure-42">Picking the right structure</a><a href="#encoding-is-not-compression-43">Encoding is not compression</a><a href="#codecs-compared-44">Codecs compared</a><a href="#why-gzip-on-a-10-gb-csv-is-a-one-task-job-45">Why gzip on a 10 GB CSV is a one-task job</a><a href="#the-trade-off-as-a-budget-46">The trade-off as a budget</a><a href="#serialization-47">Serialization</a><a href="#integrity-48">Integrity</a><a href="#character-encodings-49">Character encodings</a><a href="#foundations-question-bank-50">Foundations question bank</a><a href="#chapter-1-checklist-51">Chapter 1 checklist</a></nav></details></aside><article><section id="page-38"><small>Page 38</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Chapter 1. Computer Science Foundations You
+Are Actually Asked About
+Senior data engineering loops still ask CS questions, but they grade a different answer than a backend loop
+does. Nobody cares that you can recite quicksort; they care whether you can predict which operator spills, how
+many passes a 640 GB sort takes on a 200 MB sort buffer, and why the &quot;cheaper&quot; broadcast join kills the
+cluster. This chapter gives you complexity in the units that matter at scale, the structures inside engines and
+file formats, sorting and external merge sort with the arithmetic worked out, and the graph algorithms behind
+every scheduler.
+</p><h3 id="complexity-when-the-unit-is-a-partition-not-a-row-25">Complexity When the Unit Is a Partition, Not a Row</h3><p>
+Textbook complexity counts operations on n items in one address space. Distributed data engineering has
+three cost units, and interviewers listen for which one you use.
+•
+•
+•
+Per-row cost. Deserialization, expression evaluation, UDF invocation. Charged n times. An interpreted
+Python UDF costs an order of magnitude more than a native Catalyst expression: the constant changed, not
+the algorithm.
+Per-partition cost. Task launch, opening an object storage stream, writing and committing a file. Charged
+p times, where p is spark.sql.shuffle.partitions (default 200) or your file count. A job with 200,000
+tiny partitions spends more wall-clock scheduling than computing.
+Per-shuffle cost. Full materialization: serialize, sort or hash, write to local disk, transfer, re-read. Charged
+once per exchange, and the only term where the whole dataset crosses the network.
+Think of it as c_row * n + c_part * p + c_shuffle * bytes, where c_shuffle per byte is orders of mag‐
+nitude larger than c_row. Optimization deletes terms with big constants; it rarely lowers an exponent.
+That is why the classic trap works. Broadcasting is O(n) in the data — one pass, no sort, no exchange of the
+large side — while sort-merge join is O(n log n). Yet you never broadcast 10 TB, because broadcast is really
+O(n · E) in the executor count E: 10 TB to 2,000 executors is 20 PB on the wire and 10 TB of heap per
+executor that does not exist. spark.sql.autoBroadcastJoinThreshold defaults to 10 MB for this reason. The
+asymptotically worse algorithm wins because its constant is bounded by the data, while the better one&#x27;s is
+bounded by cluster width.
+Amortised analysis matters similarly. Doubling a dynamic array on overflow copies O(n) elements, yet each
+element moves at most twice on average, giving O(1) amortised append. It is also why a buffer growth can
+OOM a task that was averaging fine: amortised cost describes the total, not the peak, and spill, OOM and p99
+latency are all worst-case phenomena.
+Interview probe. Your job reads 2 TB and does a single GROUP BY user_id. Would adding executors linearly re‐
+duce runtime, and how would you tell? Strong answer. Only the per-row and per-partition terms scale with ex‐
+ecutors. Shuffle write and fetch are bounded by per-node disk and network, so past saturation more executors
+add fan-out — an m-to-r shuffle creates m·r fetch requests — and make it worse. If shuffle write plus fetch wait
+dominates task time in the stage timeline, shrink the shuffle with AQE coalescing, map-side pre-aggregation, or
+bucketing on user_id. Red flag. Candidate says &quot;increase spark.executor.instances&quot; without naming which
+term is serial.
+38</p></section><section id="page-39"><small>Page 39</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+</p><h3 id="the-structures-that-actually-show-up-26">The Structures That Actually Show Up</h3><p>
+</p><h3 id="dynamic-arrays-and-hash-tables-27">Dynamic arrays and hash tables</h3><p>
+Columnar engines are built on dynamic arrays: an Arrow ListArray, a Parquet writer&#x27;s value buffer, a Spark
+UnsafeRow page. Doubling gives amortised O(1) append with up to 2x memory overhead at the resize instant,
+which is why writers size buffers from row-group targets rather than growing blindly.
+Hash tables are the most interview-relevant structure, because hash aggregation and hash joins are built on
+them. Chaining stores a per-bucket list, tolerates load factor above 1, and degrades gracefully;
+java.util.HashMap resizes at 0.75 and converts long chains to red-black trees at 8 entries. Open addressing
+stores entries inline and probes on collision: better locality, usually one cache line per probe, but sharp
+degradation as load factor approaches 1, since probe sequences lengthen superlinearly and deletion needs
+tombstones. Spark&#x27;s BytesToBytesMap, behind HashAggregateExec and the shuffled hash join build side,
+probes linearly at roughly 0.5 load factor.
+Resize is where theory bites: growing rehashes every key, O(n) work with both arrays alive at once. Inside an
+executor holding spark.memory.fraction 0.6 of the heap, an aggregation whose table cannot grow does not
+fail, it spills — the map is sorted, written as a run, reset, and the runs merged at the end. That is the honest
+answer to &quot;why do hash joins spill&quot;: the build side is a hash table sized by distinct keys and payload width,
+memory is a fixed per-task budget, and a wrong cardinality estimate forces a sort-based path over spilled parti‐
+tions.
+</p><h3 id="heaps-trees-tries-skip-lists-28">Heaps, trees, tries, skip lists</h3><p>
+A binary heap gives O(1) peek, O(log n) push and pop, O(n) build. Top-K: hold a min-heap of size k, push
+each row, pop when it exceeds k — O(n log k) time, O(k) memory. Spark&#x27;s TakeOrderedAndProject does this
+per partition then merges at the driver, so ORDER BY ... LIMIT 100 over a billion rows needs no global sort.
+k-way merge: a heap over k stream heads pops the global minimum in O(log k), the inner loop of external
+merge sort and LSM compaction.
+A red-black tree gives ordered O(log n) operations in memory; on disk you optimize the constant, because
+each node access is a random IO. A B-tree — B+tree in practice, values only in leaves — makes nodes page-
+sized. With an 8 KB page, a 16-byte key and an 8-byte child pointer, fanout is about 340: three levels index
+roughly 39 million keys, and with the top two levels cached a point lookup is one physical read. That is why
+&quot;reduce tree height&quot; beats &quot;reduce comparisons&quot; once data leaves RAM.
+Tries and radix trees key on shared prefixes, so lookup is O(key length) however many keys are stored;
+Patricia tries and the adaptive radix trees DuckDB uses collapse single-child chains. Skip lists give probabilistic
+O(log n) ordered access with far simpler lock-free concurrency than a balanced tree, which is why RocksDB
+memtables and HBase MemStores use them: many concurrent writers, sorted iteration at flush, no rebalance.
+</p><h3 id="bitmaps-and-roaring-bitmaps-29">Bitmaps and roaring bitmaps</h3><p>
+A bitmap stores a set of integers as one bit per possible value, so intersection and union become word-level
+AND and OR. Dense sets are unbeatable; sparse sets waste memory catastrophically, since one ID near 2³²
+needs 512 MB uncompressed. Roaring bitmaps split the 32-bit space into 2¹⁶-value chunks and choose a
+container per chunk: a sorted uint16 array under 4,096 values, an 8 KB dense bitmap above that, a run-
+length container for consecutive ranges. Delta Lake and Apache Iceberg v3 deletion vectors store deleted row
+positions this way, so deleting ten rows from a million-row file costs kilobytes and applies during scan as a bit
+test, not an anti-join.
+39</p></section><section id="page-40"><small>Page 40</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Structure Lookup Where you meet it
+Dynamic array O(n) Arrow buffers, Parquet writers
+Hash table, open addressing O(1) avg Spark hash aggregate and join build
+Hash table, chaining O(1) avg JVM collections, dictionary encoders
+Binary heap O(n) Top-K, k-way merge
+B+tree Few IOs, ordered OLTP and warehouse indexes
+Radix tree O(key length), ordered Prefix matching, string dictionaries
+Skip list O(log n) expected, ordered RocksDB memtable, HBase MemStore
+Roaring bitmap O(1) probe, ascending scan Deletion vectors, bitmap indexes
+Interview probe. A shuffled hash join spills every run while a sort-merge join on the same data does not. Why?
+Strong answer. The hash join holds a partition&#x27;s whole build side as a hash table in task memory, roughly 2x the
+raw bytes after load-factor slack. Sort-merge streams both sides and needs only a sort buffer, spilling in bounded
+runs. If the build-side estimate was low, from stale statistics or an unpushable filter, the table exceeds the
+execution memory budget and spills partition by partition. I&#x27;d compare estimated versus actual rows in the plan
+and refresh statistics. Red flag. Candidate says hash joins are always faster than sort-merge joins.
+</p><h3 id="sorting-and-why-stability-is-a-correctness-property-30">Sorting, and Why Stability Is a Correctness Property</h3><p>
+Algorithm Average Worst Memory Stable
+Quicksort O(n log n) O(n²) O(log n) No
+Mergesort O(n log n) O(n log n) O(n) Yes
+Heapsort O(n log n) O(n log n) O(1) No
+Timsort O(n) on sorted runs O(n log n) O(n) Yes
+Counting sort O(n + k) O(n + k) O(k) Yes
+Radix sort, LSD O(d · n) O(d · n) O(n) Yes
+Quicksort wins in memory because its inner loop is a sequential partition scan with near-perfect cache
+behaviour and no allocation; the O(n²) case is handled by median-of-three or introsort&#x27;s fallback to heapsort.
+Mergesort is the only viable choice once data exceeds memory, because it reads and writes in streams, which is
+what disks and object storage want. Timsort exploits pre-existing runs, and real data is full of them.
+Stability — equal keys keep input order — is a correctness property here. Deduplication by &quot;keep the latest
+record per key&quot; is usually sort by (user_id, updated_at DESC), then take the first row per key. If the sort is
+unstable and two records share updated_at, which survives is nondeterministic, so replaying the same batch
+produces a different dimension row. Add a deterministic tiebreaker: source file plus row offset, or an ingestion
+sequence number.
+Radix and counting sort matter because data engineering keys are often fixed-width. LSD radix over int64
+with 8-bit digits is 8 counting-sort passes, O(8n), no comparisons. spark.shuffle.sort.useRadixSort is on
+by default and radix-sorts the 8-byte prefix keys in sort buffers, a large constant-factor win on long and
+timestamp keys.
+40</p></section><section id="page-41"><small>Page 41</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Sort-based versus hash-based aggregation is the recurring trade-off. Hash aggregation is one pass, O(n),
+memory proportional to distinct groups, output unordered. Sort aggregation is O(n log n), memory propor‐
+tional to one sort buffer, output ordered, and it absorbs unbounded cardinality gracefully. Engines try hash
+first and degrade to sort on spill. Choose hash when group cardinality is small relative to memory; choose sort
+when cardinality approaches row count, when the aggregate needs ordered input such as a percentile, or
+when a downstream merge wants sorted input anyway.
+</p><h3 id="external-merge-sort-with-the-arithmetic-31">External Merge Sort, With the Arithmetic</h3><p>
+External merge sort has two phases. Run generation: read M bytes, sort in memory, write a sorted run.
+Merge: k-way merge F runs at a time with a heap, until one run remains.
+The parameters are data size N, usable sort memory M, and per-stream IO buffer B. Fan-in is F = floor(M /
+B) - 1, one buffer per input stream plus one for output. Initial runs are R = ceil(N / M), total passes are 1
++ ceil(log_F R), and each pass reads and writes N bytes, so IO is 2N · passes.
+Worked example: sort N = 640 GB with M = 200 MB of usable sort memory per task. On object storage you
+want at least 8 MB per read stream to avoid paying request latency per row, so B = 8 MB and F = 24. Then R
+= 3,200 runs, and merging takes ceil(log₂₄ 3200) = 3 merge passes: 3,200 → 134 → 6 → 1. Four passes total,
+2 × 640 GB × 4 = 5.12 TB of IO.
+41</p></section><section id="page-42"><small>Page 42</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Input 640 GB unsorted
+Pass 0 in-memory sort
+3200 sorted runs of 200
+MB
+Pass 1 merge fan-in 24
+134 runs of about 4.8 GB
+Pass 2 merge fan-in 24
+6 runs of about 107 GB
+Pass 3 final merge
+Sorted output 640 GB
+Figure 1.1 — External Merge Sort, With the Arithmetic
+Raise M to 5 GB with B unchanged: F becomes 639, R becomes 128, ceil(log₆₃₉ 128) = 1, so two passes and
+2.56 TB of IO. A 25x memory increase halved the IO. Passes grow logarithmically, so the real wins are going
+from three merge passes to one and, better, reaching R ≤ 1 so nothing spills. Raising B past what sequential IO
+needs shrinks F and can add a whole pass, so buffer sizing has an optimum.
+This maps onto Spark&#x27;s sort-based shuffle. A map task writes into an ExternalSorter; when execution
+memory is exhausted it sorts by partition id — and by key for a sort-merge join — then spills a run through a
+spark.shuffle.file.buffer sized buffer, 32 KB by default, and the spills merge into one data file plus an
+index file. Reducers fetch with spark.reducer.maxSizeInFlight, 48 MB by default, the reduce-side analogue
+42</p></section><section id="page-43"><small>Page 43</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+of B. A warehouse&#x27;s spill-to-disk is the same machinery renamed: Snowflake&#x27;s &quot;bytes spilled to local storage&quot;
+and BigQuery shuffle spilling both mean R &gt; 1.
+Interview probe. A Spark stage shows 900 GB of spill on a 400 GB input. What does that mean and what do you
+change? Strong answer. Spill exceeding input means multiple passes: run generation plus at least one extra
+merge, so bytes were written and re-read more than once. I&#x27;d identify the operator — sort, aggregate, or join build
+— then cut bytes per task by raising partition count so each task&#x27;s working set fits execution memory, reducing R.
+If skew is the cause, more partitions won&#x27;t help, so I&#x27;d enable AQE skew join handling or salt the key. Raising
+executor memory is the last lever, because it buys only a logarithmic reduction in passes. Red flag. Candidate
+treats any spill as fatal, or sets spark.executor.memory to 64 GB without asking about skew.
+</p><h3 id="binary-search-interpolation-search-and-zone-maps-32">Binary Search, Interpolation Search, and Zone Maps</h3><p>
+Binary search over a sorted array is O(log n) comparisons; over a sorted file it is O(log n) random IOs, and the
+IOs are the cost. Interpolation search guesses position by linear interpolation between the bounds and
+reaches O(log log n) on uniformly distributed keys — better for dense monotonic keys such as an auto-
+increment id, worse than binary search on skewed ones.
+The data engineering form of these algorithms is statistics-based pruning. Parquet keeps min/max, null count
+and distinct count per column chunk in the row-group footer, plus finer page-level bounds in its ColumnIndex
+and OffsetIndex. Iceberg lifts the idea a level: manifests store lower_bounds and upper_bounds per column
+per data file, so planning prunes whole files without opening them. Delta Lake keeps per-file stats in the
+transaction log for the first 32 columns by default.
+These zone maps are only as good as the clustering. If a file&#x27;s event_time range spans one hour, a one-hour
+predicate touches one file; if rows arrived unsorted and every file spans the day, min/max are useless and you
+read everything. Hence sorting on write, via rewrite_data_files with strategy =&gt; &#x27;sort&#x27; on the predicate
+columns: sorted data makes min/max tight, tight min/max makes pruning effective, effective pruning turns a
+full scan into a search.
+</p><h3 id="graphs-schedulers-dependencies-and-lineage-33">Graphs: Schedulers, Dependencies, and Lineage</h3><p>
+Every orchestrator and every query engine is a DAG evaluator, so graph basics arrive in scheduler clothing.
+Represent a DAG as an adjacency list plus an in-degree map; adjacency matrices are wrong here because
+dependency graphs are sparse. Kahn&#x27;s algorithm is the topological sort to write, because it detects cycles as a
+side effect and generalizes to level-by-level parallel scheduling.
+from collections import deque
+type Dag= dict[str, list[str]] # task -&gt; tasks that depend on it
+def toposort(dag: Dag) -&gt; list[str]:
+indegree: dict[str, int] = {t: 0 for t in dag}
+for downstream in dag.values():
+for task in downstream:
+indegree[task] = indegree.get(task, 0) + 1
+ready= deque(sorted(t for t, d in indegree.items() if d == 0))
+order: list[str] = []
+while ready:
+task = ready.popleft()
+order.append(task)
+for nxt in dag.get(task, ()):
+indegree[nxt] -= 1
+43</p></section><section id="page-44"><small>Page 44</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+if indegree[nxt] == 0:
+ready.append(nxt)
+if len(order) != len(indegree):
+raise ValueError(f&quot;cycle among {sorted(t for t, d in indegree.items() if d)}&quot;)
+return order
+Kahn&#x27;s is O(V + E), and the nodes left with non-zero in-degree are exactly those on or downstream of a cycle.
+Drain the queue one level at a time rather than one node at a time and you get parallel waves. To report the
+cycle itself, use DFS with three colours — white unvisited, grey on the current stack, black finished — and
+emit the back edge on reaching a grey node. Airflow rejects a DAG at parse time with Cycle detected in DAG
+using precisely this check.
+Column-level lineage is a DAG with edges from source column to derived column. Impact analysis for a
+schema change is a forward BFS from the changed column, because you want nearest-affected-first and a hop
+count; root-cause analysis for a bad metric is a reverse BFS on the transposed graph. Both are O(V + E) with a
+visited set, and omitting that set on diamond-shaped lineage turns a linear traversal exponential — the bug
+interviewers plant.
+Interview probe. Your lineage service times out on a graph of about 200,000 columns. Where do you look first?
+Strong answer. Traversal is O(V + E) and 200,000 nodes is small, so the algorithm is probably not the problem:
+either there is no visited set and shared ancestors are re-expanded exponentially, or each hop does one
+metadata-store query, making the real cost 200,000 round trips. I&#x27;d batch neighbour fetches per BFS level, cache
+adjacency in memory, and bound traversal depth for interactive queries. Red flag. Candidate proposes a graph
+database migration before measuring whether the cost is per-node IO.
+</p><h3 id="hash-functions-as-infrastructure-34">Hash functions as infrastructure</h3><p>
+A hash function for systems work maps arbitrary bytes to a fixed-width integer such that the output looks
+uniformly random and small input changes scramble everything. That last property is the avalanche criterion:
+flipping one input bit should flip each output bit with probability near 0.5. Without avalanche you get
+clustering, and clustering in a data system means one reducer holding 40% of the rows.
+Three properties matter, in order. Distribution: outputs pass χ² uniformity and avalanche tests. Speed:
+xxHash3 and CityHash/FarmHash reach roughly 10–30 GB/s per core with SIMD, MurmurHash3 roughly 3–5
+GB/s, SHA-256 without hardware acceleration roughly 0.5–2 GB/s. When you hash every row of a 10 TB
+shuffle, that ratio is your job runtime. Not cryptographic, deliberately: Murmur, xxHash and City are trivially
+invertible and offer no adversarial collision resistance. Fine for partitioning and sketching — and the reason a
+public service that hashes user-supplied keys with an unseeded Murmur can be hash-flooded into one
+partition. Seed your hashes, or use SipHash for adversarial input.
+Spark uses Murmur3 for hash() and hash partitioning; Kafka&#x27;s default partitioner uses murmur2 on key bytes;
+Parquet&#x27;s bloom filters specify XXH64; Cassandra&#x27;s token ring uses Murmur3. None of these need collision
+resistance, only uniformity and throughput.
+Cryptographic hashes earn their cost in exactly one place: content addressing and dedup. When the hash is
+the identity — Git objects, container layers, Iceberg manifest dedup, a content_sha256 column used to skip
+re-ingesting a file — a collision is a silent corruption incident, and an adversary who crafts two files with one
+digest can substitute either. Hence SHA-1&#x27;s retirement from new content-addressed systems after the 2017
+SHAttered collision. BLAKE3 is the useful middle ground: cryptographic strength at roughly 3–7 GB/s single-
+core because it is tree-structured and parallelizable.
+44</p></section><section id="page-45"><small>Page 45</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+</p><h3 id="collision-math-you-should-do-at-a-whiteboard-35">Collision math you should do at a whiteboard</h3><p>
+For a b-bit hash and n distinct keys, P(collision) ≈ 1 - exp(-n² / 2^(b+1)). Memorize three anchors.
+Hash width 50% collision at P at 1e9 keys P at 1e15 keys
+32-bit 77,000 keys ~1 ~1
+64-bit 5.1e9 keys ~2.7% ~1
+128-bit 2.2e19 keys ~1.5e-21 ~1.5e-9
+The 32-bit row is the practical one: 77,000 keys is a single day of clickstream, so a 32-bit surrogate key always
+collides. The 64-bit row explains why a 64-bit hash key is fine for a dimension with millions of members and
+reckless for a fact table with trillions of rows. The 128-bit row is why xxh3_128 or truncated SHA-256 is the
+right dedup key.
+Interview probe. You replaced a composite natural key with xxhash64(concat_ws(&#x27;|&#x27;, cols)) as the surrogate
+key in a 30-billion-row fact table. What did you sign up for? Strong answer. At n = 3e10 in a 64-bit space, expec‐
+ted collisions are n²/2^65 ≈ 24, so roughly two dozen pairs of distinct business keys share a surrogate and silently
+merge in every downstream join. Move to 128 bits, or keep the hash as a bucketing key and retain the natural key
+for equality. Also pin separator and NULL handling: concat_ws skips NULLs, so (&#x27;a&#x27;, NULL, &#x27;b&#x27;) and
+(&#x27;a&#x27;,&#x27;b&#x27;, NULL) hash identically. Red flag. Candidate says &quot;collisions are astronomically unlikely&quot; without
+computing n²/2^(b+1), or misses the NULL-collapsing bug.
+</p><h3 id="sharding-modulo-consistent-hashing-rendezvous-jump-36">Sharding: modulo, consistent hashing, rendezvous, jump</h3><p>
+Modulo sharding is shard = hash(key) % N: uniform, O(1), stateless, and catastrophic on resize. A key
+keeps its home only when hash(key) % N == hash(key) % (N+1), roughly 1/(N+1) of keys. Going from 10
+to 11 nodes moves about 91% of the data.
+Consistent hashing fixes that. Map keys and nodes into the same circular space (2^64 or 2^128 with wrap‐
+around); a key belongs to the first node found walking clockwise. Adding a node claims only the arc between
+it and its predecessor — roughly 1/(N+1) of the keyspace — and nothing else moves. Removing a node hands
+its arc to its clockwise successor.
+45</p></section><section id="page-46"><small>Page 46</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+key user-8123 hashes to
+0x1A
+key order-9007 hashes to
+0x77
+walk clockwise
+walk clockwise
+vnode A-3 at 0x24
+vnode C-11 at 0x81
+physical node A
+physical node C next distinct vnode B-7
+at 0x93
+physical node B holds
+replica 2
+Figure 1.2 — Sharding: modulo, consistent hashing, rendezvous, jump
+One point per node gives terrible load variance: with N random points the largest arc is about ln(N)/N of the
+circle. Virtual nodes fix this by placing V points per physical node; load standard deviation falls as roughly 1/
+sqrt(V), so V = 100 gives about 10% spread and V = 256 about 6%. Vnodes also make heterogeneous hard‐
+ware trivial (a 2x machine gets 2x the vnodes) and spread rebuild traffic across all peers instead of one
+successor. Cassandra&#x27;s num_tokens defaulted to 256 for years and now defaults to 16 alongside alloc‐
+ate_tokens_for_local_replication_factor, which places tokens deliberately: fewer vnodes means fewer
+distinct replica sets and a lower chance that any two node failures lose a quorum.
+Vnodes cure key-count skew, not key-weight skew. If one key is 5% of traffic — user_id = 0 for anonymous
+events, a celebrity account, a NULL sentinel — no hashing helps, because that key hashes to one place. That is
+a hot shard; the fixes are salting, a dedicated shard, or a cache tier in front. Chapter 17 covers Spark skew in
+depth.
+Rendezvous hashing (HRW) computes w = hash(key, node_id) for every candidate and picks the maxim‐
+um. No ring, no vnodes, no state beyond the node list. Removing a node moves exactly the keys it won and
+nothing else — the theoretical minimum. Weighting is clean via -weight / ln(u). The cost is O(N) per look‐
+up, irrelevant at tens of nodes, a problem at thousands (a skeleton-tree variant gives O(log N)).
+Jump consistent hash (Lamping and Veach) maps a 64-bit key to a bucket in [0, N) in about five lines, with
+perfect balance, zero memory and O(ln N) time. Its restriction: buckets are dense integers and only the tail can
+be added or removed. You cannot drop bucket 3 of 10. Excellent for sizing a fixed or append-only shard set,
+useless when any node can die.
+46</p></section><section id="page-47"><small>Page 47</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Property Consistent hashing with vnodes Rendezvous HRW Jump
+Lookup O(log NV) ring search O(N) O(ln N), no memory
+Keys moved on add ~1/(N+1) plus vnode noise exactly 1/(N+1) exactly 1/(N+1)
+Arbitrary node removal yes yes tail only
+Load spread 6–10% at V of 100–256 near-perfect perfect
+Weighted nodes via vnode counts native no
+Used by Cassandra, DynamoDB, Envoy ring hash caches, GlusterFS shard-count sizing
+Rule of thumb: HRW for tens of weighted nodes, consistent hashing with vnodes for hundreds of stateful
+nodes needing replica lists, jump for a fixed or append-only bucket count.
+import math
+from hashlib import blake2b
+def hrw_owner(key: str, nodes: dict[str, float]) -&gt; str:
+&quot;&quot;&quot;Weighted rendezvous hashing. `nodes` maps node id to relative capacity.&quot;&quot;&quot;
+best_node, best_score= &quot;&quot;
+, float(&quot;-inf&quot;)
+for node, weight in nodes.items():
+digest= blake2b(f&quot;{key}\x00{node}&quot;
+.encode(), digest_size=8).digest()
+u = (int.from_bytes(digest, &quot;big&quot;) + 1) / (2**64 + 1) # into open (0, 1)
+score = -weight / math.log(u)
+if score &gt; best_score:
+best_node, best_score= node, score
+return best_node
+Interview probe. A Redis cache cluster grows from 8 to 9 nodes using crc32(key) % N and the origin database
+falls over. Why, and what would you change? Strong answer. Modulo remaps roughly 8/9 of keys, so the cache is
+instantly cold and every request becomes an origin read at full request rate. Move to consistent hashing with ~200
+vnodes per node so a single addition invalidates about 11% of keys, and add request coalescing or stale-while-
+revalidate so concurrent misses on one key produce one origin read. Red flag. &quot;Just double the nodes so modulo
+stays stable&quot; — that only holds for power-of-two N with hash &amp; (N-1), and it still moves half the keys.
+</p><h3 id="bloom-filters-and-their-relatives-37">Bloom filters and their relatives</h3><p>
+A Bloom filter answers &quot;have I possibly seen this key?&quot; with no false negatives and a tunable false-positive
+rate, in a few bits per element: an m-bit array plus k hashes, insert sets k bits, lookup requires all k set.
+With n elements the FPR is p = (1 - e^(-kn/m))^k, minimized at k = (m/n) ln 2, giving m/n = -ln(p)/
+(ln 2)² ≈ -1.44 · log2(p) bits per element.
+Target FPR Bits per element Optimal k 100M keys
+10% 4.8 3 60 MB
+1% 9.6 7 120 MB
+0.1% 14.4 10 180 MB
+Each 10x reduction in FPR costs only 4.8 more bits — logarithmic, which is why Bloom filters are hard to beat.
+The two limits that get probed: no deletes (clearing bits would create false negatives for other keys) and fixed
+sizing, because the filter degrades to &quot;always true&quot; once saturated.
+47</p></section><section id="page-48"><small>Page 48</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+A counting Bloom filter replaces bits with 4-bit counters, enabling deletes at 4x space with overflow risk. A
+cuckoo filter stores short fingerprints in a cuckoo table with two candidate buckets per item: it supports
+delete, touches two cache lines instead of k random ones, and beats Bloom on space below roughly 3% FPR,
+but fails insertion at high load rather than degrading gracefully. RocksDB&#x27;s ribbon filter is the newer trade:
+about 30% less space at equal FPR for more construction CPU, ideal for cold LSM levels.
+Where they show up. LSM SSTables: RocksDB defaults to 10 bits per key, so a point lookup skips nearly every
+file it does not need. Parquet: column-chunk bloom filters for high-cardinality columns where min/max
+statistics are useless, enabled per column with parquet.bloom.filter.enabled#device_id=true and par‐
+quet.bloom.filter.expected.ndv#device_id. Runtime and dynamic filtering:
+spark.sql.optimizer.runtime.bloomFilter.enabled builds a filter from the small side of a join and pushes
+it into the large side&#x27;s scan, and Trino&#x27;s dynamic filtering degrades from a distinct-value set to a bloom filter as
+the build side grows — this is what turns a 2 TB scan into a 40 GB scan. Ingest anti-joins: a bloom of existing
+keys avoids a lookup per CDC row.
+Interview probe. Your Bloom filter was sized for 50 million keys at 1% FPR but the partition now holds 400
+million. What does monitoring show? Strong answer. The filter is saturated: at ~1.2 bits per element with k = 7
+essentially every bit is set, so the FPR approaches 100% and it rejects nothing. Results stay correct — never false
+negatives — but pruning silently collapses: SSTable reads per lookup or bytes scanned per query climbs while
+row counts stay flat. Export bits_set / bits_total and alert above ~0.6. Fix by resizing on rewrite or using a
+scalable Bloom that chains sub-filters with geometrically tightening FPRs. Red flag. Claiming the filter starts re‐
+turning false negatives, or proposing deletes from a plain Bloom filter.
+</p><h3 id="cardinality-estimation-with-hyperloglog-38">Cardinality estimation with HyperLogLog</h3><p>
+Exact COUNT(DISTINCT user_id) costs memory proportional to distinct values and, distributed, a full shuffle
+to deduplicate. HyperLogLog answers it in a few kilobytes with a known error, and its sketches merge.
+The intuition: hash each element to a uniform bit string. A random string starts with exactly r zeros with prob‐
+ability 2^-(r+1), so a longest-run of 12 suggests around 2^12 distinct values. One such estimator has huge
+variance, so HLL splits the hash — the first p bits select one of m = 2^p registers, the rest contribute their
+leading-zero count to that register&#x27;s running maximum. Harmonic-mean the registers, apply bias correction,
+and the standard error is about 1.04/sqrt(m).
+Precision p Registers Memory at 6 bits Standard error
+11 2,048 ~1.5 KB 2.3%
+14 16,384 ~12 KB 0.81%
+17 131,072 ~96 KB 0.29%
+Two implementation facts get probed. Sparse vs dense: at low cardinality most registers are zero, so HLL++
+keeps an index-value pair list and uses linear counting — near-exact for small sets — then switches to the
+dense array past a threshold. Mergeability: the union of two sketches is the register-wise maximum, exact and
+associative. That monoid property is what makes distributed COUNT DISTINCT a map-side aggregation with no
+shuffle of raw IDs, and lets daily sketches roll up to any month without touching raw events. Intersections do
+not merge: inclusion-exclusion subtracts two large noisy numbers and relative error explodes. Use Theta
+sketches instead — Iceberg stores NDV statistics as Theta sketches in Puffin files for exactly this reason.
+-- BigQuery: store daily sketches once, answer any window without rescanning events.
+CREATE OR REPLACE TABLE analytics.daily_user_sketch AS
+48</p></section><section id="page-49"><small>Page 49</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+SELECT
+event_date,
+country,
+HLL_COUNT.INIT(user_id, 15) AS users_hll FROM analytics.events
+GROUP BY event_date, country;
+-- precision 15, ~0.57% error
+SELECT country, HLL_COUNT.MERGE(users_hll) AS monthly_active_users
+FROM analytics.daily_user_sketch
+WHERE event_date BETWEEN &#x27;2026-08-01&#x27; AND &#x27;2026-08-31&#x27;
+GROUP BY country;
+Equivalents: Spark&#x27;s approx_count_distinct(col, rsd) defaults to rsd = 0.05 (coarse — set 0.01 for re‐
+porting), Redshift&#x27;s APPROXIMATE COUNT(DISTINCT …) with its sparse/dense HLLSKETCH type, Snowflake&#x27;s
+HLL_ACCUMULATE / HLL_COMBINE, Trino&#x27;s approx_distinct, and Apache DataSketches on the JVM.
+</p><h3 id="frequency-and-quantiles-39">Frequency and quantiles</h3><p>
+Count-Min Sketch is a d × w counter matrix with d hashes: increment one cell per row, query the minimum
+across rows. Collisions only ever add, so CMS over-estimates and never under-estimates with non-negative
+counts. Setting w = ceil(e/ε) and d = ceil(ln(1/δ)) bounds error by ε·N with probability 1-δ, where N
+is total stream weight. The error is proportional to the total count, so a key with true frequency 20 in a 10-
+billion-event stream at ε = 1e-6 can report 10,020: CMS is a heavy-hitter detector, not a per-key counter.
+Space-Saving with a Stream-Summary is usually the better top-k choice — k counters, bounded over-estimate,
+ordered output.
+For percentiles, t-digest clusters values with a scale function that keeps clusters tiny at the tails, giving strong
+relative accuracy at p99/p999 with no formal bound. KLL in Apache DataSketches gives a provable rank-error
+guarantee — roughly 1.65% at k = 200 — and is safer when someone will audit the number. Both merge,
+which is the point: each executor emits a digest, the driver merges. Spark&#x27;s percentile_approx uses Green‐
+wald-Khanna summaries with accuracy defaulting to 10000, i.e. ~1e-4 relative rank error, at O(accuracy)
+memory.
+The judgment an interviewer wants: approximate p99 latency is fine, approximate revenue is not. A 1%
+rank error moves p99 by microseconds and changes no decision. A revenue or user count that finance recon‐
+ciles must be exact, because 0.8% of a $40M month is $320K of unexplained variance and the pipeline per‐
+manently loses credibility. Codify it: sketches allowed in observability, exploration and query planning; exact
+aggregation mandatory anywhere that reconciles to a ledger or a regulator.
+Interview probe. A dashboard shows 12.4M monthly active users; finance computes 12.31M. Where do you look
+first? Strong answer. Check whether the dashboard uses approx_count_distinct. At Spark&#x27;s default rsd =
+0.05 the one-sigma band on 12.3M is about ±615K, so a 90K gap is fully explained by sketch error. Re-run with
+rsd = 0.005 or exact COUNT(DISTINCT); if the gap persists it is definitional — timezone boundaries, bot filtering,
+a late partition. Make the certified metric exact and reserve the sketch for interactive slicing. Red flag. Hunting for
+a join fan-out bug before checking whether the metric is approximate by construction.
+</p><h3 id="sampling-40">Sampling</h3><p>
+Reservoir sampling (Algorithm R) draws a uniform sample of size k from a stream of unknown length in one
+pass and O(k) memory: fill the reservoir with the first k items, then for item i pick j uniform in [1, i] and if
+j &lt;= k replace slot j.
+49</p></section><section id="page-50"><small>Page 50</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Proof sketch by induction. Assume after i items each has probability k/i of being present. Item i+1 enters with
+probability k/(i+1), as required. An incumbent survives if the new item is rejected (probability 1 - k/(i+1))
+or is accepted but evicts one of the other slots (probability (k/(i+1))·((k-1)/k)); these sum to i/(i+1), so
+the incumbent&#x27;s unconditional probability becomes (k/i)·(i/(i+1)) = k/(i+1). The invariant holds.
+Weighted reservoir (A-Res) generalizes it: give each item the key u^(1/w) with u ~ Uniform(0,1) and keep
+the k largest in a min-heap, still one pass, with selection probability proportional to weight. Stratified
+sampling is what you usually want on skewed keys — 100% of the 50 enterprise tenants, 0.1% of the 5
+million free tenants, then reweight. A uniform 1% sample of a Zipfian tenant distribution contains zero rows
+for most tenants and is useless for per-tenant QA.
+In SQL engines, know the difference between TABLESAMPLE BERNOULLI(1) — an independent coin flip per
+row, statistically clean but still reading every row — and TABLESAMPLE SYSTEM(1), which samples whole
+pages, splits or files. SYSTEM is far cheaper because it skips I/O, but rows within a block are correlated, so on
+a table clustered by event_date or region the sample is biased along exactly the dimension you care about.
+Spark&#x27;s TABLESAMPLE (1 PERCENT) and DataFrame.sample are Bernoulli; sampleBy stratifies by key.
+</p><h3 id="similarity-minhash-and-lsh-41">Similarity: MinHash and LSH</h3><p>
+MinHash estimates Jaccard similarity: shingle each record into a set (character 3-grams of a normalized
+address), apply h hash permutations, keep the minimum per permutation. The probability two sets share a
+given min-hash equals their Jaccard similarity, so the fraction of matching signature positions is unbiased with
+standard error 1/sqrt(h) — 200 permutations gives about 7%.
+Comparing all pairs is still O(n²). Locality-sensitive hashing avoids it: split the signature into b bands of r
+rows, hash each band, and treat any pair colliding in at least one band as a candidate. Candidate probability is
+1 - (1 - s^r)^b, an S-curve steepest near s ≈ (1/b)^(1/r). With h = 200, b = 20, r = 10 the threshold
+sits near 0.74: pairs above 0.85 similarity are almost always found, pairs below 0.5 almost never. Verify
+candidates exactly afterwards. This is the backbone of entity resolution and near-duplicate detection; Spark
+exposes MinHashLSH.approxSimilarityJoin, and the tuning lever is precisely the b/r split — more bands
+raises recall and candidate volume, more rows per band raises precision.
+</p><h3 id="picking-the-right-structure-42">Picking the right structure</h3><p>
+Question being asked Structure Footprint Error character
+How many distinct users HyperLogLog or Theta 12 KB at p = 14 ±0.8%, mergeable
+Is this key present, cheaply Bloom or cuckoo filter 9.6 bits per key false positives only
+Is this key present, exactly hash index or sorted keys O(n) none
+What is p95 t-digest or KLL 2–10 KB rank error ~1%
+Which keys are hottest Space-Saving or Count-Min KBs over-estimates only
+How often did key X occur exact aggregation O(distinct) none
+Which records are near-duplicates MinHash plus LSH 200 hashes per record tunable recall
+Representative sample of a stream reservoir sampling O(k) sampling variance
+Which node owns this key HRW or consistent hashing node list or ring none
+50</p></section><section id="page-51"><small>Page 51</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+The meta-answer that separates senior candidates: each of these trades a bounded, quantifiable error for a
+constant-factor drop in memory or an eliminated shuffle. Name the error bound, the merge operation, and the
+one place in the business where that error is unacceptable.
+</p><h3 id="encoding-is-not-compression-43">Encoding is not compression</h3><p>
+Encoding is a lossless, type-aware transformation that exploits what you know about the data: that it is a
+monotonically increasing timestamp, that it has 40 distinct values, that it repeats. Compression is a type-blind
+byte-stream algorithm that discovers repetition at runtime with a sliding window and an entropy coder.
+Columnar formats do both, encoding first, because encoding converts semantic redundancy into byte
+redundancy the compressor can then eat cheaply.
+The encodings you must be able to name:
+•
+•
+•
+•
+•
+•
+Dictionary. Distinct values map to small integer ids; the dictionary is stored once per column chunk. A 24-
+byte country_name becomes a 6-bit id. The largest single win on warehouse data, which is mostly low-
+cardinality strings.
+Run-length encoding. Store (value, run_length). Devastating on sorted or clustered columns, useless
+on high-entropy ones. This is why sorting by your filter columns before writing is a compression decision,
+not only a pruning decision.
+Bit-packing. 500 dictionary entries need 9 bits, not 32. Parquet&#x27;s RLE_DICTIONARY is a hybrid that bit-
+packs short runs and RLEs long ones, switching per 8-value group.
+Delta. Store first value plus differences. An event_id incrementing by 1 becomes a column of 1s, which
+then RLEs to nothing.
+Delta-of-delta. Store the change in the delta. Metrics scraped every 10 seconds have deltas of 10000 ms
+and delta-of-deltas of 0. The Gorilla trick; it gets metric timestamps to roughly a bit each.
+Frame of reference. Subtract a per-block minimum, then bit-pack residuals. Values between 1,200,000
+and 1,201,000 need 10 bits instead of 32.
+Order matters both ways. Encode-then-compress gives a better ratio because the compressor sees dense small
+integers with strong local structure instead of padded text, and it gives faster scans, because engines can filter
+on the encoded form: comparing dictionary ids is an integer compare, and counting an RLE run is arithmetic,
+not iteration. The reverse order is meaningless — after gzip the bytes are near-random and no type-aware
+encoding applies.
+51</p></section><section id="page-52"><small>Page 52</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Raw column values
+Dictionary encode
+Bit-pack and RLE the ids
+Delta or frame of
+reference for numerics
+Page assembly with null
+and repetition levels
+Block codec such as Zstd
+level 3
+Per page CRC32C checksum
+Column chunk in object
+storage
+Figure 1.3 — Encoding is not compression
+Interview probe. Your Parquet table is 3x larger than a teammate&#x27;s with the same schema and row count. Both
+use Zstd. Where do you look? Strong answer. Sort order and dictionary fallback. If their writer sorts by the low-
+cardinality columns, RLE runs are long and mine are fragmented. Then check whether dictionary encoding fell
+back to PLAIN: writers cap the dictionary at roughly 1 MB per column chunk, and a UUID or free-text column
+blows that cap, after which the rest of the chunk is stored plain. I would dump footer metadata and compare per-
+chunk encodings and uncompressed versus compressed page sizes. Red flag. Candidate only proposes raising
+the compression level.
+52</p></section><section id="page-53"><small>Page 53</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+</p><h3 id="codecs-compared-44">Codecs compared</h3><p>
+Speeds are single-core orders of magnitude on typical structured data. Treat them as ratios between codecs,
+not benchmarks.
+Codec Ratio on encoded
+columnar data
+Com‐
+press
+Decom‐
+press
+Splittable
+standalone
+Choose when
+None 1.0x n/a n/a yes Already-encrypted payloads; lowest-
+latency scans on local NVMe
+LZ4 1.8-2.2x ~500
+MB/s
+~2-4 GB/
+s
+no Shuffle spill, RPC bodies, block cache
+Snappy 2.0-2.5x ~400
+MB/s
+~1-2 GB/
+s
+no Legacy default; Zstd-1 usually beats it
+on both axes
+LZO 2.0-2.4x ~300
+MB/s
+~600 MB/
+s
+yes, with an in‐
+dex
+Legacy Hadoop text only
+Zstd 1 2.5-3.0x ~350
+MB/s
+~1 GB/s no Drop-in Snappy replacement on hot
+paths
+Zstd 3 (default) 3.0-3.5x ~200
+MB/s
+~1 GB/s no Correct default for lakehouse tables
+Zstd 9 3.5-4.2x ~50 MB/
+s
+~1 GB/s no Write-once tables; compaction jobs
+Zstd 19 4.0-5.0x ~5 MB/s ~1 GB/s no Archival tiers
+gzip / DEFLATE
+6
+3.0-3.8x ~40 MB/
+s
+~300 MB/
+s
+no Interchange with gzip-only systems
+Brotli 11 4.5-6.0x ~2 MB/s ~400 MB/
+s
+no Static web assets, rarely analytics
+Zstd + trained
+dictionary
+3-10x on small records ~300
+MB/s
+~1 GB/s no Many small independently compressed
+values under ~4 KB
+Two things candidates get wrong. Zstd&#x27;s decompression speed is nearly independent of level, so you pay for a
+high level once at write time and read it back at roughly level-1 speed — that asymmetry is the whole
+argument for compacting cold partitions at level 9 or higher. And &quot;not splittable standalone&quot; does not mean
+unusable: inside Parquet, ORC, or Avro the codec applies per page or block and the container gives split
+boundaries, so Zstd-in-Parquet splits fine. The column only matters for raw files.
+</p><h3 id="why-gzip-on-a-10-gb-csv-is-a-one-task-job-45">Why gzip on a 10 GB CSV is a one-task job</h3><p>
+A split is a byte range a task can start reading at. DEFLATE is one continuous stream with a shared sliding
+window and Huffman tables at boundaries you cannot find by seeking, so offset 5,000,000,000 is
+unintelligible without decoding everything before it. Hadoop&#x27;s GzipCodec reports itself non-splittable,
+FileInputFormat emits one split, and Spark gives you one task holding a partition of maybe 40 GB expanded:
+one straggler at 100% CPU, no shuffle, then OOM or a four-hour stage. Fixes in preference order: land many
+gzip files of 128-512 MB (parallelism comes from file count), convert to Parquet on ingest, or use bzip2
+(splittable, slow) or indexed LZO (operationally painful).
+53</p></section><section id="page-54"><small>Page 54</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Interview probe. A job reading 900 gzip files of 200 MB each parallelizes fine. The same bytes as one 180 GB
+gzip file fails. Explain. Strong answer. Parallelism comes from splits, and non-splittable compression forces one
+split per file. 900 files give 900 tasks; one file gives one task decoding 180 GB serially into a single partition.
+spark.sql.files.maxPartitionBytes is ignored for non-splittable inputs. Red flag. Candidate raises
+spark.sql.shuffle.partitions, which affects nothing before the first shuffle.
+</p><h3 id="the-trade-off-as-a-budget-46">The trade-off as a budget</h3><p>
+Compression converts CPU seconds into stored bytes and network bytes. Price all three and the answer falls
+out.
+•
+•
+•
+•
+•
+Hot query path. Reads dominate, storage is trivial. Optimize decompress speed: Zstd 1-3, sorted for RLE.
+Archival. Storage dominates, writes happen once in compaction. Zstd 9-19; doubling write CPU to cut 25%
+off years of storage is obviously correct.
+Shuffle spill and broadcast ( spark.io.compression.codec, default lz4). Bytes live for seconds and
+every CPU second competes with the query. Keep LZ4; switching to Zstd here is a common self-inflicted re‐
+gression.
+Cross-region replication. Egress is billed per byte and usually dominates; compress hard regardless of
+CPU.
+Cold-read latency. On object storage, first-byte latency is 20-100 ms and per-connection throughput is
+capped, so smaller objects genuinely arrive sooner. On local NVMe at several GB/s a slow codec makes
+compressed reads slower than uncompressed.
+</p><h3 id="serialization-47">Serialization</h3><p>
+Family Schema Self-describing Size vs JSON Evolution
+CSV / JSON /
+JSONL
+none keys repeated per
+record
+1.0x Ad hoc; every consumer guesses types
+Avro required, in file header
+or registry
+yes 0.2-0.4x Reader and writer schemas resolved by
+field name with defaults
+Protobuf required, out-of-band
+.proto
+no 0.15-0.35x Field numbers are the contract; unknown
+fields survive round-trip
+Thrift required, out-of-band no like Protobuf Similar to Protobuf, mostly legacy
+MessagePack none yes 0.5-0.7x Binary JSON; no evolution rules at all
+Arrow required yes in-memory
+columnar
+Not storage; a zero-copy memory and IPC
+layout
+Compatibility. Backward compatible means a new reader reads old data; forward compatible means an old
+reader reads new data. Adding a field with a default is both. Removing a defaulted field is safe. Adding a
+required field without a default is breaking. Renaming breaks Avro (name-matched) but not Protobuf (num‐
+ber-matched). Changing a type or reusing a retired Protobuf field number is silent corruption, which is why
+reserved exists.
+Varint and zig-zag. Protobuf stores integers as base-128 varints: seven payload bits per byte, top bit as
+continuation, so 1 costs one byte and 300 costs two. Negative two&#x27;s-complement values have high bits set and
+would always cost ten bytes, so sint32/ sint64 apply zig-zag first, mapping -1 to 1, 1 to 2, -2 to 3.
+54</p></section><section id="page-55"><small>Page 55</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+def zigzag_encode(value: int, bits: int = 64) -&gt; int:
+&quot;&quot;&quot;Map signed ints to unsigned so small magnitudes get short varints.&quot;&quot;&quot;
+return (value &lt;&lt; 1) ^ (value &gt;&gt; (bits- 1))
+def varint_encode(value: int) -&gt; bytes:
+out = bytearray()
+while value &gt; 0x7F:
+out.append((value &amp; 0x7F) | 0x80) # continuation bit set
+value &gt;&gt;= 7
+out.append(value)
+return bytes(out)
+assert varint_encode(zigzag_encode(-1)) == b&quot;\x02&quot;
+The serde tax. Serialization is often the real bottleneck and hides because profilers attribute it to the
+framework. JSON parses at roughly 100-400 MB/s per core, so a 2 TB JSONL scan is CPU-bound long before it
+is I/O-bound. On the JVM every deserialized String costs ~40 bytes of header and array overhead, which is
+why Spark&#x27;s Tungsten keeps rows in off-heap binary and Dataset[CaseClass] trails DataFrame. In Python, a
+PySpark UDF pickles each row to a subprocess and back; pandas UDFs move Arrow batches instead, typically a
+3-10x difference. Arrow is the general answer: its memory layout is its wire layout, so a handoff is a pointer
+move plus a validity-bitmap check, not a parse.
+Interview probe. A Python Kafka consumer keeps up at 20k msg/s but falls behind at 60k. CPU is pinned and the
+payload is JSON. What do you change, and how do you prove it? Strong answer. Flame-graph the consumer and
+measure the fraction of time in json.loads and allocation. If deserialization dominates, fix the format, not the
+parallelism: move the topic to Avro or Protobuf behind Schema Registry and batch-decode into Arrow rather than
+per-record dicts. Adding consumers only scales to the partition count and multiplies the same waste. Red flag.
+Candidate adds partitions without measuring, or claims compression fixes a CPU-bound parse.
+</p><h3 id="integrity-48">Integrity</h3><p>
+Checksums detect corruption, not tampering. CRC32C is the workhorse — a hardware instruction on x86-64
+and ARM, several GB/s — and is what HDFS, Parquet pages, and S3 additional checksums use. XXH3 is faster
+with better collision behaviour but still non-cryptographic; for adversaries you need SHA-256 or BLAKE3.
+Content-addressed storage names an object by the hash of its bytes, giving free deduplication, immutability,
+and idempotent writes: a retried task cannot produce two divergent versions of the same name.
+Merkle trees compare large datasets without shipping them. Hash each chunk, hash pairs upward to a root.
+Equal roots mean identical replicas in one round trip; otherwise descend only into mismatched subtrees, so
+locating one bad block in 40 TB costs about log-n exchanges. Dynamo-style anti-entropy repair works exactly
+this way.
+End-to-end versus per-hop. Per-hop verification (TLS MACs, S3 verifying an upload) proves each link was
+clean but cannot catch corruption introduced between hops, in application memory, or by a buggy serializer.
+Compute the checksum where the data is produced, carry it beside the data, and assert it at the sink: emit
+payload_sha256 plus a row count and verify both at the end.
+55</p></section><section id="page-56"><small>Page 56</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+</p><h3 id="character-encodings-49">Character encodings</h3><p>
+UTF-8 is the only sane default: ASCII-compatible, byte-order independent, self-synchronizing. The traps repeat.
+•
+•
+•
+•
+•
+BOM. The bytes EF BB BF at file start mean nothing in UTF-8, but Excel emits them, and a reader that
+does not strip them produces a first column literally named customer_id. Use encoding=&quot;utf-8-sig&quot; in
+Python; Spark&#x27;s encoding option does not strip it, so clean it at ingest.
+Surrogate pairs. Code points above U+FFFF are two UTF-16 units, so JVM String.length() and MySQL
+utf8mb3 disagree with reality. A VARCHAR(20) truncating mid-pair leaves an unpaired surrogate that is not
+valid UTF-8 and cannot be re-encoded. Use utf8mb4.
+Invalid bytes. Latin-1 mislabelled as UTF-8 raises UnicodeDecodeError: invalid continuation byte.
+Choose a policy explicitly: strict plus quarantine, or errors=&quot;replace&quot; with the replacement count as a
+data-quality metric. errors=&quot;ignore&quot; loses characters forever.
+Normalization. &quot;é&quot; is one code point or &quot;e&quot; plus a combining accent; they compare unequal and hash dif‐
+ferently, so joins and dedups silently split. Normalize to NFC at ingest.
+Collation. A case-insensitive collation makes WHERE user_id = &#x27;ABC&#x27; match &#x27;abc&#x27;, so a &quot;unique&quot; key
+may not be unique after migrating engines.
+</p><h3 id="foundations-question-bank-50">Foundations question bank</h3><p>
+Q. Why is gzip a bad choice for large files in Spark?
+DEFLATE is not splittable, so each file is one input split and one task regardless of size. A 10 GB gzip file gives
+one core decoding tens of GB serially into a partition too large for executor memory. Use many smaller files, or
+Parquet with an internal block codec.
+Q. Why is Parquet smaller than CSV?
+Types are stored natively (an int64 is 8 bytes, not up to 20 characters), same-column values sit together so
+dictionary and RLE find real redundancy, and the encoded stream compresses better than text. Column
+pruning is a separate and often larger win. Expect 4-10x.
+Q. When would you not use a Bloom filter?
+When false positives are unacceptable, when the set fits in a hash set, when you need deletions or counts,
+when the predicate is a range rather than equality, and when most lookups are hits so the filter adds work and
+saves nothing. Also skip it where min/max stats or partition pruning already prune the file.
+Q. How do you count distinct across 200 machines?
+Ship sketches, not values. Each machine builds a HyperLogLog over its shard; reduce by register-wise
+maximum. The merge is order-independent and retry-safe, and costs ~12-16 KB per machine instead of
+billions of ids. Use exact COUNT(DISTINCT) only when cardinality is small or the error budget is zero and you
+can shuffle by the key.
+Q. What does splittable mean, and how does Spark size splits?
+Splittable means a reader can begin decoding at an arbitrary byte offset, usually via sync markers or
+independently coded blocks. Spark sizes splits from spark.sql.files.maxPartitionBytes (default 128 MB)
+plus openCostInBytes, aligning to row-group boundaries for Parquet. Non-splittable inputs bypass all of it.
+Q. Why might dictionary encoding stop mid-file?
+56</p></section><section id="page-57"><small>Page 57</small><p>Chapter 1. Computer Science Foundations You Are Actually Asked About
+Writers bound the dictionary per column chunk ( parquet.dictionary.page.size, ~1 MB). A high-cardinality
+column exceeds it and the writer falls back to PLAIN for the remainder of the chunk. Symptoms: file size
+jumps, dictionary pushdown stops helping. Fix by excluding UUID-like columns or sorting so distinct values
+cluster.
+Q. Avro or Protobuf for a Kafka topic?
+Avro when consumers are analytics engines and evolution is mostly added nullable fields — registry compatib‐
+ility checks are mature and it maps cleanly into Spark and Iceberg. Protobuf when the same schema also
+serves gRPC across many languages. Both beat JSON; what matters more is that a registry enforces
+compatibility in CI.
+Q. Backward versus forward compatibility, with a concrete failure.
+Backward: a new consumer reads old data. Forward: an old consumer reads new data. Adding a required field
+is backward-only, so the failure is a lagging consumer on the old jar crash-looping mid-partition on a record it
+cannot parse. Independent producer and consumer deploys demand full compatibility.
+Q. Why are JSON pipelines usually CPU-bound?
+Per-byte branchy parsing at 100-400 MB/s per core, keys re-parsed on every record, and a heap object per
+field. At 1 GB/s of ingest you burn several cores on parsing alone. Binary formats remove the tokenizer and
+key repetition; Arrow also removes the allocation.
+Q. Pick codecs for a hot dashboard table, a cold archive, and shuffle spill.
+Zstd 1-3 hot, because a scan pays decompression. Zstd 9-19 for archive, applied by compaction, because write
+CPU amortizes over years of storage. LZ4 for shuffle, because those bytes live for seconds and CPU competes
+with the query.
+Q. How do you verify a 40 TB cross-region copy without re-reading everything?
+Build a Merkle tree over per-object checksums at both ends, compare roots, and descend only into mismatched
+subtrees. Object stores help: S3 exposes CRC32C and SHA-256 as additional checksums, so a manifest of
+checksums plus object counts usually suffices and you re-read only the disagreeing objects.
+Q. A job dies with UnicodeDecodeError: invalid continuation byte. What now?
+Do not globally switch to errors=&quot;ignore&quot;. Isolate the record, hexdump the bytes, and identify the true
+source encoding, usually Windows-1252 from a legacy export. Then transcode at source, or decode with er‐
+rors=&quot;replace&quot;, quarantine the record, and emit a metric so the rate stays visible.
+</p><h3 id="chapter-1-checklist-51">Chapter 1 checklist</h3><p>
+•
+Constant factors beat asymptotics in practice: memory hierarchy, page faults, and network round trips
+decide runtime.
+•
+•
+•
+Know which operations are sequential scans and which are random access; object storage punishes random
+access with per-request latency.
+Hash join is O(n+m) with memory, sort-merge is O(n log n) and survives spilling; name the condition that
+flips the choice.
+Sketches trade bounded error for bounded memory, and mergeability is why they win in distributed sys‐
+tems.
+•
+Bloom filters answer &quot;definitely not present&quot; only, and are worthless when most lookups hit.
+57</p></section><section id="page-58"><small>Page 58</small><p>•
+•
+•
+•
+•
+•
+•
+Chapter 1. Computer Science Foundations You Are Actually Asked About
+Encode first, compress second: dictionary, RLE, bit-pack, delta, delta-of-delta, frame of reference, then a
+block codec.
+Zstd decompression speed barely changes with level, so compress cold data hard and hot data lightly.
+Non-splittable compression collapses parallelism to one task per file: that is the gzip-in-Spark answer.
+LZ4 for shuffle, Zstd 1-3 for hot tables, Zstd 9+ for archive, each justified by CPU versus bytes versus read
+count.
+Binary schema-full formats beat JSON on size and CPU; Arrow wins handoffs because there is no parse at
+all.
+Adding a defaulted field is safe both ways; renaming breaks Avro, reusing a field number breaks Protobuf.
+Checksum end to end rather than per hop, normalize to NFC, use utf8mb4, and make invalid-byte hand‐
+ling explicit and measured.
+58</p></section><footer><a href="../chapter-0-the-senior-data-engineer-interview-decoded/">← Previous chapter</a><a href="../chapter-2-machines-storage-and-networks-the-physics-behind-your-pipeline/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

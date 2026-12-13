@@ -1,0 +1,969 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 6. Linked Lists</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 6. Linked Lists</h1><a href="../../The-Coding-Interview-Guide.pdf#page=145">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#why-linked-lists-are-still-asked-211">Why linked lists are still asked</a><a href="#the-node-and-three-habits-that-prevent-most-bugs-212">The node, and three habits that prevent most bugs</a><a href="#dummy-head-213">Dummy head</a><a href="#iterative-reversal-with-three-pointers-214">Iterative reversal with three pointers</a><a href="#the-recursive-form-215">The recursive form</a><a href="#fast-and-slow-pointers-on-a-list-216">Fast and slow pointers on a list</a><a href="#finding-the-middle-217">Finding the middle</a><a href="#detecting-a-cycle-218">Detecting a cycle</a><a href="#finding-the-cycle-s-entry-point-219">Finding the cycle&#x27;s entry point</a><a href="#the-kth-node-from-the-end-220">The kth node from the end</a><a href="#splitting-and-merging-221">Splitting and merging</a><a href="#two-pass-versus-one-pass-222">Two-pass versus one-pass</a><a href="#the-recurring-sub-bugs-223">The recurring sub-bugs</a><a href="#testing-a-linked-list-solution-by-hand-224">Testing a linked-list solution by hand</a><a href="#what-is-not-asked-225">What is not asked</a><a href="#how-the-fourteen-problems-map-to-the-templates-226">How the fourteen problems map to the templates</a><a href="#warm-ups-reversal-traversal-merge-227">Warm-ups: reversal, traversal, merge</a><a href="#p1-reverse-a-singly-linked-list-easy-228">P1. Reverse a Singly Linked List — Easy</a><a href="#p2-find-the-middle-node-easy-229">P2. Find the Middle Node — Easy</a><a href="#p3-merge-two-sorted-linked-lists-easy-230">P3. Merge Two Sorted Linked Lists — Easy</a><a href="#p4-remove-duplicates-from-a-sorted-list-easy-231">P4. Remove Duplicates from a Sorted List — Easy</a><a href="#the-two-pointer-problems-232">The two-pointer problems</a><a href="#p5-remove-the-nth-node-from-the-end-medium-233">P5. Remove the Nth Node From the End — Medium</a><a href="#p6-detect-a-cycle-and-return-its-entry-medium-234">P6. Detect a Cycle and Return Its Entry — Medium</a><a href="#p7-intersection-node-of-two-lists-medium-235">P7. Intersection Node of Two Lists — Medium</a><a href="#p8-palindrome-linked-list-in-constant-space-medium-236">P8. Palindrome Linked List in Constant Space — Medium</a><a href="#restructuring-problems-237">Restructuring problems</a><a href="#p9-rotate-a-list-to-the-right-by-k-medium-238">P9. Rotate a List to the Right by k — Medium</a><a href="#p10-partition-a-list-around-a-value-medium-239">P10. Partition a List Around a Value — Medium</a><a href="#p11-add-two-numbers-represented-as-linked-lists-medium-240">P11. Add Two Numbers Represented as Linked Lists — Medium</a><a href="#p12-reorder-a-list-by-interleaving-from-both-ends-medium-241">P12. Reorder a List by Interleaving From Both Ends — Medium</a><a href="#the-two-to-memorise-242">The two to memorise</a><a href="#p13-swap-nodes-in-pairs-and-reverse-every-group-of-k-hard-243">P13. Swap Nodes in Pairs and Reverse Every Group of k — Hard</a><a href="#p14-copy-a-list-with-random-pointers-medium-244">P14. Copy a List With Random Pointers — Medium</a><a href="#six-questions-interviewers-ask-about-linked-lists-245">Six questions interviewers ask about linked lists</a><a href="#chapter-6-checklist-246">Chapter 6 checklist</a></nav></details></aside><article><section id="page-145"><small>Page 145</small><p>Chapter 6. Linked Lists
+Chapter 6. Linked Lists
+This chapter gives you five templates — dummy head, three-pointer reversal, fast and slow pointers, split,
+merge — and the discipline to write them without losing a reference. Linked list questions appear in roughly
+one in six phone screens and remain common as the warm-up round of an onsite loop, because they are fast to
+state and brutally revealing about pointer care. Almost every list problem you will be asked is a composition of
+the five templates above, which is why memorising them literally pays. Deliberately excluded: skip lists, XOR
+linked lists, unrolled lists and memory-pool allocators, none of which appear in coding rounds. Part b of this
+chapter solves the standard problem set using only what is built here.
+</p><h3 id="why-linked-lists-are-still-asked-211">Why linked lists are still asked</h3><p>
+You will not build a singly linked list at work. You will use a dynamic array, or a deque, or a database.
+Interviewers know that. They ask about lists anyway because a list question grades things that are hard to
+grade otherwise:
+•
+Pointer discipline. Can you hold three references in your head at once and mutate them in the right or‐
+der?
+•
+•
+•
+Careful mutation. Can you change a structure in place without corrupting it halfway through?
+Not losing a reference. The single most common failure is overwriting node.next before you have saved
+it, which detaches the rest of the list and is unrecoverable.
+Off-by-one under pressure. Nearly every list problem has a &quot;node before the target&quot; step, and that is
+where candidates fail.
+Say this plainly to yourself before the round: the algorithm in a list question is usually trivial and the marks
+are all in the execution. A candidate who states the plan cleanly, uses a dummy head, and never loses the tail
+scores higher than one who reaches for a clever trick and then debugs for eight minutes.
+The other reason lists are asked: they force O(1) extra space. Any list problem has a trivial solution that copies
+values into a Python list and does the work there. Interviewers ask for the in-place version specifically to
+remove that escape hatch.
+</p><h3 id="the-node-and-three-habits-that-prevent-most-bugs-212">The node, and three habits that prevent most bugs</h3><p>
+from __future__ import annotations
+from dataclasses import dataclass
+@dataclass
+class ListNode:
+val: int
+next: ListNode | None = None
+def build(values: list[int]) -&gt; ListNode | None:
+&quot;&quot;&quot;Build a list from values. Returns None for an empty input.&quot;&quot;&quot;
+head: ListNode | None = None
+for value in reversed(values):
+head = ListNode(value, head)
+return head
+145</p></section><section id="page-146"><small>Page 146</small><p>Chapter 6. Linked Lists
+def to_list(head: ListNode | None) -&gt; list[int]:
+out: list[int] = []
+node = head
+while node is not None:
+out.append(node.val)
+node = node.next
+return out
+Use build and to_list in every test you write by hand. Interviewers will not mind you defining them; it
+shows you intend to test.
+Three habits, in the order you should apply them:
+1. Draw the list before you write a line. Four nodes, labelled, with an arrow per pointer. Then draw the
+target state. You are looking for exactly which pointers differ between the two pictures — that difference is
+your code. Candidates who skip this write code that is directionally right and then cannot say why it fails.
+2. Use a dummy head whenever the head may change. Insertion at the front, deletion of the front, merging,
+partitioning, removing the nth node from the end: in all of these the answer&#x27;s head is not the input&#x27;s head. A
+dummy node removes the &quot;is this the first node&quot; branch entirely.
+3. Save next before you overwrite it. Any line of the form a.next = b where a.next was still needed must
+be preceded by nxt = a.next. If you cannot point at the saved reference, you have a bug.
+Interview probe. You wrote prev.next = curr.next then curr.next = prev. Walk me through what the list
+looks like after the first line. Strong answer. That order is wrong. After prev.next = curr.next I have overwritten
+the link I needed and curr&#x27;s predecessor now skips it, so I have lost the ability to reattach cleanly. The correct
+order saves the successor first: nxt = curr.next, then rewire, then advance. State the ordering rule out loud
+before writing: read what you need, then write. Red flag. Candidate patches pointer order by trial and error until
+the test passes and cannot explain the final ordering.
+</p><h3 id="dummy-head-213">Dummy head</h3><p>
+The dummy head is a real node whose val is never read, placed before the list. You build the answer after it
+and return dummy.next.
+def remove_all(head: ListNode | None, target: int) -&gt; ListNode | None:
+&quot;&quot;&quot;Delete every node whose value equals target. O(n) time, O(1) space.&quot;&quot;&quot;
+dummy= ListNode(0, head)
+prev = dummy
+while prev.next is not None:
+if prev.next.val == target:
+prev.next = prev.next.next # unlink, do not advance prev
+else:
+prev = prev.next
+return dummy.next
+Without the dummy you need a loop that strips leading matches first, then a second loop for the interior, and
+the two loops share state badly. With the dummy there is one loop and no special case, because the node
+before the first real node now exists.
+Note the second discipline point in that code: when you unlink, you do not advance prev, because the new
+prev.next also needs checking. Advancing unconditionally is the classic bug in this template and it silently
+fails on consecutive duplicates.
+146</p></section><section id="page-147"><small>Page 147</small><p>Chapter 6. Linked Lists
+The same shape covers merging. This is the second half of merge sort on lists and you should be able to type it
+without thinking:
+def merge_sorted(a: ListNode | None, b: ListNode | None) -&gt; ListNode | None:
+&quot;&quot;&quot;Merge two sorted lists into one sorted list, splicing nodes in place.&quot;&quot;&quot;
+dummy= ListNode(0)
+tail = dummy
+while a is not None and b is not None:
+if a.val &lt;= b.val:
+tail.next, a = a, a.next
+else:
+tail.next, b = b, b.next
+tail = tail.next
+tail.next = a if a is not None else b return dummy.next
+# attach the remaining run
+a.val &lt;= b.val rather than &lt; keeps the merge stable, which matters when the nodes carry payloads and the
+interviewer asks about ties. The last line is why this is O(1) space: the leftover run is attached whole, not
+copied.
+Interview probe. Why not just return head and handle the first node separately? Strong answer. You can, and for
+a single deletion it is two extra lines. For merging, partitioning or any problem where the head is chosen by a
+comparison, the special case duplicates the loop body, and duplicated logic is where the bug lands. The dummy
+costs one allocation and O(1) space, and it makes the invariant uniform: tail always points at a node whose
+next I am about to set.
+</p><h3 id="iterative-reversal-with-three-pointers-214">Iterative reversal with three pointers</h3><p>
+This is the most important template in the chapter. It appears directly, and it appears inside palindrome checks,
+reorder, reverse-in-k-groups, and adding numbers stored in forward order.
+Derive it rather than memorising the letters. The invariant is: prev heads the already-reversed prefix, curr
+heads the untouched suffix, and nothing is lost as long as you save curr.next first.
+def reverse(head: ListNode | None) -&gt; ListNode | None:
+&quot;&quot;&quot;Reverse a singly linked list in place. O(n) time, O(1) space.&quot;&quot;&quot;
+prev: ListNode | None = None
+curr = head
+while curr is not None:
+nxt = curr.next curr.next = prev prev = curr curr = nxt return prev # 1. save
+# 2. flip
+# 3. advance prev
+# 4. advance curr
+# curr is None, prev is the new head
+Four lines, always in that order. prev starts as None, which is exactly what terminates the reversed list — that
+is habit three and bug four solved for free.
+147</p></section><section id="page-148"><small>Page 148</small><p>Chapter 6. Linked Lists
+after
+curr 3
+prev
+2
+1
+before
+nxt
+3
+curr 2
+prev 1
+Figure 6.1 — Iterative reversal with three pointers
+The picture shows one iteration on the list 1 -&gt; 2 -&gt; 3 where node 1 has already been flipped. Read it as:
+nxt grabs node 3, node 2&#x27;s pointer swings backwards onto node 1, then both cursors shift right by one.
+Trace the whole thing on three nodes. Do this on the whiteboard; it takes twenty seconds and it is what an
+interviewer means by &quot;test it&quot;.
+Iteration prev curr nxt List state
+start None 1 — 1 -&gt; 2 -&gt; 3 -&gt; None
+after 1 1 2 2 1 -&gt; None, 2 -&gt; 3 -&gt; None
+after 2 2 3 3 2 -&gt; 1 -&gt; None, 3 -&gt; None
+after 3 3 None None 3 -&gt; 2 -&gt; 1 -&gt; None
+On four nodes the same table gains one row and ends with prev = 4, curr = None. The point of running
+both is that the loop has no parity dependence at all — if your reversal behaves differently on odd and even
+lengths, you have written something else.
+</p><h3 id="the-recursive-form-215">The recursive form</h3><p>
+def reverse_recursive(head: ListNode | None) -&gt; ListNode | None:
+if head is None or head.next is None:
+return head # empty or single node
+148</p></section><section id="page-149"><small>Page 149</small><p>Chapter 6. Linked Lists
+new_head= reverse_recursive(head.next)
+head.next.next = head head.next = None return new_head
+# the node behind me now points at me
+# terminate, or you create a 2-cycle
+It is shorter to say and harder to get right. head.next = None is not optional: without it, the last two nodes
+point at each other and you have built a cycle, which is bug two in this chapter&#x27;s list.
+Form Time Space When to offer it
+Iterative, three pointers O(n) O(1) Always. This is the expected answer.
+Recursive O(n) O(n) stack Only if asked, or to show you see the structure.
+Interview probe. Your recursive reversal is elegant. Ship it? Strong answer. No. It uses O(n) stack, and Python&#x27;s
+default recursion limit is 1000, so a list of a million nodes raises RecursionError rather than returning an answer.
+In C or Java it is a stack overflow instead — same failure, no tail-call optimisation to save you. I would ship the
+iterative version and mention the recursive one as the derivation. Red flag. Candidate claims the recursive version
+is O(1) space because it allocates no nodes.
+</p><h3 id="fast-and-slow-pointers-on-a-list-216">Fast and slow pointers on a list</h3><p>
+One pointer moves one node per step, another moves two. Chapter 4 introduces this as a general two-pointer
+idea; on lists it solves four distinct problems, and the recognition signal is you need a positional fact about a
+list whose length you do not know and do not want to measure.
+</p><h3 id="finding-the-middle-217">Finding the middle</h3><p>
+def middle(head: ListNode | None) -&gt; ListNode | None:
+&quot;&quot;&quot;Second of the two middles when the length is even.&quot;&quot;&quot;
+slow, fast = head, head
+while fast is not None and fast.next is not None:
+slow = slow.next # type: ignore[union-attr]
+fast = fast.next.next
+return slow
+Index nodes from 0. After k iterations, slow is at index k and fast at index 2k — that is the whole proof,
+and both parities follow from it.
+Odd length n = 2m + 1: the last index is 2m. At k = m, fast sits on index 2m and fast.next is None, so the
+loop stops with slow at index m, the unique middle. For n = 5 that is index 2, with two nodes on each side.
+Even length n = 2m: the last index is 2m - 1. At k = m - 1, fast is at index 2m - 2, which has a successor,
+so the loop runs once more; fast becomes None and slow lands on index m. For n = 4 that is index 2, the
+second of the two middles.
+If you need the first middle instead — you do, whenever you want to split the list and the left half must not be
+longer — change the guard:
+def middle_first(head: ListNode | None) -&gt; ListNode | None:
+&quot;&quot;&quot;First of the two middles when the length is even. Requires head not None.&quot;&quot;&quot;
+slow, fast = head, head
+while fast is not None and fast.next is not None and fast.next.next is not None:
+slow = slow.next # type: ignore[union-attr]
+149</p></section><section id="page-150"><small>Page 150</small><p>Chapter 6. Linked Lists
+fast = fast.next.next
+return slow
+Know which variant you want before you write the loop, and say which one out loud. &quot;Middle&quot; is ambiguous
+for even lengths and the interviewer is watching for whether you noticed.
+</p><h3 id="detecting-a-cycle-218">Detecting a cycle</h3><p>
+def has_cycle(head: ListNode | None) -&gt; bool:
+slow, fast = head, head
+while fast is not None and fast.next is not None:
+slow = slow.next # type: ignore[union-attr]
+fast = fast.next.next
+if slow is fast:
+return True
+return False
+Why they must meet: once both pointers are inside the cycle, the gap from slow to fast measured forward
+around the cycle shrinks by exactly one each step, because fast gains one net node per step. A non-negative
+integer that decreases by one every step reaches zero, so they collide within c steps of slow entering the
+cycle. Compare slow is fast, identity, not slow.val == fast.val.
+The hash-set alternative — walk the list storing visited nodes — is O(n) time and O(n) space and is a per‐
+fectly good first answer to state before improving to O(1) space. Say it, then discard it.
+</p><h3 id="finding-the-cycle-s-entry-point-219">Finding the cycle&#x27;s entry point</h3><p>
+Reset one pointer to the head, advance both one step at a time, and they meet at the entry. Interviewers ask
+you to prove this, so learn the argument.
+Let a be the number of steps from the head to the entry node, and c the cycle length. Suppose they meet
+after t steps of slow. Then fast has taken 2t steps, and since both stand on the same node, the difference
+2t - t = t must be a whole number of laps: t is a multiple of c. Also t &gt;= a, because slow must have
+reached the cycle.
+slow is t - a nodes past the entry. To come back round to the entry it needs (c - (t - a)) mod c more
+steps. Since t ≡ 0 (mod c), we have t - a ≡ -a (mod c), so that remaining distance is a mod c. Now start
+a fresh pointer at the head: after a steps it is exactly at the entry. In the same a steps slow advances a,
+which moves it a mod c around the cycle — precisely the distance it needed. Both are on the entry node, so
+the first time they are equal is at the entry.
+def cycle_entry(head: ListNode | None) -&gt; ListNode | None:
+slow, fast = head, head
+while fast is not None and fast.next is not None:
+slow = slow.next # type: ignore[union-attr]
+fast = fast.next.next
+if slow is fast:
+probe= head
+while probe is not slow:
+probe= probe.next # type: ignore[union-attr]
+slow = slow.next # type: ignore[union-attr]
+return probe
+return None
+150</p></section><section id="page-151"><small>Page 151</small><p>Chapter 6. Linked Lists
+Interview probe. Why does restarting at the head work, and does the proof need a &lt; c? Strong answer. No, it
+holds for any a. The meeting step t is a multiple of the cycle length, so slow&#x27;s remaining distance to the entry is
+a mod c. Walking a steps from the head lands on the entry, and walking a steps inside the cycle covers a mod c
+plus whole laps, which lands on the entry too. If a &gt; c the head pointer simply arrives after slow has looped a
+few extra times. Red flag. Candidate says &quot;you just move both one at a time and it works, it is a known trick&quot; with
+no argument.
+</p><h3 id="the-kth-node-from-the-end-220">The kth node from the end</h3><p>
+Advance the lead pointer k nodes, then move both until the lead falls off the end. The trail pointer is then k
+from the end. With a dummy head in front, the trail lands on the node before the target, which is what
+deletion needs.
+def remove_kth_from_end(head: ListNode | None, k: int) -&gt; ListNode | None:
+dummy= ListNode(0, head)
+lead: ListNode | None = dummy
+for
+_
+in range(k):
+if lead is None:
+return head # k longer than the list, nothing to remove
+lead = lead.next
+if lead is None:
+return head
+trail = dummy
+while lead.next is not None:
+lead = lead.next
+trail = trail.next # type: ignore[union-attr]
+trail.next = trail.next.next # type: ignore[union-attr]
+return dummy.next
+Starting lead at dummy rather than head is the whole off-by-one fix. Derive the gap once on a three-node list
+with k = 1 and once with k = 3, the case that deletes the head — that second case is what the dummy is
+buying you.
+</p><h3 id="splitting-and-merging-221">Splitting and merging</h3><p>
+Splitting is the middle-finder plus one cut. The cut is where people create a cycle: you must sever the left half
+before returning the right.
+def split_half(head: ListNode | None) -&gt; tuple[ListNode | None, ListNode | None]:
+&quot;&quot;&quot;Split into two halves. With an odd length the left half is longer.&quot;&quot;&quot;
+if head is None or head.next is None:
+return head, None
+slow, fast = head, head.next
+while fast is not None and fast.next is not None:
+slow = slow.next # type: ignore[union-attr]
+fast = fast.next.next
+right= slow.next
+slow.next = None # sever, or the halves stay joined
+return head, right
+Split plus merge gives you merge sort on a list in O(n log n) time with O(log n) stack and no array copy —
+the expected answer when an interviewer says &quot;sort a linked list in place&quot;. Split plus reversal gives you the
+palindrome check and the reorder family: cut at the middle, reverse the second half, then walk the two halves
+in step, comparing values for palindrome or interleaving nodes for reorder. Part b works those through.
+151</p></section><section id="page-152"><small>Page 152</small><p>Chapter 6. Linked Lists
+Technique Problem family it solves Time Extra space
+Dummy head insert, delete, merge, partition, remove duplicates O(n) O(1)
+Three-pointer re‐
+versal
+reverse whole, reverse sublist, reverse in k groups, add numbers for‐
+ward
+O(n) O(1)
+Fast and slow,
+middle
+find middle, split, palindrome, reorder O(n) O(1)
+Fast and slow, cycle detect cycle, cycle entry, duplicate-number puzzles O(n) O(1)
+Lead and trail gap kth from end, remove kth from end, rotate O(n) O(1)
+Split plus merge sort a list, merge k lists, reorder O(n log n) O(log n)
+stack
+Hash map of nodes deep copy with random pointers, intersection O(n) O(n)
+</p><h3 id="two-pass-versus-one-pass-222">Two-pass versus one-pass</h3><p>
+A two-pass solution walks the list to learn its length, then walks again to act. It is O(n) either way, and for a
+plain in-memory list it is perfectly acceptable — say &quot;two passes, still O(n)&quot; and move on. Offer the one-pass
+version when either of these is true: the interviewer says &quot;single pass&quot;, or the input is described as a stream, an
+iterator, or something you cannot rewind. That second condition is the honest justification for the pointer-gap
+trick, and stating it earns more credit than the trick itself.
+Task Two-pass One-pass Worth the switch
+kth from end count n, walk n - k lead and trail with gap k Yes, template is short
+Find middle count n, walk n / 2 fast and slow Yes, same length of code
+Rotate right by k count n, cut at n - k mod n awkward No, two-pass is clearer
+Palindrome check copy values, compare reverse half in place Only if O(1) space is asked
+For rotation you need the length anyway to reduce k modulo n, so insisting on one pass makes the code
+worse. Knowing when not to optimise is part of what is being graded.
+</p><h3 id="the-recurring-sub-bugs-223">The recurring sub-bugs</h3><p>
+•
+•
+•
+•
+Losing the tail. You reassign x.next while the remainder is only reachable through it. Symptom: output is
+truncated. Fix: save first, always.
+Creating a cycle. Two nodes point at each other, or you forget to sever a half after splitting. Symptom: the
+test harness hangs or to_list never returns. Guard your own tests with a step counter capped at n + 1.
+Off-by-one at the node before the target. Singly linked deletion needs the predecessor. Anchor the
+predecessor on a dummy so it always exists.
+Forgetting the terminating None. After building or rearranging, the final node must have next is None.
+In reversal, initialising prev = None handles this; in split and reorder you must write it explicitly.
+152</p></section><section id="page-153"><small>Page 153</small><p>Chapter 6. Linked Lists
+</p><h3 id="testing-a-linked-list-solution-by-hand-224">Testing a linked-list solution by hand</h3><p>
+Two cases catch nearly everything: a three-node list and a four-node list. Odd and even lengths differ for every
+middle-based algorithm, and only for those. Then add empty, single node, and two nodes.
+For each iteration, write one row: the loop cursors, and the list as arrows. Here is split_half on a four-node
+list 1 -&gt; 2 -&gt; 3 -&gt; 4, with slow = 1, fast = 2 initially.
+Iteration slow fast Action
+start 1 2 fast.next is 3, loop runs
+after 1 2 4 fast.next is None, loop stops
+cut 2 4 right = 3, slow.next = None gives 1 -&gt; 2 and 3 -&gt; 4
+On the three-node list 1 -&gt; 2 -&gt; 3: slow = 1, fast = 2, fast.next is 3 but fast.next.next is None, so
+the loop body never runs and the cut gives 1 and 2 -&gt; 3. That is the left-longer convention failing — check
+the docstring against the trace, and correct one of them. That five-second disagreement between comment and
+trace is exactly the class of bug hand-tracing is for.
+</p><h3 id="what-is-not-asked-225">What is not asked</h3><p>
+Skip lists, XOR linked lists and memory-pool or arena allocators for nodes. Skip lists occasionally appear in a
+systems design discussion about ordered in-memory indexes, never as a coding-round implementation task.
+XOR lists cannot be written in Python at all and exist to show off pointer arithmetic. Custom allocators belong
+to a C++ systems interview, not an algorithms round. Name them if asked and move on. Doubly linked lists
+are the one adjacent structure that does appear — always as the backing store for an LRU cache, which
+Chapter 11 covers with the hash map it needs.
+</p><h3 id="how-the-fourteen-problems-map-to-the-templates-226">How the fourteen problems map to the templates</h3><p>
+Every problem below is one of five templates plus bookkeeping. All code assumes the ListNode class with val
+and next fields, and the helper conventions established in the first half of this chapter.
+Template Problems using it
+Iterative reversal with three pointers reverse, palindrome, reorder, k-group, forward addition
+Dummy head and tail pointer merge, remove duplicates, partition, addition, k-group
+Fast and slow pointers middle, cycle detection, cycle entry, palindrome, reorder
+Two runners with a fixed gap nth from end, intersection by length alignment
+Splice and relink without allocating rotate, partition, random-pointer copy
+If you can write the first three templates from muscle memory in under ninety seconds each, you can derive
+most of this chapter live. The two that are genuinely hard to invent under pressure are reversing every group
+of k nodes and the constant-space random-pointer copy. Memorise those.
+153</p></section><section id="page-154"><small>Page 154</small><p>Chapter 6. Linked Lists
+</p><h3 id="warm-ups-reversal-traversal-merge-227">Warm-ups: reversal, traversal, merge</h3><p>
+</p><h3 id="p1-reverse-a-singly-linked-list-easy-228">P1. Reverse a Singly Linked List — Easy</h3><p>
+Pattern. Iterative reversal, three pointers
+Frequency. Very common · phone screens everywhere, big-tech onsites, data engineering rounds
+Problem. Given the head of a singly linked list, reverse the links and return the new head. Do it in place. The
+list may be empty.
+Brute force. Copy all values into a list, then rebuild the nodes in reverse order. Time O(n), space O(n). It
+works and interviewers hate it, because the point of the question is pointer discipline.
+Insight. You only ever need three references: the node behind you, the node you are on, and the node ahead,
+saved before you overwrite curr.next.
+Solution.
+class ListNode:
+def __init__(self, val: int = 0, nxt: &quot;ListNode | None&quot;= None) -&gt; None:
+self.val = val
+self.next = nxt
+def reverse_list(head: ListNode | None) -&gt; ListNode | None:
+prev: ListNode | None = None
+curr = head
+while curr is not None:
+nxt = curr.next
+curr.next = prev
+prev = curr
+curr = nxt
+return prev
+def reverse_recursive(head: ListNode | None) -&gt; ListNode | None:
+if head is None or head.next is None:
+return head
+new_head= reverse_recursive(head.next)
+head.next.next = head
+head.next = None
+return new_head
+Complexity. Time O(n), space O(1) iteratively and O(n) recursively for the call stack. The stack is what
+makes recursion the worse answer on a million-node list.
+Edge cases. Empty list, single node, two nodes. Forgetting head.next = None in the recursive version leaves a
+two-node cycle.
+Follow-ups.
+•
+•
+Reverse only the sublist between positions left and right.
+Why is the recursive version unsafe in production Python? Default recursion limit is 1000.
+Interview probe. Your recursive reversal is elegant. Would you ship it? Strong answer. No. It is O(n) stack depth
+and Python raises RecursionError past about a thousand nodes. I would ship the iterative version and keep the
+recursive one as an explanation. Red flag. Candidate claims the recursive version is O(1) space because it has
+no variables.
+154</p></section><section id="page-155"><small>Page 155</small><p>Chapter 6. Linked Lists
+</p><h3 id="p2-find-the-middle-node-easy-229">P2. Find the Middle Node — Easy</h3><p>
+Pattern. Fast and slow pointers
+Frequency. Very common · asked as a building block far more often than as a question
+Problem. Return the middle node. With an even count, return the second of the two middles.
+Brute force. Walk once to count n, walk again n // 2 steps. Two passes, O(n) time, O(1) space. Perfectly
+acceptable if you say why you prefer one pass.
+Insight. A pointer moving two steps per tick finishes the list exactly when a pointer moving one step reaches
+the halfway mark.
+Solution.
+def middle_node(head: ListNode | None) -&gt; ListNode | None:
+slow = fast = head
+while fast is not None and fast.next is not None:
+slow = slow.next
+fast = fast.next.next
+return slow
+Complexity. Time O(n), space O(1). One pass dominates.
+Edge cases. Empty list returns None; a single node returns itself. To get the first middle instead, loop on
+fast.next is not None and fast.next.next is not None. Know both, because palindrome and reorder
+need the first middle and this variant matters.
+Follow-ups.
+•
+•
+Return the node before the middle, so you can cut the list.
+Find the node one third of the way in.
+</p><h3 id="p3-merge-two-sorted-linked-lists-easy-230">P3. Merge Two Sorted Linked Lists — Easy</h3><p>
+Pattern. Dummy head and tail pointer
+Frequency. Very common · every archetype, and the merge step of list merge sort
+Problem. Given two lists sorted ascending, splice them into one sorted list and return its head. Reuse the
+existing nodes.
+Brute force. Concatenate and sort: O((m + n) log(m + n)) time and O(m + n) space for the value array.
+Throws away the sortedness you were handed.
+Insight. A dummy head removes the &quot;which list gives the first node&quot; special case, so the loop body is a single
+comparison.
+Solution.
+def merge_two_sorted(a: ListNode | None, b: ListNode | None) -&gt; ListNode | None:
+dummy= ListNode()
+tail = dummy
+while a is not None and b is not None:
+if a.val &lt;= b.val:
+tail.next, a = a, a.next
+else:
+tail.next, b = b, b.next
+tail = tail.next
+155</p></section><section id="page-156"><small>Page 156</small><p>Chapter 6. Linked Lists
+tail.next = a if a is not None else b
+return dummy.next
+Complexity. Time O(m + n), space O(1). Every node is visited once.
+Edge cases. One or both lists empty. Using &lt;= rather than &lt; keeps the merge stable, which matters if nodes
+carry payloads.
+Follow-ups.
+•
+•
+Merge k sorted lists — heap or pairwise merging, covered in Chapter 13.
+Sort a linked list in O(n log n) and O(log n) stack: split at the middle with P2, recurse, merge with this
+function.
+</p><h3 id="p4-remove-duplicates-from-a-sorted-list-easy-231">P4. Remove Duplicates from a Sorted List — Easy</h3><p>
+Pattern. Dummy head, run skipping
+Frequency. Common · phone screens, SQL-adjacent data roles that like deduplication framing
+Problem. In a sorted list, keep one copy of each value. Variant: delete every node that has a duplicate, leaving
+only values that appeared exactly once.
+Brute force. Build a Counter of values, then rebuild. O(n) time and O(n) space, and it ignores that the list is
+sorted.
+Insight. Sortedness means duplicates form a contiguous run. Keep-one only needs to look one node ahead;
+delete-all needs a prev pointer parked before the run so you can skip past it entirely, and prev must live be‐
+hind a dummy head because the first run may be deleted.
+Solution.
+def dedupe_keep_one(head: ListNode | None) -&gt; ListNode | None:
+curr = head
+while curr is not None and curr.next is not None:
+if curr.val == curr.next.val:
+curr.next = curr.next.next
+else:
+curr = curr.next
+return head
+def dedupe_remove_all(head: ListNode | None) -&gt; ListNode | None:
+dummy= ListNode(0, head)
+prev = dummy
+curr = head
+while curr is not None:
+while curr.next is not None and curr.next.val == curr.val:
+curr = curr.next
+if prev.next is curr:
+prev = curr
+else:
+prev.next = curr.next
+curr = curr.next
+return dummy.next
+Complexity. Both O(n) time, O(1) space. prev.next is curr is the test for &quot;the run had length one&quot;.
+Edge cases. All values identical — the second function must return None. Two-node list. Do not advance curr
+in the keep-one branch, or you skip triples.
+156</p></section><section id="page-157"><small>Page 157</small><p>Chapter 6. Linked Lists
+Follow-ups.
+•
+•
+Unsorted input: now you do need a hash set, O(n) space.
+Return the count of removed nodes as well.
+</p><h3 id="the-two-pointer-problems-232">The two-pointer problems</h3><p>
+</p><h3 id="p5-remove-the-nth-node-from-the-end-medium-233">P5. Remove the Nth Node From the End — Medium</h3><p>
+Pattern. Two runners with a fixed gap
+Frequency. Very common · big-tech phone screens, systems teams
+Problem. Delete the nth node counting from the end and return the head. Assume 1 &lt;= n &lt;= len. One pass.
+Brute force. Count the length, then walk len - n steps to the predecessor. Two passes, O(n) time and O(1)
+space. Say this out loud, then do it in one.
+Insight. Open a gap of exactly n between two pointers. When the leader falls off the end, the follower is on
+the node before the target — provided the follower starts at a dummy head, which is what makes deleting the
+head itself uniform.
+Solution.
+def remove_nth_from_end(head: ListNode | None, n: int) -&gt; ListNode | None:
+dummy= ListNode(0, head)
+lead: ListNode | None = dummy
+for
+_
+in range(n):
+if lead is None:
+return head
+lead = lead.next
+trail = dummy
+while lead is not None and lead.next is not None:
+lead = lead.next
+trail = trail.next
+if trail.next is not None:
+trail.next = trail.next.next
+return dummy.next
+Complexity. Time O(n) with one traversal, space O(1).
+Edge cases. n equal to the length, meaning delete the head — the dummy handles it. n larger than the
+length: decide with the interviewer whether that is an error or a no-op.
+Follow-ups.
+•
+•
+Delete the middle node with no length known: P2 plus a prev.
+Delete a node given only a pointer to it: copy the successor&#x27;s value into it and unlink the successor. Works
+only for a non-tail node, and say so.
+</p><h3 id="p6-detect-a-cycle-and-return-its-entry-medium-234">P6. Detect a Cycle and Return Its Entry — Medium</h3><p>
+Pattern. Fast and slow pointers
+Frequency. Very common · asked with the proof at strong engineering organisations
+Problem. Determine whether the list has a cycle. If it does, return the first node of the cycle; otherwise return
+None. Constant extra space.
+157</p></section><section id="page-158"><small>Page 158</small><p>Chapter 6. Linked Lists
+Brute force. Put visited nodes into a set; the first repeat is the entry. Time O(n), space O(n). It is correct, it is
+fast to write, and it is the answer to give if the interviewer says space does not matter.
+Insight. Once the pointers meet, resetting one to the head and advancing both one step at a time makes them
+meet exactly at the cycle entry. The proof is arithmetic on the meeting point.
+Let a be the number of steps from head to the entry, b the steps from the entry forward to the meeting node,
+and c the remaining steps from the meeting node back round to the entry, so the cycle length is b + c.
+start head a nodes cycle entry
+b nodes
+c nodes
+Figure 6.2 — P6. Detect a Cycle and Return Its Entry — Medium
+meeting point
+At the meeting, slow has walked a + b and fast has walked twice that. Fast&#x27;s distance is also a + b + k(b +
+c) for some whole number k of extra laps. So 2(a + b) = a + b + k(b + c), giving a + b = k(b + c) and
+therefore a = k(b + c) - b = (k - 1)(b + c) + c. In words: a equals c plus a whole number of laps. A
+pointer starting at the head and a pointer starting at the meeting point, both moving one step per tick,
+therefore arrive at the entry together.
+Solution.
+def cycle_entry(head: ListNode | None) -&gt; ListNode | None:
+slow = fast = head
+while fast is not None and fast.next is not None:
+slow = slow.next
+fast = fast.next.next
+if slow is fast:
+probe= head
+while probe is not slow:
+probe= probe.next
+slow = slow.next
+return probe
+return None
+Complexity. Time O(n), space O(1). Slow makes at most one pass before the meeting, and the second phase
+is at most one more pass.
+Edge cases. Empty list, single node pointing at itself, cycle covering the whole list where a = 0 and the an‐
+swer is the head.
+Approach Time Space When to offer it
+Visited hash set O(n) O(n) First answer, or when nodes are hashable and memory is free
+Fast and slow, meet then reset O(n) O(1) The expected answer; bring the proof
+Mutate nodes with a visited flag O(n) O(1) Never in an interview — it destroys the input
+Follow-ups.
+•
+•
+Return the cycle length: keep walking from the meeting point until you return to it.
+Find the duplicate number in an array using the same argument, treating values as next pointers.
+</p><h3 id="p7-intersection-node-of-two-lists-medium-235">P7. Intersection Node of Two Lists — Medium</h3><p>
+Pattern. Two runners with a fixed gap, or pointer switching
+158</p></section><section id="page-159"><small>Page 159</small><p>Chapter 6. Linked Lists
+Frequency. Common · big-tech phone screens, infrastructure teams
+Problem. Two singly linked lists merge at some node and share every node afterwards, or they do not
+intersect. Return the shared node by identity, not by value, or None.
+Brute force. Put every node of the first list in a set and scan the second. O(m + n) time, O(m) space. Or com‐
+pare every pair: O(mn).
+Insight. The tails have equal length, so the difference in total length is entirely in the prefixes. Align the start
+points by skipping |m - n| nodes on the longer list, then advance together. The trick that avoids computing
+lengths: when a pointer runs off one list, restart it at the other head. Both pointers then travel exactly m + n +
+shared steps and collide at the junction, or both reach None together.
+Solution.
+def intersection_node(a: ListNode | None, b: ListNode | None) -&gt; ListNode | None:
+if a is None or b is None:
+return None
+p, q = a, b
+while p is not q:
+p = b if p is None else p.next
+q = a if q is None else q.next
+return p
+Complexity. Time O(m + n), space O(1). The switching version makes at most two passes each.
+Edge cases. No intersection, so both become None and the loop ends with p is q is None. Either list empty.
+Identical lists.
+Follow-ups.
+•
+•
+Length alignment version — write it if asked, it is easier to explain.
+What if the lists may contain cycles? Detect with P6 first and compare cycle entries.
+</p><h3 id="p8-palindrome-linked-list-in-constant-space-medium-236">P8. Palindrome Linked List in Constant Space — Medium</h3><p>
+Pattern. Fast and slow, then reversal, then comparison
+Frequency. Very common · the classic &quot;combine two templates&quot; screen
+Problem. Return True if the list reads the same forwards and backwards. Use O(1) extra space, and leave the
+list in its original state when you return.
+Brute force. Copy the values into a Python list and compare with its reverse. O(n) time, O(n) space, three
+lines. Offer it, then say the interviewer probably wants constant space.
+Insight. Reversing the second half turns the problem into walking two half-lists forwards in lockstep. Because
+reversal is its own inverse, you can restore the list by reversing that half again before returning.
+Solution.
+def is_palindrome(head: ListNode | None) -&gt; bool:
+if head is None or head.next is None:
+return True
+slow, fast = head, head
+while fast.next is not None and fast.next.next is not None:
+slow = slow.next
+fast = fast.next.next
+second = reverse_list(slow.next)
+slow.next = None
+left, right= head, second
+159</p></section><section id="page-160"><small>Page 160</small><p>Chapter 6. Linked Lists
+ok = True
+while ok and right is not None:
+if left.val != right.val:
+ok = False
+left, right= left.next, right.next
+slow.next = reverse_list(second)
+return ok
+Complexity. Time O(n), space O(1). Three linear passes, which is still linear.
+Edge cases. Zero, one and two nodes. Odd length leaves the middle node at the end of the first half and it is
+never compared, which is correct. Do not return early from the middle of the compare loop or you skip the re‐
+store.
+Interview probe. Your function mutates the list while it runs. Is that safe? Strong answer. Single threaded, yes,
+because I restore it before returning. Under concurrent readers it is not safe, and there I would take the O(n) copy
+instead. Red flag. Candidate never mentions restoring, and never mentions that mutation is a real cost.
+Follow-ups.
+•
+•
+Prove the restore is correct.
+Do it with a recursion-based comparison and state the stack cost.
+</p><h3 id="restructuring-problems-237">Restructuring problems</h3><p>
+</p><h3 id="p9-rotate-a-list-to-the-right-by-k-medium-238">P9. Rotate a List to the Right by k — Medium</h3><p>
+Pattern. Splice and relink
+Frequency. Common · phone screens, data platform teams
+Problem. Move the last k nodes to the front, preserving order. k can be zero or much larger than the length.
+Brute force. Rotate by one, k times: O(nk). For k near a billion that never finishes.
+Insight. Only k mod n matters. Close the list into a ring, walk n - (k mod n) steps from the head to find the
+new tail, break there.
+Solution.
+def rotate_right(head: ListNode | None, k: int) -&gt; ListNode | None:
+if head is None or head.next is None or k == 0:
+return head
+n, tail = 1, head
+while tail.next is not None:
+tail = tail.next
+n += 1
+k %= n
+if k == 0:
+return head
+new_tail= head
+for
+_
+in range(n- k- 1):
+new_tail= new_tail.next
+new_head= new_tail.next
+new_tail.next = None
+tail.next = head
+return new_head
+Complexity. Time O(n), space O(1). Computing the length dominates.
+160</p></section><section id="page-161"><small>Page 161</small><p>Chapter 6. Linked Lists
+Edge cases. k a multiple of n returns the list unchanged. Empty and single-node lists. Forget k %= n and you
+walk off the end.
+Follow-ups.
+•
+•
+Rotate left by k — same code with k replaced by n - k mod n.
+Rotate a doubly linked list; the tail pointer makes it O(min(k, n - k)).
+</p><h3 id="p10-partition-a-list-around-a-value-medium-239">P10. Partition a List Around a Value — Medium</h3><p>
+Pattern. Dummy head, two output lists
+Frequency. Common · big-tech onsites, anything that mentions quicksort
+Problem. Given x, rearrange the list so all nodes with value less than x come before all nodes with value
+greater than or equal to x. Relative order inside each group must be preserved.
+Brute force. Two passes building new lists of copied values, O(n) space. Or a bubble-style in-place swap,
+O(n^2).
+Insight. Two dummy heads and two tails. Every node goes to exactly one of them, appended, which gives
+stability for free. Then join and null-terminate.
+Solution.
+def partition_list(head: ListNode | None, x: int) -&gt; ListNode | None:
+low, high= ListNode(), ListNode()
+lo_tail, hi_tail= low, high
+curr = head
+while curr is not None:
+if curr.val &lt; x:
+lo_tail.next = curr
+lo_tail= curr
+else:
+hi_tail.next = curr
+hi_tail= curr
+curr = curr.next
+hi_tail.next = None
+lo_tail.next = high.next
+return low.next
+Complexity. Time O(n), space O(1). One pass.
+Edge cases. All nodes on one side. hi_tail.next = None is mandatory, otherwise the old successor keeps a
+stale link and you build a cycle. Empty list.
+Follow-ups.
+•
+•
+Three-way partition for a Dutch-flag style split.
+Why is this the natural pivot step for list quicksort?
+</p><h3 id="p11-add-two-numbers-represented-as-linked-lists-medium-240">P11. Add Two Numbers Represented as Linked Lists — Medium</h3><p>
+Pattern. Dummy head with carry, plus reversal or stacks
+Frequency. Very common · both digit orders get asked, sometimes in the same interview
+Problem. Each list holds one digit per node. In the reverse-order form the head is the least significant digit. In
+the forward-order form the head is the most significant. Return the sum as a list in the same order as the in‐
+put.
+161</p></section><section id="page-162"><small>Page 162</small><p>Chapter 6. Linked Lists
+Brute force. Convert both lists to Python integers, add, convert back. It is O(n) and Python&#x27;s big integers
+make it work, but it fails the spirit of the question and breaks in any language with fixed-width integers. Say
+that and move on.
+Insight. Addition proceeds least significant digit first. Reverse order already gives you that. Forward order
+does not, so you need last-in-first-out access: push both lists onto stacks, or reverse both, add, and reverse the
+result. Stacks are the answer interviewers expect because they do not mutate the input.
+Solution.
+def add_reverse_order(a: ListNode | None, b: ListNode | None) -&gt; ListNode | None:
+dummy= ListNode()
+tail, carry = dummy, 0
+while a is not None or b is not None or carry:
+total = carry
+if a is not None:
+total += a.val
+a = a.next
+if b is not None:
+total += b.val
+b = b.next
+carry, digit= divmod(total, 10)
+tail.next = ListNode(digit)
+tail = tail.next
+return dummy.next
+def add_forward_order(a: ListNode | None, b: ListNode | None) -&gt; ListNode | None:
+sa: list[int] = []
+sb: list[int] = []
+while a is not None:
+sa.append(a.val)
+a = a.next
+while b is not None:
+sb.append(b.val)
+b = b.next
+head: ListNode | None = None
+carry = 0
+while sa or sb or carry:
+total = carry + (sa.pop() if sa else 0) + (sb.pop() if sb else 0)
+carry, digit= divmod(total, 10)
+head = ListNode(digit, head)
+return head
+Complexity. Both O(m + n) time. Reverse order is O(1) extra space beyond the output; forward order is O(m
++ n) for the stacks. Prepending in the forward version is what avoids a final reversal.
+Edge cases. Unequal lengths, a final carry producing an extra digit, both lists a single zero.
+Follow-ups.
+•
+•
+Forward order in O(1) space: reverse both inputs, add, reverse the result, restore.
+Subtraction, and what changes when a result can be negative.
+</p><h3 id="p12-reorder-a-list-by-interleaving-from-both-ends-medium-241">P12. Reorder a List by Interleaving From Both Ends — Medium</h3><p>
+Pattern. Fast and slow, then reversal, then weave
+Frequency. Common · big-tech onsites
+Problem. Transform n1, n2, ..., nk into n1, nk, n2, nk-1, ... in place.
+162</p></section><section id="page-163"><small>Page 163</small><p>Chapter 6. Linked Lists
+Brute force. Put node references in an array and rewire by index from both ends. O(n) time, O(n) space.
+Completely acceptable as a first answer, and it is easier to get right.
+Insight. This is the palindrome template with the comparison replaced by a weave: find the first middle, cut,
+reverse the second half, then alternate links. Because the halves differ in length by at most one, the weave loop
+is driven by the shorter one.
+Solution.
+def reorder_list(head: ListNode | None) -&gt; None:
+if head is None or head.next is None:
+return
+slow, fast = head, head
+while fast.next is not None and fast.next.next is not None:
+slow = slow.next
+fast = fast.next.next
+second = reverse_list(slow.next)
+slow.next = None
+first = head
+while second is not None:
+nf, ns = first.next, second.next
+first.next = second
+second.next = nf
+first, second = nf, ns
+Complexity. Time O(n), space O(1). Two linear passes plus the weave.
+Edge cases. One, two and three nodes. Cutting with slow.next = None before weaving is what prevents a
+cycle. Using the second middle instead of the first leaves the tail wrong on even lengths.
+Follow-ups.
+•
+Undo the reorder.
+•
+Do the same for a doubly linked list; the reversal step disappears.
+</p><h3 id="the-two-to-memorise-242">The two to memorise</h3><p>
+</p><h3 id="p13-swap-nodes-in-pairs-and-reverse-every-group-of-k-hard-243">P13. Swap Nodes in Pairs and Reverse Every Group of k — Hard</h3><p>
+Pattern. Group reversal with a dummy head
+Frequency. Common · the k version is a standard hard-tier onsite question
+Problem. Swap every two adjacent nodes. Then generalise: reverse every consecutive group of k nodes, leav‐
+ing a final group of fewer than k untouched. Swap-in-pairs is exactly k = 2, so write the general version and
+mention that.
+Brute force. Collect values into an array, reverse each block of k, write the values back. O(n) time, O(n)
+space, and it fails if the interviewer says &quot;relink nodes, do not move values&quot;.
+Insight. Keep a group_prev pointer parked immediately before the group. Before touching anything, walk k
+nodes ahead to confirm a full group exists. Reverse the group with the standard three-pointer loop, then
+reattach: the old first node becomes the new group_prev.
+Solution.
+def reverse_k_group(head: ListNode | None, k: int) -&gt; ListNode | None:
+if head is None or k &lt;= 1:
+return head
+163</p></section><section id="page-164"><small>Page 164</small><p>Chapter 6. Linked Lists
+dummy= ListNode(0, head)
+group_prev = dummy
+while True:
+kth = group_prev
+for
+_
+in range(k):
+kth = kth.next
+if kth is None:
+return dummy.next
+group_next= kth.next
+prev, curr = group_next, group_prev.next
+while curr is not group_next:
+nxt = curr.next
+curr.next = prev
+prev = curr
+curr = nxt
+new_prev = group_prev.next
+group_prev.next = kth
+group_prev = new_prev
+def swap_pairs(head: ListNode | None) -&gt; ListNode | None:
+return reverse_k_group(head, 2)
+Complexity. Time O(n) — the lookahead visits each node at most twice — space O(1).
+Edge cases. k = 1, k greater than the length, length not a multiple of k, empty list. Seeding prev =
+group_next rather than None is the detail that stitches the tail on for free.
+Interview probe. Your inner loop seeds prev with group_next. Why not None? Strong answer. Seeding with
+group_next makes the last node of the reversed group point straight at the rest of the list, so I never need a
+second fix-up pass, and a partial trailing group stays linked. Red flag. Candidate reverses the whole list then tries
+to un-reverse the trailing remainder.
+</p><h3 id="p14-copy-a-list-with-random-pointers-medium-244">P14. Copy a List With Random Pointers — Medium</h3><p>
+Pattern. Splice and relink, or hash map of old to new
+Frequency. Common · big-tech onsites, systems and language-runtime teams
+Problem. Each node has next and random, where random points to any node in the list or is None. Return a
+deep copy: new nodes, with next and random pointing into the copy.
+Brute force. Two passes with a dictionary from original node to its clone. First pass creates clones and fills the
+map; second pass wires both pointers by lookup. O(n) time, O(n) space. This is the answer most interviewers
+accept, and it is the one to write first.
+Insight. The map exists only to answer &quot;given an original, where is its clone&quot;. Weaving each clone in
+immediately after its original answers that in O(1) from the node itself: the clone of p is p.next. Then un‐
+weave.
+Solution.
+class RandomNode:
+def __init__(self, val: int = 0) -&gt; None:
+self.val = val
+self.next: &quot;RandomNode | None&quot;= None
+self.random: &quot;RandomNode | None&quot;= None
+def copy_random_list(head: RandomNode | None) -&gt; RandomNode | None:
+if head is None:
+164</p></section><section id="page-165"><small>Page 165</small><p>Chapter 6. Linked Lists
+return None
+curr = head
+while curr is not None:
+clone = RandomNode(curr.val)
+clone.next = curr.next
+curr.next = clone
+curr = clone.next
+curr = head
+while curr is not None:
+clone = curr.next
+clone.random = curr.random.next if curr.random is not None else None
+curr = clone.next
+curr, new_head= head, head.next
+while curr is not None:
+clone = curr.next
+curr.next = clone.next
+clone.next = curr.next.next if curr.next is not None else None
+curr = curr.next
+return new_head
+Complexity. Time O(n), space O(1) beyond the output for the interleaving version, against O(n) for the map.
+Three passes, all linear.
+Edge cases. Empty list, a single node whose random points at itself, random pointers that are None, several
+nodes sharing one random target. The interleaving version temporarily corrupts the input, so it is unusable if
+the original must stay readable.
+Follow-ups.
+•
+•
+Deep-copy a general graph instead — same map idea, done with breadth-first search.
+Which version would you ship? The map, usually: it is shorter, it does not mutate the input, and O(n) extra
+memory is rarely the constraint.
+</p><h3 id="six-questions-interviewers-ask-about-linked-lists-245">Six questions interviewers ask about linked lists</h3><p>
+Q. When is a linked list actually the right data structure?
+When you need O(1) splicing at a position you already hold a pointer to, and you never index. That is
+intrusive kernel lists, free lists, and the eviction order inside a cache. For almost everything else a dynamic
+array wins on cache locality, even for insertions, because pointer chasing costs a cache miss per node.
+Q. Why does a dummy head appear in so many of these solutions?
+Because it removes the &quot;the head itself changes&quot; special case. With a dummy, every node has a predecessor, so
+insertion and deletion have exactly one code path. Reach for it whenever the head may be deleted or may not
+be the first node of your output.
+Q. Is recursion ever the right answer here?
+Only when the interviewer asks for it, or for merge sort on a list where the O(log n) depth is genuinely fine.
+Linear-depth recursion over a list is a stack overflow waiting to happen, and in Python it fails at around a
+thousand nodes.
+Q. How do you avoid accidentally creating a cycle?
+Every time you cut a list, null-terminate the piece you cut off, in the same breath. In this chapter that is
+slow.next = None before reversing a second half and hi_tail.next = None after a partition. Almost every
+infinite loop in a linked-list interview traces back to a missing null-termination.
+165</p></section><section id="page-166"><small>Page 166</small><p>Chapter 6. Linked Lists
+Q. Should you ever say &quot;I would just copy the values into an array&quot;?
+Yes, as your stated brute force, with its complexity — it shows you know the cheap option exists. Then say why
+the interviewer is unlikely to want it, and do the pointer version. Never present it as your final answer to a
+question that says &quot;in place&quot; or &quot;constant space&quot;.
+Q. What tells you a problem wants fast and slow pointers?
+Three signals: the word &quot;middle&quot;, the word &quot;cycle&quot;, or a requirement to reach a position defined relative to the
+end without knowing the length. Anything phrased as &quot;constant extra space&quot; on a list you may traverse more
+than once is also a hint, because the two-pointer family is the only way to get positional information without
+storing it.
+</p><h3 id="chapter-6-checklist-246">Chapter 6 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Write iterative reversal with prev, curr, nxt from memory in under a minute; it is inside five other prob‐
+lems.
+Reach for a dummy head the moment the head might change.
+Fast and slow pointers give you the middle, cycle detection and the cycle entry; know which loop condition
+returns the first middle and which returns the second.
+Be able to state the cycle-entry proof: a = c plus whole laps, so resetting one pointer to the head works.
+Two runners with a fixed gap solve &quot;nth from the end&quot; in one pass and list intersection by length alignment.
+Palindrome and reorder are the same three-step template: find the first middle, cut, reverse the second
+half; palindrome then compares and restores, reorder weaves.
+Null-terminate every piece you cut off, immediately, or you will build a cycle.
+Reversing every group of k needs a lookahead check for a full group and prev seeded with group_next;
+memorise it rather than deriving it live.
+Random-pointer copy: offer the hash map first, then the interleave-and-unweave version for O(1) space,
+and say which you would ship.
+Give the brute force and its complexity out loud every time, especially the copy-into-an-array answer,
+before you write pointers.
+After any pointer surgery, walk the two-node and three-node cases by hand before you say you are done.
+166</p></section><footer><a href="../chapter-5-hashing/">← Previous chapter</a><a href="../chapter-7-stacks-queues-and-monotonic-structures/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

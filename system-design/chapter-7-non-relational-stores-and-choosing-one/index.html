@@ -1,0 +1,1047 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 7. Non-Relational Stores and Choosing One</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 7. Non-Relational Stores and Choosing One</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=155">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#start-with-the-simplest-thing-a-hash-map-that-survives-a-machine-dying-177">Start with the simplest thing: a hash map that survives a machine dying</a><a href="#dynamodb-key-design-partition-key-sort-key-item-collections-178">DynamoDB key design: partition key, sort key, item collections</a><a href="#single-table-design-with-a-real-table-179">Single-table design, with a real table</a><a href="#global-and-local-secondary-indexes-are-not-symmetric-180">Global and local secondary indexes are not symmetric</a><a href="#conditional-writes-transactions-capacity-and-heat-181">Conditional writes, transactions, capacity, and heat</a><a href="#hot-partitions-and-adaptive-capacity-182">Hot partitions and adaptive capacity</a><a href="#wide-column-cassandra-and-scylladb-183">Wide-column: Cassandra and ScyllaDB</a><a href="#tunable-consistency-and-quorum-arithmetic-184">Tunable consistency and quorum arithmetic</a><a href="#the-write-path-185">The write path</a><a href="#hbase-and-bigtable-briefly-186">HBase and Bigtable, briefly</a><a href="#choosing-one-187">Choosing one</a><a href="#document-stores-188">Document stores</a><a href="#embedding-versus-referencing-189">Embedding versus referencing</a><a href="#indexes-aggregation-and-sharding-190">Indexes, aggregation and sharding</a><a href="#when-a-document-store-is-just-a-relational-store-with-worse-tooling-191">When a document store is just a relational store with worse tooling</a><a href="#search-engines-192">Search engines</a><a href="#graph-stores-193">Graph stores</a><a href="#time-series-194">Time series</a><a href="#cardinality-is-the-real-limit-195">Cardinality is the real limit</a><a href="#columnar-and-analytical-stores-196">Columnar and analytical stores</a><a href="#the-five-families-side-by-side-197">The five families side by side</a><a href="#the-method-access-patterns-then-consistency-then-scale-then-choose-198">The method: access patterns, then consistency, then scale, then choose</a><a href="#worked-enumeration-the-order-service-of-a-food-delivery-app-199">Worked enumeration: the order service of a food-delivery app</a><a href="#the-decision-table-200">The decision table</a><a href="#a-decision-flowchart-201">A decision flowchart</a><a href="#object-storage-as-a-database-202">Object storage as a database</a><a href="#polyglot-persistence-and-what-each-store-actually-costs-203">Polyglot persistence and what each store actually costs</a><a href="#keeping-two-stores-in-sync-204">Keeping two stores in sync</a><a href="#newsql-and-htap-205">NewSQL and HTAP</a><a href="#answering-which-database-would-you-use-206">Answering &quot;which database would you use&quot;</a></nav></details></aside><article><section id="page-155"><small>Page 155</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Chapter 7. Non-Relational Stores and Choosing
+One
+Two families dominate design answers: key-value stores, where DynamoDB is the reference, and wide-column
+stores, where Cassandra and ScyllaDB are. This part goes deep enough on both that you can model data on
+them live, defend the key design, and answer the three follow-ups that come after the diagram.
+</p><h3 id="start-with-the-simplest-thing-a-hash-map-that-survives-a-machine-dying-177">Start with the simplest thing: a hash map that survives a machine dying</h3><p>
+A key-value store is a distributed hash map. You put bytes under a key, you get bytes back by that key, and that
+is the entire contract. Nothing else is cheap. There are no joins, no ad-hoc WHERE clauses, no ordering except
+the ordering you deliberately built into the key.
+That sounds like a limitation, and it is, but it buys you the one property relational stores struggle to give: cost
+per operation that does not depend on data volume. A hash of the key picks a partition, the partition lives
+on three machines, and a point read is one network hop plus one disk or memory lookup whether the table
+holds 10 MB or 100 TB. A single-digit-millisecond p99 at 1 million requests per second is routine. A relational
+store can match the latency at small scale and cannot match the flatness of the curve.
+The price is that you must know your queries before you design your schema. In Postgres you normalise, then
+add indexes as new questions arrive. In DynamoDB you enumerate the access patterns first, then design keys
+that answer them, and a pattern you forgot may require a new index, a backfill, or a table migration. This is
+the discipline interviewers are testing when they ask &quot;why DynamoDB here?&quot; The correct answer is never &quot;it
+scales&quot;. It is &quot;the access patterns are all keyed lookups on customer_id and I know all of them&quot;.
+Interview probe. You picked DynamoDB. Product now wants &quot;show me all orders over 200 dollars placed in
+California last week&quot;. What do you do? Strong answer. That is an analytical query with no known key, so I do not
+serve it from DynamoDB. I turn on DynamoDB Streams, land changes into S3 via Kinesis Firehose, and query with
+Athena or a warehouse. Round numbers: 5 million orders per day at 1 KB each is 5 GB per day, so an Athena
+scan of one week over Parquet with date partitioning touches roughly 10 GB compressed and costs about 5
+cents. Forcing it into a GSI would mean an index on a low-cardinality state code, which becomes a hot partition.
+Red flag. Candidate adds a Scan with a FilterExpression. A filter is applied after the read, so you pay full
+capacity for every item scanned and get 1 MB per page.
+</p><h3 id="dynamodb-key-design-partition-key-sort-key-item-collections-178">DynamoDB key design: partition key, sort key, item collections</h3><p>
+Two keys, and they do different jobs.
+The partition key is hashed to choose a physical partition. It gives you distribution and equality lookup only
+— you cannot range-scan across partition keys, because the hash destroys ordering. The sort key orders items
+inside one partition key, and supports =
+, &lt;, &gt;, BETWEEN and begins_with. All items sharing a partition key
+form an item collection, stored contiguously and sorted by sort key, which is why &quot;fetch a parent and its 20
+most recent children&quot; is one Query and one round trip.
+Concrete limits, because interviewers probe them: item maximum 400 KB; a single Query or Scan page
+returns at most 1 MB; a physical partition holds up to 10 GB and serves 3,000 read capacity units and 1,000
+write capacity units per second. One write capacity unit covers a 1 KB write, one read capacity unit covers a 4
+KB strongly consistent read or an 8 KB eventually consistent one.
+155</p></section><section id="page-156"><small>Page 156</small><p>Chapter 7. Non-Relational Stores and Choosing One
+</p><h3 id="single-table-design-with-a-real-table-179">Single-table design, with a real table</h3><p>
+Single-table design puts several entity types in one table and uses generic key names so different items can
+mean different things. The motivation is not aesthetics; it is that a Query cannot span tables, so anything you
+want to fetch in one round trip must share a partition key. Suppose a food-delivery order service: 2 million
+customers, 5 million orders per day, average order item 900 bytes.
+PK SK type Selected attributes
+CUST#42 PROFILE Cus‐
+tomer
+name, email, tier=gold
+CUST#42 OR‐
+DER#2026-09-01T18:02Z#a91f
+Order status=DELIVERED, total_cents=2899, store=STORE#7,
+GSI1PK=STORE#7, GSI1SK=2026-09-01T18:02Z
+CUST#42 OR‐
+DER#2026-08-30T12:40Z#7c02
+Order status=OPEN, total_cents=1450, awaiting_courier=1
+STORE#7 PROFILE Store name, city, open_hours
+The customer profile and their orders share CUST#42, so &quot;profile plus last 20 orders&quot; is one Query with
+ScanIndexForward=false and Limit=21: about 19 KB, so 5 read capacity units eventually consistent. The
+timestamp leads the order sort key so lexicographic order equals chronological order — use ISO-8601 in UTC,
+never a locale format, and append a short random suffix so two orders in the same millisecond do not collide.
+Now the access-pattern table. Write this in the interview before you write any keys.
+# Access pattern Key design Operation Cost at stated volume
+1 Get customer profile PK=CUST#id, SK=PROFILE GetItem 0.5 RCU eventually consistent,
+1 KB item
+2 List a customer&#x27;s orders,
+newest first
+PK=CUST#id, SK begins_with ORDER#,
+descending
+Query 3 RCU for 20 items at 900 B
+3 Fetch one order by opaque
+order id
+Order id encodes customer id, e.g.
+42:a91f
+GetItem 0.5 RCU, no index needed
+4 A store&#x27;s orders in a time
+window
+GSI1 PK=STORE#7, SK=timestamp,
+BETWEEN
+Query on GSI1 3 RCU per 20 items, index-
+only projection
+5 Orders awaiting a courier Sparse GSI on awaiting_courier Query on GSI2 index holds ~40k items, not 5
+M per day
+6 Lifetime order count per
+customer
+Counter on the PROFILE item, ADD 1 conditional Up‐
+dateItem
+1 extra WCU per order
+Pattern 3 is the trick worth stealing: by embedding the partition key inside the externally visible order id, you
+removed an entire global secondary index. Start there. Only add an index when no key encoding can answer
+the question.
+</p><h3 id="global-and-local-secondary-indexes-are-not-symmetric-180">Global and local secondary indexes are not symmetric</h3><p>
+A global secondary index is a separate, asynchronously maintained copy of the table with its own partition
+key, its own sort key, its own capacity, and its own partitions. A local secondary index keeps the base partition
+key and only changes the sort key.
+156</p></section><section id="page-157"><small>Page 157</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Property GSI LSI
+Partition key any attribute must equal base table partition key
+Consistency eventually consistent only, typically under 1 second lag strongly consistent reads available
+Capacity separate, billed separately shares base table capacity
+Created any time, online backfill only at table creation, never after
+Size limit none item collection capped at 10 GB total
+Per table 20 by default, raisable 5, fixed
+The asymmetric costs: every GSI multiplies write cost. A 1 KB item projected into three GSIs costs 1 WCU for
+the base write plus 3 WCU for index writes, so 5 million orders per day goes from 58 writes per second to 232
+— and in provisioned mode, if a GSI throttles, the backpressure reaches the base table and your writes start
+failing even though the base table has headroom. LSIs are cheaper on writes but the 10 GB item collection
+ceiling is a hard wall: once a single customer&#x27;s items plus LSI entries exceed 10 GB, writes to that customer fail
+permanently. Given 1 KB items, that is roughly 10 million items under one partition key. If any tenant can
+plausibly reach that, do not use an LSI.
+Sparse indexes are the most under-used technique on the platform. An index only contains items that have
+the index key attribute. Set awaiting_courier=1 when an order is created and REMOVE it on assignment, and
+GSI2 holds only currently-open orders — perhaps 40,000 items rather than the 1.8 billion per year in the base
+table. The dispatch worker&#x27;s &quot;find work&quot; query then reads a tiny index. Cost: one extra write per state
+transition, and the index becomes a hot partition if you use a constant partition key, so shard it as DIS‐
+PATCH#&lt;0-9&gt; and have ten workers each poll one shard.
+</p><h3 id="conditional-writes-transactions-capacity-and-heat-181">Conditional writes, transactions, capacity, and heat</h3><p>
+Conditional writes are the concurrency primitive. PutItem with ConditionExpression: attrib‐
+ute_not_exists(PK) is an atomic create — this is how you implement an idempotency key. Optimistic locking
+is the same mechanism with a version attribute:
+table.update_item(
+Key={&quot;PK&quot;: &quot;CUST#42&quot;, &quot;SK&quot;: &quot;ORDER#...#a91f&quot;},
+UpdateExpression=&quot;SET #s = :new, version = :v1&quot;,
+ConditionExpression=&quot;version = :v0 AND #s = :open&quot;,
+ExpressionAttributeNames={&quot;#s&quot;: &quot;status&quot;},
+ExpressionAttributeValues={&quot;:new&quot;: &quot;ASSIGNED&quot;, &quot;:open&quot;: &quot;OPEN&quot;,
+&quot;:v0&quot;: 7, &quot;:v1&quot;: 8},
+)
+A failed condition raises ConditionalCheckFailedException and still consumes capacity — 1 WCU for a 1 KB
+item — so a hot contended item with 100 retries per second costs 100 WCU while accomplishing nothing.
+That is the pessimistic-versus-optimistic trade-off in cash: optimistic locking is free when contention is low and
+quadratically wasteful when it is high. Above roughly 10 conflicting writers per item, move to a queue
+partitioned by item id and serialise.
+Transactions exist and are limited. TransactWriteItems is ACID across up to 100 items or 4 MB, within one
+table or several, in one region and one account. It costs double: 2 WCU per 1 KB item, because it is a two-
+phase protocol. It cannot span regions, cannot participate in a longer-running workflow, and a Transact‐
+WriteItems conflicting with a plain UpdateItem on the same item causes one of them to fail. Use it for the
+two-item cases — decrement inventory and create the order — and use a saga for anything longer.
+157</p></section><section id="page-158"><small>Page 158</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Interview probe. On-demand or provisioned capacity for this table? Strong answer. Arithmetic decides. In us-
+east-1, provisioned is about 0.00065 dollars per WCU-hour, so a WCU running flat out for an hour buys 3,600
+writes, giving roughly 0.18 dollars per million writes. On-demand is 1.25 dollars per million. On-demand is about
+7x the unit price, so it wins below roughly 15 percent average utilisation and loses above it. A spiky consumer
+product with a 20x peak-to-trough ratio goes on-demand; a steady ingest pipeline at 80 percent utilisation goes
+provisioned with autoscaling, which is a 5x saving. I would launch new tables on-demand because I do not know
+the shape of the traffic yet, then switch once I have two weeks of CloudWatch data. Red flag. Candidate says on-
+demand is serverless so it always scales. On-demand still has a per-partition ceiling and still throttles a launch
+spike beyond twice your previous peak.
+</p><h3 id="hot-partitions-and-adaptive-capacity-182">Hot partitions and adaptive capacity</h3><p>
+Throughput is per partition, not per table. Provision 100,000 WCU across 100 partitions and one partition still
+caps near 1,000 WCU. If 30 percent of traffic hits CELEBRITY#1, you throttle at 3 percent table utilisation.
+Adaptive capacity now handles this in two ways, both automatic and both incomplete. It reallocates unused
+capacity toward the busy partition in seconds, and it performs split-for-heat, dividing a hot partition&#x27;s key
+range across more partitions. The catch is the one interviewers aim at: splitting only helps if the partition
+holds many distinct keys. A single hot key cannot be split — it lives in one partition by definition — so the
+hard ceiling for one item stays about 3,000 RCU and 1,000 WCU. Fix it in the application: read-through cache
+in DAX or ElastiCache for hot reads, or write-sharding by appending a suffix HOTKEY#&lt;0-19&gt; and scattering
+reads across 20 keys for 20x the write ceiling, at the cost of 20 parallel reads and losing the ability to fetch the
+aggregate atomically.
+</p><h3 id="wide-column-cassandra-and-scylladb-183">Wide-column: Cassandra and ScyllaDB</h3><p>
+A wide-column store looks like a key-value store whose value is a sorted map of rows. In CQL you get a
+primary key made of a partition key and one or more clustering columns: the partition key is hashed with
+Murmur3 onto a token ring; the clustering columns sort rows inside the partition. Same shape as DynamoDB&#x27;s
+two keys, different operational model — leaderless, every replica accepts writes, and you tune consistency per
+query.
+The design method is one table per query. There are no joins, secondary indexes are weak, and denormalisa‐
+tion is expected. Reading messages in a chat newest-first and also looking up a message by id means two
+tables, both written on every message.
+CREATE TABLE messages_by_room (
+room_id uuid, bucket text, ts timeuuid, sender_id uuid, body text,
+PRIMARY KEY ((room_id, bucket), ts)
+) WITH CLUSTERING ORDER BY (ts DESC);
+Note bucket: it is a month string like 2026-09. Without it, a busy room grows without bound. Wide partition
+limits are the number to know — keep partitions under 100 MB and under about 100,000 rows; the hard
+structural ceiling is 2 billion cells, but repair, compaction and read latency degrade long before that. At 1 KB
+per message and 500 messages per day, a month bucket is 15 MB and 15,000 rows: comfortable. Bucketing
+costs you a fan-out — &quot;last 50 messages&quot; may need to read two buckets at a month boundary.
+</p><h3 id="tunable-consistency-and-quorum-arithmetic-184">Tunable consistency and quorum arithmetic</h3><p>
+Replication factor is per keyspace, normally level, and you get strong consistency exactly when $R + W &gt; RF$. With per datacentre. Each read and write names a consistency
+, QUORUM writes ( ) plus
+158</p></section><section id="page-159"><small>Page 159</small><p>Chapter 7. Non-Relational Stores and Choosing One
+QUORUM reads ( ) give $4 &gt; 3$: any read sees any completed write. ONE/ ONE gives and is eventually
+consistent — fast, and stale after a node blip. W = ALL gives you 1-node fault intolerance for writes, which is
+usually the wrong trade.
+Multi-datacentre is where candidates slip. QUORUM with in each of three datacentres needs 5 of 9 ac‐
+knowledgements, which means cross-ocean round trips of 150 ms or more on every write. Use LOCAL_QUORUM:
+2 of 3 in the local datacentre, single-digit millisecond latency, at the cost of losing read-your-own-writes for a
+client that fails over to another region.
+Rule of thumb. LOCAL_QUORUM for both reads and writes is the right default answer in an interview. Say explicitly
+that it gives strong consistency within a region and eventual consistency across regions, and that a region-level
+failover can serve stale data for the duration of hinted-handoff replay.
+</p><h3 id="the-write-path-185">The write path</h3><p>
+Client
+Coordinator node
+Replica one Replica two Replica three
+Commit log append Memtable in RAM
+Immutable SSTable
+Compaction
+Merged SSTable
+Figure 7.1 — The write path
+159</p></section><section id="page-160"><small>Page 160</small><p>Chapter 7. Non-Relational Stores and Choosing One
+A write goes to any node, which acts as coordinator, and is sent to all RF replicas; the coordinator returns as
+soon as W of them acknowledge. On each replica, the write appends to the commit log and mutates an in-
+memory memtable — no read, no seek, no update in place, which is why Cassandra sustains tens of thousands
+of writes per second per node. When the memtable exceeds its threshold it flushes to an immutable SSTable
+on disk. Reads must therefore merge several SSTables plus the memtable, filtered by per-SSTable bloom filters.
+Durability caveat: the default commit log sync is periodic at 10 ms — actually 10,000 ms in older defaults,
+so check your version — meaning an acknowledged write can be lost if the machine loses power before fsync.
+batch mode fixes it and roughly halves write throughput.
+Compaction merges SSTables, and the strategy choice is a real interview question:
+•
+•
+SizeTieredCompactionStrategy — default, groups similar-sized SSTables. Best for write-heavy, insert-
+mostly workloads. Costs read amplification, since a row can live in many SSTables, and needs up to 50
+percent free disk headroom during a major compaction.
+LeveledCompactionStrategy — non-overlapping levels, so a read typically touches one SSTable per level.
+Best for read-heavy and update-heavy workloads. Costs roughly 2x the write I/O and constant background
+CPU.
+•
+TimeWindowCompactionStrategy — one bucket per time window. Best for time-series with a TTL, be‐
+cause an expired window is dropped as a whole file with no merge work. Costs correctness of the assump‐
+tion: out-of-order or late-arriving writes land in the wrong window and stop the drop from being clean.
+Tombstones are the classic anti-pattern. A delete writes a tombstone marker, which survives
+gc_grace_seconds (default 864,000 seconds, that is 10 days) so that a node offline during the delete does not
+resurrect the row. Until then every read of that partition scans the tombstones. Cassandra warns at 1,000
+tombstones in a query and fails the query at 100,000. So a queue table where you insert and delete 10,000
+rows per hour accumulates 2.4 million tombstones in 10 days and the head-of-queue read dies. Do not use
+Cassandra as a queue and do not model mutable collections as insert-delete churn. Use TTLs with TWCS, or
+partition by time bucket and drop whole partitions.
+Lightweight transactions offer compare-and-set — INSERT ... IF NOT EXISTS — via Paxos. It costs four
+round trips instead of one, so 4x latency and far worse under contention, and it does not compose into multi-
+row transactions. Use it for a genuinely rare uniqueness check like username registration. If you find yourself
+needing it on the hot path, you chose the wrong store; say that out loud in the interview.
+ScyllaDB is a C++ rewrite of Cassandra with the same CQL API and drivers: shard-per-core with no shared
+state, its own scheduler, and no JVM garbage collection, which removes the stop-the-world pauses that
+dominate Cassandra&#x27;s p99. Expect 2x to 5x throughput per node on real workloads and a matching reduction
+in node count — a 30-node Cassandra cluster commonly becomes 9 Scylla nodes. Costs: a smaller operations
+community, fewer people who have debugged it at 3 a.m., and licensing changes worth checking before you
+commit. In an interview, &quot;Cassandra semantics, Scylla economics&quot; is a credible one-line answer.
+</p><h3 id="hbase-and-bigtable-briefly-186">HBase and Bigtable, briefly</h3><p>
+Both are ordered, single-row-key stores: one lexicographically sorted row key, column families, strongly
+consistent reads and writes per row, no secondary indexes. HBase is open source on HDFS with ZooKeeper;
+Bigtable is the managed Google service behind it, sized in nodes that each serve roughly 10,000 QPS at 1 KB
+rows.
+They still win in three places. First, large ordered range scans: because keys are sorted globally rather than
+hashed, &quot;every reading for sensor 7 between two timestamps&quot; or &quot;every URL under a domain prefix&quot; is a
+contiguous disk scan — Cassandra&#x27;s Murmur3 partitioner cannot do this across partitions. Second, very high
+160</p></section><section id="page-161"><small>Page 161</small><p>Chapter 7. Non-Relational Stores and Choosing One
+write throughput with per-row strong consistency, which is why OpenTSDB and most metrics stores sit on
+them. Third, an existing Hadoop or Spark estate, where HBase is already running and the data locality is
+free. The cost of ordered keys is the mirror image: a monotonically increasing row key such as a timestamp
+sends all writes to one region server, so you salt or field-swap the key, and then you lose the clean global scan
+you came for.
+Skip the internals in a general interview. Knowing &quot;sorted row keys, region splits, one server owns a range&quot; is
+enough unless you are interviewing for an infrastructure team.
+</p><h3 id="choosing-one-187">Choosing one</h3><p>
+Store Data model Consistency Secondary
+indexes
+Operational cost Best fit
+Dy‐
+namoDB
+key-value with sort
+key, item collections
+strong or eventual per
+read, ACID up to 100
+items
+GSI and LSI,
+first class
+near zero, fully
+managed
+known keyed access pat‐
+terns, spiky traffic, small
+teams
+Cas‐
+sandra
+wide-column, table
+per query
+tunable via $R + W &gt;
+RF$
+weak, avoid high — repair,
+compaction, JVM
+tuning
+multi-region writes, write-
+heavy, no cloud lock-in
+ScyllaDB same CQL model same as Cassandra same, avoid medium, or low on
+Scylla Cloud
+Cassandra workloads at a
+third the nodes
+HBase sorted rows, column
+families
+strong per row none high — HDFS plus
+ZooKeeper
+ordered scans inside a
+Hadoop estate
+Bigtable sorted rows, column
+families
+strong per row none low, managed ordered scans, metrics,
+time series at petabyte
+scale
+Anti-patterns, one line each:
+•
+•
+•
+DynamoDB. Scan in a request path; a GSI on a low-cardinality attribute like status; unbounded item col‐
+lections under an LSI; storing 5 MB blobs instead of an S3 pointer; discovering a new access pattern every
+sprint.
+Cassandra and ScyllaDB. Using it as a queue; delete-heavy workloads; ALLOW FILTERING; secondary in‐
+dexes on high-cardinality columns; unbounded partitions with no time bucket; lightweight transactions on
+the hot path; expecting IN across many partitions to be fast.
+HBase and Bigtable. Monotonic row keys; needing more than one access path without maintaining your
+own index table; running HBase yourself for under 10 TB, where Postgres is simpler and cheaper.
+In practice. Discord ran messages on Cassandra with 177 nodes and hit exactly the failures above — huge parti‐
+tions from busy channels, tombstone-heavy deletes, and GC pauses that pushed p99 into seconds — then mi‐
+grated to ScyllaDB in 2023, landing on 72 nodes with p99 read latency falling from roughly 40 ms to 15 ms. The
+lesson interviewers want is not &quot;use Scylla&quot;. It is that the data model, not the engine, caused the pain, and they
+fixed the bucketing at the same time.
+</p><h3 id="document-stores-188">Document stores</h3><p>
+A document store keeps one self-describing record per key — in MongoDB a BSON document, in DynamoDB a
+map of attributes, in Couchbase JSON. The pitch is that the unit of storage matches the unit your application
+161</p></section><section id="page-162"><small>Page 162</small><p>Chapter 7. Non-Relational Stores and Choosing One
+actually loads: an order with its line items, a user with their preferences, a product with its variants. One
+round trip, no join, no object-relational mapper deciding how to stitch six tables back together.
+Start with the simplest version of that claim. If your dominant read is &quot;fetch this whole aggregate by its id,
+render it&quot;, a document store is genuinely better: the aggregate is contiguous on disk, so one 4 KB page read
+serves a request that would cost a relational store four index lookups plus four heap fetches. At 20,000 reads
+per second that difference is real — roughly 20,000 disk touches versus 160,000.
+</p><h3 id="embedding-versus-referencing-189">Embedding versus referencing</h3><p>
+The only modelling decision that matters in MongoDB is embed or reference, and the 16 MB BSON document
+limit is what forces the answer. Assume a blog post with comments at 400 bytes per comment. Embedding
+gives you comments before the write fails outright — but you hit trouble long before
+that. MongoDB rewrites the whole document on update once it no longer fits in place, so a 4 MB post
+document costs 4 MB of write amplification and 4 MB of oplog per new comment. At 50 comments per second
+on hot posts that is 200 MB/s of oplog, which will saturate replication on its own.
+That is the unbounded-array anti-pattern: embedding a collection whose size is driven by user behaviour
+rather than by the domain. Variants of a product (typically under 50) are bounded. Comments, events, likes,
+audit entries, GPS pings are not.
+Relationship Model as Why What it costs
+One to few, bounded, read
+together
+Embed One read, atomic up‐
+date
+Document grows; whole doc rewritten
+on update
+One to many, bounded
+under 100
+Embed ids only Small doc, one extra
+query
+Two round trips
+One to many, unbounded Separate collection with parent
+id index
+Constant document
+size
+Application-side join, no atomicity
+across both
+Many to many Separate collection of edges No duplication Two indexed lookups per traversal
+Latest N of an unbounded
+set
+Embed capped array plus full
+collection
+Fast common read Duplicated data you must keep con‐
+sistent
+Rule of thumb. Embed when the child has no independent identity and the array has a domain-imposed ceiling
+you can name out loud. If you cannot name the ceiling, reference. Keep documents under roughly 1 MB even
+though the hard limit is 16 MB.
+</p><h3 id="indexes-aggregation-and-sharding-190">Indexes, aggregation and sharding</h3><p>
+MongoDB&#x27;s indexes are B-trees, same as any relational store, and the same rules apply: a compound index on
+{tenant_id: 1, created_at: -1} serves equality-then-range but not the reverse order, and an index that
+does not fit in RAM turns every lookup into two or three random reads. Budget on the working set: 200
+million documents with a 60-byte index key plus overhead is roughly 20 GB of index, so a 32 GB node is the
+floor, not the target.
+The aggregation pipeline is a sequence of stages — $match, $group, $lookup, $sort, $project — and in an
+interview you need two facts about it. First, put $match first so it uses an index; a pipeline that groups 500
+million documents before filtering will scan the collection. Second, each blocking stage has a 100 MB memory
+ceiling unless you pass allowDiskUse, at which point it spills and slows by an order of magnitude. $lookup
+exists but it is a nested-loop join with no hash join option; use it for 1:1 enrichment of a few thousand rows,
+not for reporting over millions.
+162</p></section><section id="page-163"><small>Page 163</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Sharding splits a collection by partition key into chunks — 128 MB by default in MongoDB 6.0 and later. The
+balancer moves chunks between shards to equalise counts. Two failure modes come up constantly. A
+monotonically increasing key such as created_at or an ObjectId sends every insert to the shard owning the
+top chunk, so an 8-shard cluster gives you the write throughput of one shard; hashed sharding fixes that and
+destroys range queries. And a chunk whose key range cannot be split further — every document sharing one
+customer_id — becomes a jumbo chunk the balancer refuses to move, so one shard grows without bound.
+The fix is a compound partition key such as {customer_id: 1, order_id: 1}.
+Multi-document transactions have existed since MongoDB 4.0 on replica sets and 4.2 across shards, with
+snapshot isolation. They work, and they cost: the default 60-second transactionLifetimeLimitSeconds kills
+long ones, write conflicts abort rather than block, and a cross-shard transaction needs two-phase commit,
+which roughly triples latency versus a single-shard write. Having them does not make MongoDB a good fit for
+a workload that needs them on every request.
+Interview probe. You have chosen MongoDB for an e-commerce catalogue. How do you model orders, and what
+is your partition key? Strong answer. Order header plus line items embedded — line items are bounded at maybe
+200, have no independent identity, and are always read with the order, so one document gives an atomic write
+and a single read. Partition key is customer_id hashed if I only ever fetch a customer&#x27;s orders, or the compound
+{customer_id: 1, order_id: 1} if I want the distribution to survive one whale customer with 2 million orders.
+Payments go in a separate collection because they are read by the finance pipeline on a different axis, and I
+accept the loss of atomicity there by making payment application idempotent on an idempotency key. Red flag.
+Candidate embeds an events array in the order document and says &quot;MongoDB is schemaless so it will grow as
+needed&quot;, with no mention of document rewrite cost or the 16 MB limit.
+</p><h3 id="when-a-document-store-is-just-a-relational-store-with-worse-tooling-191">When a document store is just a relational store with worse tooling</h3><p>
+Be honest about this in an interview, because interviewers are. If your access patterns include ad-hoc joins
+across three or more entities, reporting queries, strong multi-entity invariants, or a schema that a dozen teams
+share, you have a relational workload. PostgreSQL with a jsonb column gives you documents, GIN indexes
+over them, and real joins and transactions around them. Choosing MongoDB there buys you flexible field
+addition and loses you declarative joins, a query planner with decades of tuning, and check constraints. The
+honest framing: a document store wins on aggregate-shaped access and on schema churn during early product
+iteration; it loses on anything that needs to see several entities at once.
+</p><h3 id="search-engines-192">Search engines</h3><p>
+Elasticsearch and OpenSearch are the same lineage — OpenSearch is the Apache-2.0 fork AWS created in
+2021 after Elastic&#x27;s licence change — and for interview purposes they are interchangeable. Treat both as an in‐
+dex, not a source of truth.
+The reason is not ideology. It is that the write path is designed for search throughput, not for durability of the
+original record: documents are batched into an in-memory buffer, flushed to a new Lucene segment on refresh
+(default every 1 second, which is why it is near-real-time and not real-time), and made durable by a translog
+fsynced every 5 seconds by default rather than per request. A node loss can drop up to 5 seconds of
+acknowledged writes unless you set index.translog.durability to request and pay roughly 2-4x on index‐
+ing throughput. Add that reindexing a mapping change means rebuilding the whole index from somewhere,
+and &quot;somewhere&quot; needs to exist. That somewhere is your relational store, object store or Kafka topic.
+The standard shape is therefore: write to Postgres or DynamoDB, capture the change with change data cap‐
+ture or the outbox pattern, project into the search index, and accept a 1-5 second lag on search results.
+163</p></section><section id="page-164"><small>Page 164</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Chapter 12 covers the inverted index, scoring and analysis chains in detail; here you only need the operational
+envelope.
+Sizing question Rule of thumb Assumption
+Shard size 10-30 GB for search, 30-50 GB for logs Recovery time and heap pressure
+Heap Half of RAM, never above 31 GB Compressed object pointers stop working past ~32
+GB
+Shards per node Under 20 per GB of heap, so under 600 on a 31
+GB heap
+Each shard costs ~1-2 MB of heap idle
+Disk to heap ratio 1:30 for search, 1:100 for logs Logs are rarely queried, search needs doc values
+hot
+Index size versus raw
+JSON
+1.1x with best_compression, up to 1.5x default _source retained, one keyword and one text field
+per attribute
+Worked example: 500 million products, 2 KB of JSON each, is 1 TB raw, so about 1.2 TB indexed and 2.4 TB
+with one replica. At 25 GB per shard that is 48 primary shards; on nodes with 64 GB RAM and a 31 GB heap at
+a 1:30 disk-to-heap ratio each node holds roughly 930 GB, so 3 data nodes are the theoretical floor and 6 is
+what you would actually run so that losing one node costs you 17 percent of capacity rather than 33 percent.
+Interview probe. Why not just use Elasticsearch as the primary store and skip Postgres? Strong answer. Three
+reasons. There are no cross-document transactions or unique constraints, so I cannot enforce &quot;one active sub‐
+scription per user&quot;. Writes are acknowledged before an fsync by default, so I can lose 5 seconds of data on node
+failure. And any mapping change requires a full reindex, which needs an authoritative copy to reindex from. I
+would use it as a primary store only for data that is itself derived and cheaply regenerable, such as a log index
+with a 30-day retention. Red flag. &quot;It is distributed and replicated so it is durable.&quot; Replication protects against
+node loss, not against a write that was never fsynced or an index that must be rebuilt.
+</p><h3 id="graph-stores-193">Graph stores</h3><p>
+The property graph model is nodes with labels and key-value properties, plus directed edges that also carry a
+label and properties. Neo4j&#x27;s Cypher and AWS Neptune&#x27;s openCypher and Gremlin both target it; Neptune also
+speaks SPARQL over RDF, which is a niche you can skip unless you are interviewing at a knowledge-graph
+team.
+What a graph store buys you is index-free adjacency: each node holds direct pointers to its edges, so expand‐
+ing one hop is a pointer chase rather than a B-tree lookup. The cost model diverges fast. Take a social graph
+with average degree 200. One hop is 200 edges. Two hops is 40,000. Three hops is 8 million. In SQL a fixed 2-
+hop query is a perfectly reasonable self-join on an adjacency table; a variable-depth query — &quot;shortest path
+between these two accounts, up to 6 hops&quot; or &quot;all subsidiaries of this company, however deep the ownership
+chain&quot; — needs a recursive CTE that materialises every intermediate row, and it will be 10-100x slower than a
+traversal engine that prunes as it walks.
+164</p></section><section id="page-165"><small>Page 165</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Dominant access pattern
+Full text
+relevance ranking
+yes
+no
+Search index beside a
+source of truth
+Traversal of
+variable depth
+yes
+no
+Graph store
+Timestamped points
+queried by range
+yes
+no
+Time series store
+Aggregates over
+billions of rows
+yes
+no
+Columnar store
+Whole aggregate
+fetched by one key
+yes
+no
+Document store
+Relational store
+Figure 7.2 — Graph stores
+An adjacency table in Postgres is enough when depth is bounded and small — friend lists, org charts under 10
+levels, permission inheritance, follower feeds. Reach for a graph database when depth is unbounded or data-
+dependent, when the query is pattern matching over edge types, or when the answer is a path rather than a
+set: fraud rings, entity resolution, dependency and impact analysis, lineage, recommendation over 3-4 hops.
+Now the honest note interviewers reward. Most large social graph systems do not use a graph database.
+Facebook&#x27;s TAO is a graph API over sharded MySQL plus a large cache tier. Twitter&#x27;s FlockDB was sharded
+MySQL. LinkedIn&#x27;s economic graph is served by a custom in-memory index. The reason is that at that scale the
+workload is billions of 1-hop and 2-hop lookups per second with hard latency budgets, which is a sharded-key-
+value problem, not a traversal problem — and Neo4j&#x27;s write path is a single leader, so it scales reads by adding
+followers but not writes.
+165</p></section><section id="page-166"><small>Page 166</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Interview probe. Would you use Neo4j for the follow graph in a Twitter design? Strong answer. No. The queries
+are &quot;who does A follow&quot; and &quot;does A follow B&quot;, both single hop and both served by a sharded key-value or rela‐
+tional adjacency table with a cache in front, at millions of QPS. Neo4j&#x27;s single-writer leader caps write throughput
+in the low tens of thousands of transactions per second, and I would gain nothing because I never traverse
+deeply. I would introduce a graph store for the separate recommendation problem — 3-hop &quot;accounts followed by
+accounts you follow&quot; — and run it offline over a snapshot rather than on the serving path.
+</p><h3 id="time-series-194">Time series</h3><p>
+The workload shape is what defines this family: append-only writes at a near-constant rate, almost always
+with the newest timestamp; reads that are range scans over one or a few series, usually recent; aggregation by
+time bucket; and old data that gets less valuable per byte every day.
+Prometheus is the default for infrastructure metrics and it pulls — the server scrapes an HTTP endpoint on
+each target every 15 seconds by default. Pull gives you free liveness detection (a failed scrape is itself a signal)
+and makes targets stateless, and it costs you: short-lived jobs need a push gateway, and anything behind NAT
+or a firewall needs an agent. TimescaleDB is a PostgreSQL extension that turns a table into time-partitioned
+hypertable chunks, which is the right answer when you want SQL, joins to relational dimension tables, and
+one operational story. InfluxDB is purpose-built with its own query language and is the weakest choice to
+name in an interview because its versions 1, 2 and 3 differ substantially and interviewers will ask which one
+you mean.
+</p><h3 id="cardinality-is-the-real-limit-195">Cardinality is the real limit</h3><p>
+A time series is identified by its metric name plus the full set of label values. The number of series is the
+product of label cardinalities, and every active series costs memory. Prometheus needs roughly 5 KB of RAM
+per active series once you count the head chunk and index, and about 1.5-2 bytes per compressed sample on
+disk.
+Worked example. Take http_request_duration_seconds_bucket with 10 histogram buckets, on a service
+with 200 endpoints, 5 methods, 6 status-code classes, running 50 pods:
+series. At 5 KB each that is 15 GB of RAM for the head block alone. At a 15-second scrape interval each series
+produces 5,760 samples per day, so 17.3 billion samples per day, or about 30 GB/day on disk at 1.75 bytes per
+sample — 450 GB for a 15-day retention. That is a large but survivable single Prometheus.
+Now add a user_id label with 100,000 values. The product becomes 300 billion series. The RAM requirement
+is 1.5 petabytes. The process dies during the first scrape. This is why high-cardinality labels destroy these
+systems: cardinality is multiplicative, unbounded label values are user-controlled, and the index is in memory.
+Never label with user id, request id, session id, email, URL with query string, or raw error message. Those
+belong in logs or in a columnar store.
+Downsampling and retention tiers are the other half of the answer. Keep 15-second raw data for 15 days, 5-
+minute rollups for 90 days, 1-hour rollups for 2 years. The 5-minute rollup is 20x smaller than raw, the hourly
+one 240x, so the two-year archive costs less than a week of raw. Thanos and Cortex do this for Prometheus
+with object storage behind them; TimescaleDB uses continuous aggregates plus native compression, which
+reports 90-95 percent reduction on metric tables. The cost is that a query spanning tiers must know which
+resolution it is reading, and a p99 computed from pre-aggregated 5-minute buckets is not the true p99 —
+percentiles do not average.
+166</p></section><section id="page-167"><small>Page 167</small><p>Chapter 7. Non-Relational Stores and Choosing One
+</p><h3 id="columnar-and-analytical-stores-196">Columnar and analytical stores</h3><p>
+Column stores keep each column contiguous, which buys three things. Column pruning: a query touching 3
+of 200 columns reads 1.5 percent of the bytes. Compression: values of one type and similar magnitude com‐
+press 5-20x with run-length, delta and dictionary encoding, versus 2-3x for row storage. Vectorised execu‐
+tion: operators process blocks of rows — 65,536 at a time in ClickHouse — so per-row interpreter overhead
+amortises and the CPU stays in cache and in SIMD.
+Combined, a SELECT country, count(*) FROM events WHERE day = today GROUP BY country over 10 bil‐
+lion rows and 200 columns reads maybe 20 GB instead of 4 TB and finishes in a second or two on 8 cores.
+The cost is the mirror image. Point writes are terrible: inserting one row means touching every column file, so
+ClickHouse creates a whole new part per insert and the background merge process falls behind. The rule is
+batches of at least 10,000-100,000 rows and no more than about one insert per second per table, or an async-
+insert buffer in front. Point updates and deletes are mutations that rewrite entire parts, so GDPR-style single-
+row deletion is an operational project rather than a query. And primary-key point lookups are slower than in a
+row store — ClickHouse&#x27;s sparse index marks every 8,192 rows, so fetching one row reads a granule.
+Store Shape Query
+latency
+Best fit What it costs
+Click‐
+House
+Shared-nothing, self or
+cloud managed
+50 ms to 2 s High-ingest event analyt‐
+ics, user-facing dash‐
+boards
+Manual sharding, weak joins historically,
+hard deletes
+Apache
+Druid
+Segment-based, real-
+time plus historical
+nodes
+Sub-second Time-sliced dashboards
+over streams with ingest-
+time rollup
+Many process types to operate; rollup
+loses raw rows
+Apache
+Pinot
+Segment-based with
+star-tree and inverted
+indexes
+10-100 ms at
+high QPS
+User-facing analytics at
+thousands of QPS,
+LinkedIn-style
+Most operationally complex of the three
+BigQuery Serverless, storage and
+compute separated
+1-30 s Ad-hoc warehouse quer‐
+ies, no cluster to run
+Per-byte-scanned billing punishes SELECT
+*; not for interactive per-user latency
+Snowflake Virtual warehouses
+over object storage
+1-30 s Multi-team warehouse
+with workload isolation
+Per-second compute billing, cold-ware‐
+house start, vendor lock-in
+Redshift Provisioned or server‐
+less MPP
+1-60 s Existing AWS estates Sort and distribution keys need tuning;
+largely superseded by Snowflake and
+BigQuery for new builds
+If a design needs real-time analytics, the question to answer is latency and QPS. Internal dashboards refreshed
+every few minutes: a warehouse plus a scheduled rollup table. Sub-second dashboards over a Kafka stream at
+tens of QPS: Druid or ClickHouse. Per-user analytics embedded in the product at 1,000+ QPS with a p99
+under 100 ms: Pinot, or ClickHouse with materialised views, or — often the better answer — pre-aggregate
+into a relational or key-value store and serve point reads.
+In practice. Pre-aggregation beats a faster engine more often than candidates expect. A &quot;views in the last 24
+hours&quot; counter per video does not need Druid; it needs a stream job writing one row per video per hour into a
+table with 8,760 rows per video per year. The columnar store then only serves the queries whose grouping you
+could not predict.
+167</p></section><section id="page-168"><small>Page 168</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Interview probe. Your product needs a per-seller sales dashboard, sub-second, for 200,000 sellers, over 5 billion
+order lines a year. Strong answer. I start with the simplest thing: a nightly rollup into seller_daily_sales —
+200,000 sellers times 365 days is 73 million rows a year, which a single Postgres serves from an index on
+{seller_id, day} in under 10 ms. That covers every fixed dashboard tile. I step up only for the requirements it
+fails: today&#x27;s partial-day numbers, which I get from a streaming aggregate into the same table, and arbitrary
+slicing by product and region, which is where I introduce ClickHouse or Pinot fed by change data capture. The
+cost of the step up is a second copy of the data, a reconciliation job, and a team that now operates an OLAP
+cluster. Red flag. Reaching for Snowflake to serve a sub-second user-facing dashboard, or for Pinot before
+checking whether 73 million pre-aggregated rows would do.
+</p><h3 id="the-five-families-side-by-side-197">The five families side by side</h3><p>
+Family Write pattern Read pattern Practical scale limit Best fit
+Docu‐
+ment
+Whole-document upsert;
+rewrite on update; sharded
+by partition key
+Point read of one ag‐
+gregate; secondary-
+index range
+Hundreds of TB across shards;
+16 MB per document; jumbo
+chunks bite first
+Aggregate-shaped ac‐
+cess, schema churn, one
+team owning the data
+Search Near-real-time index of pro‐
+jected data, refresh every 1
+s
+Ranked full-text and
+faceted filter over
+many fields
+Tens of TB per cluster; shard
+count and 31 GB heap bind first
+Relevance-ranked search
+and log exploration be‐
+side a source of truth
+Graph Low-throughput transac‐
+tional edge writes, single
+leader
+Multi-hop traversal,
+pattern match,
+shortest path
+Tens of billions of edges on one
+large machine; writes cap in the
+low tens of thousands per
+second
+Variable-depth traversal,
+fraud rings, lineage, entity
+resolution
+Time
+series
+Append-only, timestamp-
+ordered, one point per
+series per interval
+Range scan over few
+series, aggregate by
+time bucket
+1-10 million active series per
+node; cardinality, not bytes, is the
+wall
+Metrics, IoT telemetry,
+anything with retention
+tiers
+Colum‐
+nar
+Large batches, 10k rows or
+more; mutations rewrite
+parts
+Full scans of few
+columns over billions
+of rows
+Petabytes; concurrency and
+point-write rate bind first
+Analytics, funnels, ad-
+hoc aggregation, real-
+time dashboards
+The meta-answer for the interview: name the access pattern first, then the family, then the product, and say
+what the choice costs. Most systems end up with two or three of these — a relational source of truth, a search
+index projected from it, and a columnar store fed by change data capture — and the interesting part of the
+answer is how you keep them consistent, not which logos you picked.
+</p><h3 id="the-method-access-patterns-then-consistency-then-scale-then-choose-198">The method: access patterns, then consistency, then scale, then choose</h3><p>
+Most candidates choose a store by name recognition and then reverse-engineer a justification. Interviewers can
+hear that. The order that scores is mechanical and takes about four minutes at the whiteboard:
+1.
+2.
+Enumerate every access pattern as a verb plus a key. &quot;Get order by order id.&quot; &quot;List a user&#x27;s last 20 orders
+newest first.&quot; Not &quot;we need to query orders&quot;. Attach a QPS and a payload size to each line, even a guessed
+one, and say the assumption out loud.
+Attach a consistency requirement to each operation, in seconds. Not &quot;strong&quot; or &quot;eventual&quot; but &quot;the
+buyer must see their own order immediately, so read-your-own-writes on this one path&quot; and &quot;the merchant
+analytics tile may be 5 minutes stale&quot;. Per operation, not per system. This is the step almost everyone skips
+and it is the step that decides whether you need one store or three.
+168</p></section><section id="page-169"><small>Page 169</small><p>Chapter 7. Non-Relational Stores and Choosing One
+3.
+4.
+Size it. Rows, bytes, retention, growth, peak-to-average ratio. Until you have bytes and QPS you cannot tell
+whether the boring answer already works.
+Choose the smallest set of stores that covers the matrix, starting from one relational database and
+paying for each step up.
+</p><h3 id="worked-enumeration-the-order-service-of-a-food-delivery-app-199">Worked enumeration: the order service of a food-delivery app</h3><p>
+Assumptions I would state to the interviewer: 20M monthly actives, 2M orders/day, an order document of
+about 2 KB, three years of retention, and a delivery window of roughly 30 minutes during which the customer
+app polls the order every 5 seconds.
+Average writes are at peak are orders/sec, and with a 3x dinner peak call it 70 writes/sec — plus
+roughly 8 status transitions per order, so about 550 state-change writes/sec at peak. Concurrent active orders
+, and polling each every 5 seconds is 25,000 reads/sec. Storage is
+GB/day, 1.5 TB/year, 4.4 TB over three years before replication.
+Operation Peak
+rate
+Consistency requirement Latency
+budget
+Falls to
+Get order by order_id 25k/s read-your-own-writes for the
+buyer
+p99 30 ms KV or cache in front of primary
+Write order and its 8 trans‐
+itions
+550/s atomic with payment author‐
+ization row
+p99 100 ms relational primary
+List a user&#x27;s last 20 orders 900/s up to 5 s stale is fine p99 100 ms primary, index on user_id,
+created_at desc
+Search restaurants by name
+and dish
+4k/s up to 60 s stale p99 150 ms search engine
+Nearby open restaurants
+within 5 km
+6k/s up to 60 s stale p99 100 ms geospatial index
+Merchant revenue by day
+and dish
+5/s up to 15 min stale p99 3 s columnar OLAP
+Store the delivery photo, 1.5
+MB
+25/s none, immutable p99 300 ms object storage plus metadata row
+Now the choice defends itself. 4.4 TB and 550 writes/sec is a single Postgres primary with room to spare — a
+db.r6g.4xlarge with a 6 TB gp3 volume handles that at roughly $2,600/month including one replica. The 25k
+reads/sec of the same hot key set is what forces a cache or a KV store, not the data volume. Full-text and geo
+are separate stores only because their query shapes cannot be served by a B-tree on the primary at that QPS.
+Analytics is a separate store only because a GROUP BY over 2.2B rows on the primary would evict the buffer
+pool the transactional path depends on.
+Interview probe. You listed six stores. Which one would you drop if I told you the team is four engineers? Strong
+answer. Search and geo collapse into Postgres — pg_trgm for name matching and PostGIS for ST_DWithin —
+which holds to roughly 2–3k combined QPS on a dedicated read replica. Analytics moves to a nightly dump into
+Parquet on S3 queried by Athena, which costs about $5 per TB scanned instead of a ClickHouse cluster to oper‐
+ate. That leaves Postgres, Redis, S3: three things on call instead of six, at the cost of search relevance quality and
+24-hour-stale merchant dashboards.
+169</p></section><section id="page-170"><small>Page 170</small><p>Chapter 7. Non-Relational Stores and Choosing One
+</p><h3 id="the-decision-table-200">The decision table</h3><p>
+Read this as requirement phrase on the left, family on the right. The last column is the part candidates omit.
+If the requirement sounds
+like
+Family Concrete choices What it costs you
+&quot;Fetch one record by its id,
+p99 under 10 ms, at 100k
+QPS&quot;
+key-value or wide-
+column
+DynamoDB, Redis, Bigt‐
+able, Cassandra
+no ad hoc queries; every new access pat‐
+tern is a new table or index you write and
+backfill
+&quot;Give me the last N items
+for this key, in time order&quot;
+wide-column with a
+clustering key
+Cassandra, Bigtable, Dy‐
+namoDB sort key
+one ordering only; a second ordering
+means duplicating the data
+&quot;Filter on three attributes
+and product keeps adding
+a fourth&quot;
+relational, or docu‐
+ment with secondary
+indexes
+Postgres, MySQL, Mon‐
+goDB
+each index adds write amplification — 5 in‐
+dexes roughly triple write cost and double
+storage
+&quot;Free text, typos, relevance
+ranking, facets&quot;
+search engine Elasticsearch,
+OpenSearch, Typesense
+not a source of truth; eventual by 1–5 s; a
+full reindex of 4 TB at 20 MB/s takes about
+2.5 days
+&quot;Sum and group over bil‐
+lions of rows in seconds&quot;
+columnar OLAP ClickHouse, BigQuery,
+Snowflake, Druid
+no cheap single-row updates; freshness in
+minutes; a second copy of the data
+&quot;Debit one row and credit
+another, never wrong,
+never partial&quot;
+relational or NewSQL Postgres, MySQL, Span‐
+ner, CockroachDB
+a throughput ceiling per shard, and cross-
+shard commits cost an extra round trip
+&quot;Friends of friends,
+shortest path, variable-
+depth traversal&quot;
+graph Neo4j, or adjacency tables
+plus BFS in the app
+hard to shard; smaller talent pool; most in‐
+terviewers accept adjacency tables plus
+application BFS to depth 2–3
+&quot;Append 500k events/sec,
+keep 7 days, replay from
+any offset&quot;
+log or time-series Kafka, Kinesis, Timescale,
+Prometheus
+no lookup by arbitrary predicate;
+consumers own their state
+&quot;Twenty nearest open
+drivers within 5 km&quot;
+geospatial index PostGIS, Redis GEO, S2 or
+geohash cells in a KV store
+cell-boundary queries fan out to 9 cells;
+dense-city cells become hot keys
+&quot;Store 100 TB of 1–5 MB
+images and video&quot;
+object storage plus
+metadata table
+S3, GCS, R2 20–100 ms per object read, per-request
+billing, no transactions across objects
+Rule of thumb. If a requirement can be phrased as &quot;index on these columns&quot;, it is still your relational database.
+Reach for a second store only when the query shape itself is foreign to a B-tree — ranked text, high-dimensional
+or geometric proximity, wide aggregate scans, or traversal of unbounded depth.
+170</p></section><section id="page-171"><small>Page 171</small><p>Chapter 7. Non-Relational Stores and Choosing One
+</p><h3 id="a-decision-flowchart-201">A decision flowchart</h3><p>
+Start with one
+relational primary
+Does one node hold
+the data and the
+load
+yes
+no
+Ship Postgres and stop
+Is the blocker
+large blobs
+yes
+no
+Object store plus
+metadata table
+Is the blocker
+wide aggregate
+scans
+yes
+no
+Columnar replica fed by
+change data capture
+Is the blocker
+text or geo
+relevance
+yes
+no
+Search or geo index fed
+by change data capture
+Do you need multi
+key transactions
+at that scale
+yes
+no
+NewSQL such as Spanner
+or CockroachDB
+Partitioned key value or
+wide column store
+Figure 7.3 — A decision flowchart
+Say the arithmetic at node B out loud. One modern managed primary comfortably serves single-digit TB, 10–
+20k reads/sec with replicas, and low thousands of writes/sec. If your estimate lands under that, walking
+further down this chart is a downlevelling event, not a demonstration of knowledge.
+</p><h3 id="object-storage-as-a-database-202">Object storage as a database</h3><p>
+The right answer is often &quot;files in S3 plus a metadata table in Postgres&quot;. It applies when objects are large,
+immutable once written, addressed by an id you already have, and never queried by content: images, videos,
+PDF exports, model checkpoints, raw event batches, backups.
+171</p></section><section id="page-172"><small>Page 172</small><p>Chapter 7. Non-Relational Stores and Choosing One
+The pattern is one row per object holding object_key, size, checksum, content type, owner, tags and cre‐
+ated_at, with the bytes in the bucket. All filtering, joining and permission logic happens in the metadata
+table; the bucket only serves bytes, usually via a presigned URL so the traffic never crosses your service.
+The cost side, with numbers for 100 TB and the 25 reads/sec of delivery photos scaled up to a 25k QPS image
+service:
+Property S3 Standard Managed relational storage
+Storage, 100 TB per month ~$2,300 at $0.023 per GB ~$11,500 at $0.115 per GB, times replicas
+Read latency, 1 MB object p50 40–60 ms, p99 100–200 ms p50 2–10 ms from buffer pool
+Request cost at 25k GET per sec ~$26,000 per month at $0.0004 per 1000 included in instance cost
+Transactions none across objects full
+Two consequences candidates miss. First, at high read rates the request line dominates the storage line, which
+is why a CDN in front of the bucket is not an optimization but a cost requirement — a 95% CDN hit rate turns
+that $26,000 into about $1,300 plus CDN egress. Second, S3 has given strong read-after-write consistency for
+PUT, DELETE and LIST since December 2020, so any blog post telling you to wait for eventual visibility is
+dated; what it still does not give you is an atomic update across two objects, or an atomic &quot;write the object and
+the row&quot; — that is a two-system write, and it belongs in the next section.
+Red flag. Candidate stores 5 MB images as bytea or BLOB columns &quot;for transactional consistency&quot;. At 100 TB
+this makes backups, restores, replication and vacuum all intractable — a logical restore that took 20 minutes now
+takes a day. The accepted answer is bytes in the object store, row in the database, and a garbage collector that
+deletes objects with no row after a 7-day grace period.
+</p><h3 id="polyglot-persistence-and-what-each-store-actually-costs-203">Polyglot persistence and what each store actually costs</h3><p>
+&quot;Use the right tool for the job&quot; is true and incomplete, because the job includes operating it at 3 a.m. Each
+additional store buys one query shape and charges you:
+•
+•
+•
+•
+•
+On-call. A new runbook, new alerts, new saturation signals, and one more thing every on-call engineer
+must be able to debug half-awake. Budget 2–4 weeks of one engineer&#x27;s time to reach that level per store.
+Backup and restore. Untested backups are not backups. A quarterly restore drill per store is 1–2 days
+each.
+Upgrades and migrations. A major version every 12–18 months, 2–6 engineer-weeks per store per cycle,
+plus client library churn.
+Consistency glue. With stores holding overlapping data there are up to needing a pipeline, a lag SLO and a reconciliation job. Three stores is 3 pairs; five is 10.
+Cognitive load. Every engineer must know which store is authoritative for which field. When that is
+unclear you get two &quot;sources of truth&quot; and an incident review that reads &quot;we fixed it in Elasticsearch but
+not in Postgres&quot;.
+pairs to keep in sync, each
+Rule of thumb. Budget roughly four engineers per stateful technology you run yourself. A single squad of 6–8
+should own at most two primary datastores plus a cache plus object storage. Anything beyond that either goes
+fully managed or goes away.
+172</p></section><section id="page-173"><small>Page 173</small><p>Chapter 7. Non-Relational Stores and Choosing One
+Say this explicitly in an interview. &quot;I would add ClickHouse only if the analytics requirement is worth about a
+quarter of an engineer forever&quot; is a senior sentence; naming five stores because each is optimal for one query
+is a mid-level answer.
+</p><h3 id="keeping-two-stores-in-sync-204">Keeping two stores in sync</h3><p>
+Once you have two stores, one of them is derived. Say which.
+Dual writes are wrong. Writing to Postgres and then to Elasticsearch in the same request handler fails in the
+ordinary case: the process crashes between the two calls, or the second call times out after succeeding, or two
+concurrent updates land in opposite orders in the two stores. There is no retry policy that fixes this, because
+the failure is that you have two commits and no atomicity across them. Expect an interviewer to attack this im‐
+mediately.
+Change data capture is the default fix: read the primary&#x27;s replication log — Debezium on the Postgres WAL or
+the MySQL binlog, or DynamoDB Streams — and project it into the derived store. One commit, one ordered
+stream, per-key ordering preserved, and the derived store rebuildable from a snapshot plus the log. Cost: p50
+lag around 1 second and p99 lag of 5–30 seconds under load, plus a Kafka Connect cluster to operate, plus
+schema changes on the primary now break a downstream consumer.
+The outbox pattern is what you use when the derived effect is a message rather than a row projection —
+&quot;notify the merchant&quot;, &quot;call the payment provider&quot; — because you need your own payload shape, not a raw
+row diff.
+BEGIN;
+UPDATE orders SET status = &#x27;CONFIRMED&#x27; WHERE order_id= $1;
+INSERT INTO outbox (id, aggregate_id, type, payload, created_at)
+VALUES (gen_random_uuid(), $1, &#x27;OrderConfirmed&#x27;, $2::jsonb, now());
+COMMIT;
+-- a relay polls or tails the WAL and publishes, then marks sent
+One transaction, so the event exists exactly when the state change exists. Delivery is at-least-once, so
+consumers must be idempotent on an idempotency key — usually the outbox row id. Cost: an extra table with
+high write and delete churn, which on Postgres means autovacuum tuning and a partitioned or DELETE ...
+RETURNING-drained outbox.
+You need a reconciliation job regardless. CDC pipelines drop records during operator error, failed reindexes,
+poison messages sent to a dead-letter queue and manual UPDATEs run by a panicking engineer. For our 2M or‐
+ders/day, a nightly job that compares per-hour row counts and a hash of (order_id, status, updated_at)
+between Postgres and the search index costs a full scan of about 4 GB per day, takes a few minutes, and should
+alert when mismatches exceed a threshold you pick — 50 rows out of 2M, say — rather than at the first
+mismatch, so it does not page on ordinary in-flight lag.
+Interview probe. Your search index is 40 minutes behind and the CDC consumer is crash-looping. What do you
+tell the product team? Strong answer. Because the index is derived and not authoritative, this degrades search to
+stale results rather than causing an outage: order pages, checkout and history still read from the primary. I stop
+the bleeding by pausing the consumer, moving the poison record to a dead-letter queue and resuming from the
+last committed offset, then I let the reconciliation job repair the gap. If lag exceeds my 5-minute SLO I show a
+&quot;results may be delayed&quot; banner. The reason I can say all this calmly is the earlier decision that only Postgres is
+authoritative.
+173</p></section><section id="page-174"><small>Page 174</small><p>Chapter 7. Non-Relational Stores and Choosing One
+</p><h3 id="newsql-and-htap-205">NewSQL and HTAP</h3><p>
+Spanner, CockroachDB, TiDB and YugabyteDB exist to answer one question: can I keep SQL, secondary
+indexes and multi-row ACID transactions and scale writes horizontally without writing a sharding layer
+myself? Broadly, yes — for a latency fee.
+System Mechanism Latency cost Pick it when
+Spanner Paxos per shard, TrueTime,
+external consistency
+5–15 ms single-region commit; 50–
+150 ms multi-region
+you are on GCP and want strong con‐
+sistency across regions without owning it
+Cock‐
+roachDB
+Raft plus distributed 2PC, Post‐
+gres wire protocol
+~2x single-node write latency; cross-
+shard commits add a round trip
+Postgres compatibility plus horizontal
+writes plus data-locality rules
+TiDB MySQL protocol, TiKV rows
+plus TiFlash columnar replicas
+similar; HTAP queries hit the
+columnar replica
+you want MySQL writes and analytics on
+one system
+Yuga‐
+byteDB
+Raft, Postgres-compatible SQL
+layer
+similar to CockroachDB Postgres extensions and API matter and
+you want multi-region
+HTAP — hybrid transactional and analytical processing — is the claim that a columnar replica inside the same
+cluster removes your ETL to a warehouse. It genuinely does for dashboards over the last weeks of operational
+data. It does not remove a warehouse that joins your data to marketing, finance and third-party sources, and
+analysts will keep asking for that.
+The clean use of this family in an interview is as the answer to a sharding question. When the interviewer says
+&quot;you are at 50k writes/sec on Postgres and you still need transactions across a user and their wallet&quot;, the
+choices are: shard by hand and write cross-shard transactions yourself, drop the transaction requirement, or
+hand the problem to a NewSQL engine. Say all three. Then say the cost: writes roughly double in latency,
+cross-region commits are 10x, the operational surface is a distributed consensus system, and self-hosted
+Cockroach or TiDB needs someone who understands Raft when a node falls behind.
+Red flag. Candidate opens with &quot;I would use Spanner&quot; for a 500 GB, 200-writes-per-second service. That is a
+$10k/month answer to a $500/month problem, and it signals they cannot size a workload.
+</p><h3 id="answering-which-database-would-you-use-206">Answering &quot;which database would you use&quot;</h3><p>
+Level What the answer contains What is missing
+Mid names a store that can do the job and one property of it no numbers, no alternative con‐
+sidered, treats the store choice as the
+whole design
+Seni‐
+or
+derives the choice from enumerated access patterns and a consistency require‐
+ment per operation, states scale arithmetic, names the runner-up and why it
+lost, names what the choice costs
+usually stops at the technical trade-
+off
+Staff all of the above, plus the migration path in and out, the monthly cost, the revers‐
+ibility, and the organizational constraint — what this team already runs on call
+—
+A staff answer sounds like this: &quot;Postgres, because 4.4 TB and 550 writes/sec fit one primary and the team
+already operates three of them. DynamoDB was the runner-up and I rejected it because the merchant dash‐
+board needs ad hoc grouping I would otherwise rebuild by hand. If writes pass roughly 10k/sec I shard by
+merchant_id, and the escape hatch is Aurora or Cockroach because both keep the Postgres wire protocol, so
+174</p></section><section id="page-175"><small>Page 175</small><p>Chapter 7. Non-Relational Stores and Choosing One
+the migration is a proxy cutover rather than an application rewrite. The commitment I am making today is a
+partition key, and I am choosing one I can live with for three years.&quot;
+That last sentence is the point of this chapter. You are not being asked to name a favourite database. You are
+being asked to show that you know which of your decisions are cheap to reverse and which are not.
+175</p></section><footer><a href="../chapter-6-relational-databases/">← Previous chapter</a><a href="../chapter-8-partitioning-replication-and-resharding/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

@@ -1,0 +1,1129 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 30. Architecture Patterns and Trade-offs</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 30. Architecture Patterns and Trade-offs</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=861">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#lambda-architecture-what-it-actually-specified-1193">Lambda architecture: what it actually specified</a><a href="#kappa-architecture-replay-as-the-reprocessing-mechanism-1194">Kappa architecture: replay as the reprocessing mechanism</a><a href="#the-reconciled-hybrid-and-how-to-say-it-without-sounding-indecisive-1195">The reconciled hybrid, and how to say it without sounding indecisive</a><a href="#the-medallion-architecture-in-precise-terms-1196">The medallion architecture in precise terms</a><a href="#etl-versus-elt-1197">ETL versus ELT</a><a href="#the-batch-versus-streaming-decision-as-a-procedure-1198">The batch-versus-streaming decision as a procedure</a><a href="#where-the-streaming-cost-multiple-comes-from-1199">Where the streaming cost multiple comes from</a><a href="#the-centralised-data-team-and-the-queue-that-kills-it-1200">The centralised data team and the queue that kills it</a><a href="#data-mesh-stated-fairly-then-assessed-candidly-1201">Data mesh, stated fairly then assessed candidly</a><a href="#what-a-data-product-must-actually-ship-1202">What a data product must actually ship</a><a href="#hub-and-spoke-and-the-centre-of-excellence-1203">Hub-and-spoke and the centre of excellence</a><a href="#conway-s-law-the-platform-boundary-and-the-on-call-test-1204">Conway&#x27;s law, the platform boundary and the on-call test</a><a href="#federated-governance-in-practice-1205">Federated governance in practice</a><a href="#build-versus-buy-as-an-engineering-decision-1206">Build versus buy as an engineering decision</a><a href="#four-reference-architectures-drawn-and-costed-1207">Four reference architectures, drawn and costed</a><a href="#stack-1-the-startup-stack-under-1-tb-1-to-3-data-engineers-1208">Stack 1. The startup stack — under 1 TB, 1 to 3 data engineers</a><a href="#stack-2-the-growth-stack-roughly-100-tb-4-to-10-engineers-1209">Stack 2. The growth stack — roughly 100 TB, 4 to 10 engineers</a><a href="#stack-3-the-enterprise-stack-petabytes-a-platform-team-1210">Stack 3. The enterprise stack — petabytes, a platform team</a><a href="#stack-4-the-real-time-first-stack-freshness-is-the-product-1211">Stack 4. The real-time-first stack — freshness is the product</a><a href="#the-four-stacks-compared-1212">The four stacks compared</a><a href="#outgrown-or-over-engineered-1213">Outgrown, or over-engineered</a><a href="#a-migration-playbook-that-repeats-1214">A migration playbook that repeats</a><a href="#three-playbooks-in-brief-1215">Three playbooks in brief</a><a href="#strangler-fig-for-pipelines-1216">Strangler fig for pipelines</a><a href="#anti-pattern-catalogue-1217">Anti-pattern catalogue</a><a href="#twelve-architecture-questions-1218">Twelve architecture questions</a><a href="#chapter-30-checklist-1219">Chapter 30 checklist</a></nav></details></aside><article><section id="page-861"><small>Page 861</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Chapter 30. Architecture Patterns and Trade-
+offs
+This chapter gives you the vocabulary and the judgment to answer the open-ended &quot;how would you structure
+the platform&quot; question that ends most senior loops. Part a covers the named topologies — Lambda, Kappa,
+medallion — plus ETL versus ELT and a repeatable procedure for the batch-versus-streaming decision. It is
+graded because the pattern names are cheap and the trade-offs are not: an interviewer can tell within ninety
+seconds whether you have run one of these in production or read about it. The bar at senior level is not
+&quot;knows what Lambda is&quot;; it is &quot;can state the failure mode of each pattern, name the condition under which it
+flips, and choose without being asked twice.&quot;
+</p><h3 id="lambda-architecture-what-it-actually-specified-1193">Lambda architecture: what it actually specified</h3><p>
+Lambda, as Nathan Marz defined it around 2012, is three layers, not two pipelines.
+•
+•
+•
+Batch layer. Holds the immutable, append-only master dataset and recomputes batch views from it, typic‐
+ally end to end. It is authoritative and correct by construction: if the code changes, you rerun over all
+history and the answer is right.
+Speed layer. Computes approximate, incremental views over only the data that has arrived since the last
+batch run. It is allowed to be wrong, because it is transient — every batch cycle discards and replaces it.
+Serving layer. Answers a query by merging the batch view with the speed-layer delta.
+The problem it solved was real. In 2012 the batch tool was MapReduce on HDFS with hour-plus latencies, and
+the stream tool was Storm with at-least-once delivery, no managed state, no exactly-once semantics, and no
+way to reprocess. Neither could do the whole job. Lambda was an honest engineering answer to a genuine
+capability gap: get correctness from the system that can recompute, get freshness from the system that cannot,
+and paper over the seam in the serving layer.
+The cost is the part candidates skip. You now have the same business logic implemented twice, in two
+languages, on two runtimes, with two definitions of &quot;a session&quot;, two rounding behaviours, two null-handling
+conventions, and two on-call rotations. They drift. They always drift, and they drift silently, because the batch
+view overwrites the speed view every cycle and hides the discrepancy until someone compares a dashboard at
+09:00 with the same dashboard at 09:05. The maintenance tax is not 2x; it is closer to 3x, because every
+change requires a third artefact — proof that the two implementations still agree.
+A Lambda-shaped answer is still correct today under specific conditions:
+•
+•
+•
+The real-time answer is genuinely allowed to be approximate and the batch answer is genuinely authoritat‐
+ive — ad delivery pacing, fraud pre-screening, capacity autoscaling. Approximation is a feature, not a
+defect you tolerate.
+The two paths use genuinely different algorithms because the exact one cannot run online: HyperLogLog or
+Count-Min Sketch online, exact COUNT(DISTINCT …) in batch. Here the duplication is intentional, not acci‐
+dental, and the drift is bounded and measurable.
+Regulatory or financial reporting requires a recomputed-from-source number that is defensible in an audit,
+while an operational console needs a five-second number. Two consumers, two contracts, two SLAs.
+What makes it wrong today is applying it by default, because in 2012 you had to.
+861</p></section><section id="page-862"><small>Page 862</small><p>Chapter 30. Architecture Patterns and Trade-offs
+</p><h3 id="kappa-architecture-replay-as-the-reprocessing-mechanism-1194">Kappa architecture: replay as the reprocessing mechanism</h3><p>
+Jay Kreps&#x27; counter-proposal was to delete the batch layer. Keep one code path — the streaming one — and
+treat reprocessing not as a separate system but as running the streaming job again from an earlier offset. The
+durable, replayable log is the master dataset. To fix logic, you deploy version N+1 of the job reading from
+offset zero into a new output table, let it catch up to version N, then cut over the serving pointer and drop the
+old table.
+Three things made this feasible that were not true in 2012:
+•
+•
+•
+Cheap retained logs. Kafka tiered storage moves closed segments to object storage, so a topic can hold
+months of history at object-storage prices while brokers keep only hot segments on local disk. Retention
+stopped being a broker-disk budget conversation.
+Unified engines. Spark Structured Streaming and Flink both express batch as a bounded case of
+streaming. In Flink 1.20/2.x the same DataStream or Table API job runs in BATCH execution mode over a
+bounded source; in Spark the same DataFrame transformation feeds writeStream or write. One trans‐
+formation definition, two execution modes.
+Table formats with atomic commits. Iceberg and Delta Lake give you snapshot isolation, so a replay job
+can write thousands of commits into a shadow table and the swap to production is one atomic metadata
+operation. Before that, &quot;cut over&quot; meant renaming directories and hoping no reader was mid-scan.
+Where Kappa still hurts:
+•
+•
+•
+Very large reprocessing windows. Replaying three years of a 200k events/second topic through a stateful
+job is not a smaller version of a batch job; it is the same work with worse access patterns. Streaming
+sources read in offset order, which is exactly the wrong order for a partition-pruned columnar scan. A batch
+recompute reads only the 40 partitions it needs; the replay reads everything.
+Complex historical joins. Point-in-time correctness against a slowly changing dimension is natural in SQL
+with a range join, and painful in a streaming engine, where you must materialise the dimension history
+into keyed state and hold it for the join window. State size, not throughput, becomes the constraint.
+Organisational maturity. Kappa moves every correctness bug into a live system with state, watermarks,
+checkpoints and backpressure. If the team cannot currently diagnose a growing RocksDB state store or an
+unaligned checkpoint at 03:00, Kappa converts a class of &quot;rerun the DAG&quot; incidents into a class of &quot;restore
+from checkpoint and hope the sink is idempotent&quot; incidents.
+862</p></section><section id="page-863"><small>Page 863</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Kappa
+Replay job version N
+plus 1
+Durable log with long
+retention
+Serving table with
+atomic swap
+Stream job version N
+Lambda
+Speed layer computes
+approximate delta
+Event source
+Serving layer merges
+both views
+Batch layer recomputes
+from master dataset
+Figure 30.1 — Kappa architecture: replay as the reprocessing mechanism
+Interview probe. Your Kappa pipeline has a logic bug that has been live for six weeks. Walk me through the fix.
+Strong answer. Confirm the log still retains six weeks; if not, the fix is a batch backfill from the archive, and say so
+immediately. Otherwise deploy the corrected job as a second consumer group writing to a shadow Iceberg table,
+start it from the offset corresponding to the bug&#x27;s introduction, and let it run alongside production. Compare the
+two tables on a reconciliation query over the overlap window before cutting over. Cut over by swapping the view
+or branch reference, not by mutating the production table in place, so rollback is one metadata commit. Mention
+throttling: the replay job will read as fast as the brokers allow and can saturate the same cluster serving the live
+job, so it needs its own resource pool or a rate limit. Red flag. Candidate says &quot;just replay from the beginning&quot;
+with no mention of retention limits, no shadow table, no cutover mechanism, and no capacity impact on the live
+path.
+</p><h3 id="the-reconciled-hybrid-and-how-to-say-it-without-sounding-indecisive-1195">The reconciled hybrid, and how to say it without sounding indecisive</h3><p>
+The position most senior engineers actually hold is neither Lambda nor Kappa: a streaming path for freshness,
+a periodic batch reconciliation for correctness, and one shared transformation definition compiled into
+both. That is not a compromise between two architectures; it is a different claim — that duplication of logic is
+the defect Lambda introduced, and that duplication of execution mode is harmless once the logic is shared.
+Say it in an interview as a decision with a reason, not as a menu:
+&quot;I&#x27;d run one transformation library. The streaming job applies it continuously for the sub-minute path; a nightly
+job applies the identical code over the archived source for the same partitions and overwrites them. The
+stream owns freshness, the batch run owns correctness, and because they share the transform there is nothing
+to drift. The batch run also emits a reconciliation delta so I can alarm on the two disagreeing rather than
+discovering it in a dashboard.&quot;
+863</p></section><section id="page-864"><small>Page 864</small><p>Chapter 30. Architecture Patterns and Trade-offs
+That is one sentence of architecture and one sentence of justification. It does not sound indecisive because you
+named the owner of each property.
+Source systems and CDC
+connectors
+Kafka topic with seven
+day retention
+Raw archive on object
+storage
+Streaming job using
+shared transform
+Nightly reconcile using
+same shared transform
+Iceberg fact table
+Reconciliation delta
+audit table
+BI and serving
+Figure 30.2 — The reconciled hybrid, and how to say it without sounding indecisive
+The shared definition has to be a real artefact, not an intention. In practice it is a pure function over a Data‐
+Frame:
+from pyspark.sql import DataFrame, functions as F
+SESSION_GAP_MINUTES= 30
+def sessionize_orders(events: DataFrame) -&gt; DataFrame:
+&quot;&quot;&quot;Single definition of order sessionisation.
+Applied by the Structured Streaming job with a watermark and by the
+nightly reconciliation job over the same bounded partitions.
+&quot;&quot;&quot;
+return (
+events
+.withWatermark(&quot;event_ts&quot;, &quot;15 minutes&quot;)
+.groupBy(
+F.session_window(&quot;event_ts&quot;, f&quot;{SESSION_GAP_MINUTES} minutes&quot;),
+F.col(&quot;customer_id&quot;),
+)
+.agg(
+F.sum(&quot;line_total_usd&quot;).alias(&quot;session_revenue_usd&quot;),
+F.countDistinct(&quot;order_id&quot;).alias(&quot;order_count&quot;),
+864</p></section><section id="page-865"><small>Page 865</small><p>Chapter 30. Architecture Patterns and Trade-offs
+F.min(&quot;event_ts&quot;).alias(&quot;session_start_ts&quot;),
+)
+.select(
+&quot;customer_id&quot;,
+F.col(&quot;session_window.start&quot;).alias(&quot;session_start&quot;),
+F.col(&quot;session_window.end&quot;).alias(&quot;session_end&quot;),
+&quot;session_revenue_usd&quot;,
+&quot;order_count&quot;,
+)
+)
+withWatermark is a no-op in batch execution over a bounded input, so the same function is legal in both
+modes. The reconciliation job then does a partition-scoped overwrite plus a diff:
+MERGE INTO analytics.customer_sessions AS target
+USING reconciled_sessions AS source
+ON target.customer_id= source.customer_id
+AND target.session_start= source.session_start
+WHEN MATCHED AND target.session_revenue_usd &lt;&gt; source.session_revenue_usd
+THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+Count the rows the MERGE touched. A non-zero, non-decreasing count is your drift alarm.
+Property Lambda Kappa Reconciled hybrid
+Implementations of business
+logic
+Two, independently main‐
+tained
+One One, executed in two modes
+Reprocessing mechanism Rerun batch layer Replay log from offset Rerun batch over archive parti‐
+tions
+History horizon Unlimited, in the master
+dataset
+Limited by log retention Unlimited, in object storage
+archive
+Late and out-of-order data Corrected by next batch
+cycle
+Watermark plus allowed late‐
+ness
+Corrected by nightly reconcile
+Primary failure mode Silent logic drift State and replay cost at scale Reconcile job silently skipped
+Operational burden Two runtimes, two rotations One runtime, deep streaming
+skill
+One runtime plus a scheduled
+job
+</p><h3 id="the-medallion-architecture-in-precise-terms-1196">The medallion architecture in precise terms</h3><p>
+Medallion is a layering contract, not a folder naming convention. Each hop must be defined by what it guaran‐
+tees, otherwise you get three copies of the same table.
+Layer Guarantee Permitted transformation Forbidden
+Bronze Byte-faithful record of what the
+source sent, with ingestion lin‐
+eage
+Append only; add _ingested_at, _source_file,
+_kafka_offset; parse container format only
+Type coercion, dedup,
+filtering, renames, drop‐
+ping bad rows
+Silver Conformed, deduplicated,
+typed, quality-checked entities
+with enforced keys
+Schema enforcement, dedup on business key, CDC ap‐
+plied to current state, SCD2 history, referential and null
+constraints, PII masking
+Business metric defini‐
+tions, aggregations that
+lose grain
+Gold Consumer-shaped, aggregated,
+metric-definition-bearing tables
+Joins across silver entities, aggregation, denormalisa‐
+tion, star schema, metric logic
+Fixing data quality prob‐
+lems that belong in silver
+865</p></section><section id="page-866"><small>Page 866</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Bronze must be immutable and untransformed because it is your only defence against your own bugs. Every
+transformation you apply on the way in is a transformation you cannot undo when it turns out to be wrong. If
+bronze holds exactly what arrived, any silver or gold error is a rerun; if bronze holds a &quot;cleaned&quot; version, the
+error is data loss and a source re-extraction request that the upstream team may not be able to service. Store
+bronze in the source&#x27;s own shape, even when that shape is ugly: a VARCHAR column holding &quot;N/A&quot; in a date
+field belongs in bronze as &quot;N/A&quot;, and becomes NULL with a quarantine row in silver.
+The dominant anti-pattern is a silver layer that is bronze with renamed columns and snake_case applied. If
+you cannot state a constraint that holds in silver and does not hold in bronze — uniqueness on the business
+key, non-null on the foreign key, a validated enum domain, one row per entity per effective interval — then
+that hop is storage cost and pipeline latency with no guarantee attached, and you should collapse it.
+How many hops is too many? Three named layers, with at most one internal staging step inside a hop, is the
+working limit. Every hop adds a full write of the data, a scheduling dependency, a place where freshness is lost
+and a table someone will query directly and then depend on. Teams that grow to bronze, silver, gold, platinum
+and &quot;gold-certified&quot; have usually encoded team boundaries as layers. The tell is that the extra layers add no
+constraints; they add owners.
+Interview probe. A team wants a fourth layer between silver and gold for &quot;business-ready but not aggregated&quot;
+tables. What do you say? Strong answer. Ask what invariant holds in the new layer that does not hold in silver. If
+the answer is a real one — for example, all currency converted to USD at a governed rate, or all entities resolved
+to a canonical customer ID — that is a legitimate silver sub-layer and should be modelled as such, not as a new
+tier. If the answer is &quot;gold is too aggregated for our analysts&quot;, the actual need is a set of wide denormalised gold
+views, not a layer. Also point out the cost: a fourth hop adds another full materialisation and pushes the end-to-
+end SLA out by the length of one more job. Red flag. Candidate accepts the layer because &quot;more layers means
+more modular&quot;, or argues layers should map to team ownership.
+</p><h3 id="etl-versus-elt-1197">ETL versus ELT</h3><p>
+The difference is exactly two things: where the transformation compute runs, and whether untransformed
+data lands in the destination first. ETL transforms in a separate engine and lands only the result; ELT lands
+raw and transforms with the destination&#x27;s own compute, which is what makes bronze possible at all.
+ELT became the default because warehouse and lakehouse compute got elastic and separable from storage.
+When transformation is a SQL statement on a cluster you can scale to 64 nodes for four minutes and then shut
+off, the argument for maintaining a separate transformation tier collapses — you were paying for an engine, a
+deployment pipeline and a skill set to avoid a compute bill that is now smaller than the engine&#x27;s licence.
+ETL is still right in four cases:
+•
+•
+•
+Regulatory pre-masking. If raw card numbers or health identifiers may not exist in the analytical store at
+all, even for a minute and even encrypted, the tokenisation has to happen before landing. &quot;Land it then
+mask it&quot; fails the audit because the raw values existed and appear in time-travel snapshots.
+Expensive-to-store raw data. High-volume telemetry where you keep an aggregate and discard the detail.
+If 99% of the bytes are a device heartbeat that nobody will ever query individually, pre-aggregating at the
+edge or in the collector is not a shortcut; it is the design.
+Transformation that is not expressible in the destination. Image decoding, PDF and log parsing, model
+inference, geospatial tiling, third-party enrichment calls. Doing these in warehouse UDFs is possible and
+usually miserable.
+866</p></section><section id="page-867"><small>Page 867</small><p>Chapter 30. Architecture Patterns and Trade-offs
+•
+Reducing volume before an expensive transfer. Cross-region or on-premises-to-cloud links where egress
+is the dominant cost. Projecting and filtering before the wire can cut the bill by an order of magnitude, and
+you should say &quot;filter and project at the source&quot; reflexively.
+Note that these are the same four cases that force a bronze layer to be partial, and you should say so — it is
+the honest caveat to &quot;bronze is always raw&quot;.
+</p><h3 id="the-batch-versus-streaming-decision-as-a-procedure-1198">The batch-versus-streaming decision as a procedure</h3><p>
+Do not answer this from preference. Run the questions in this order and stop at the first one that decides.
+1.
+2.
+3.
+4.
+What is the consumer&#x27;s decision latency? Not &quot;how fresh would you like it&quot; — how quickly does a human
+or system act on the number, and what does a delay cost? If the consumer is a daily planning meeting,
+freshness below 24 hours changes nothing.
+Is the source mutable? Updates and deletes in the source mean you need CDC, and CDC changes the
+question from batch-versus-streaming to snapshot-versus-log. A mutable source with no CDC and no
+reliable modified timestamp forces full snapshots, which forces batch.
+Does the computation need a global view? Ranking across all rows, exact distinct counts, whole-popula‐
+tion percentiles, model training. These are naturally batch. Streaming can approximate them; it cannot
+make them cheap.
+Operational maturity and cost. Is there someone on call who can read a Flink checkpoint alignment
+metric or a Structured Streaming StateOperatorProgress? Is the freshness worth roughly a small multiple
+of the batch bill, forever?
+Consumer decision latency Source mutability Recommended pattern Note
+Seconds, automated action Append-only events Streaming, stateful Fraud blocking, ad pacing,
+alerting
+Seconds to a minute, human
+console
+Mutable with CDC Streaming CDC into a lakehouse
+table
+Needs upsert-capable sink
+5 to 60 minutes Either Micro-batch on a schedule Cheapest way to look stream‐
+ing
+Hours Mutable, CDC avail‐
+able
+Incremental batch on the CDC
+log
+Batch reading a stream is legit‐
+imate
+Daily Mutable, no CDC Full or partitioned snapshot batch Default answer
+Any latency, global computation Any Batch, regardless of latency wish Reframe the requirement
+The correct default is batch, and streaming must be justified against it. The justification is a named consumer,
+a named decision, and a cost of delay. &quot;The business wants real-time&quot; is not a justification; ask what changes at
+minute one that does not change at minute fifteen. Very often the honest answer is a 5-minute micro-batch,
+which delivers most of the perceived value at a fraction of the operational cost.
+Interview probe. A product manager asks for a real-time dashboard on order revenue. How do you scope it?
+Strong answer. Find who looks at it and what they do next. If it is an ops team watching for a checkout outage,
+the real requirement is an alert on order-rate anomaly with a one-minute detection window — that is a small
+streaming job on one metric, not a streaming rebuild of the revenue model. If it is a leadership dashboard, hourly
+is almost always sufficient and a micro-batch refresh solves it. Propose the cheap version with an explicit upgrade
+path: land the events in Kafka now so a streaming path can be added later without re-plumbing the source. Red
+flag. Candidate designs a Flink job with exactly-once sinks before asking who reads the dashboard.
+867</p></section><section id="page-868"><small>Page 868</small><p>Chapter 30. Architecture Patterns and Trade-offs
+</p><h3 id="where-the-streaming-cost-multiple-comes-from-1199">Where the streaming cost multiple comes from</h3><p>
+For the same logic and the same volume, expect streaming to cost roughly two to five times the batch
+equivalent in infrastructure, and more in engineering time. The multiple is not mysterious; it decomposes:
+•
+•
+•
+•
+•
+Utilisation. A batch job sized for peak runs for 20 minutes a day; a streaming job sized for peak runs 1,440
+minutes a day. Even with autoscaling you provision for burst and pay for idle headroom, because scaling a
+stateful job means redistributing state.
+State and checkpointing. Keyed state in RocksDB, periodic checkpoints to object storage, and the read
+amplification of compaction. A large keyed state can generate more object-storage I/O than the input
+stream itself.
+Write amplification. Committing every 30 seconds produces small files. You then run compaction, which
+reads and rewrites the same data — a second full pass over your bytes, plus Iceberg or Delta metadata
+churn and snapshot expiry jobs.
+Exactly-once machinery. Transactional producers, two-phase commit sinks and idempotent writes add co‐
+ordination latency and failed-transaction cleanup that batch simply does not have.
+Human cost. A 24x7 pipeline needs an on-call rotation, runbooks, lag and watermark alerting, and a
+replay procedure that has been rehearsed. This is usually the largest line item and the one candidates omit.
+Quote the multiple as an order of magnitude, then say which term dominates in the specific design under
+discussion. That is the difference between having read about streaming cost and having paid for it.
+</p><h3 id="the-centralised-data-team-and-the-queue-that-kills-it-1200">The centralised data team and the queue that kills it</h3><p>
+The default org shape for analytics is one central data team that owns ingestion, modelling, the warehouse or
+lakehouse, the orchestrator, the BI semantic layer and most of the dashboards. Source systems are owned by
+product teams; everything downstream of the source is owned by the data team. Requests arrive as tickets.
+At small scale this is correct and you should say so in an interview. With five to fifteen source systems and one
+warehouse, centralisation gives you a single schema convention, one orchestration graph, one set of tests, and
+a group of people who genuinely hold the whole model in their heads. Cross-domain joins are trivial because
+there are no organisational seams. Onboarding a new source costs days. Duplication is near zero. A mesh at
+this scale is pure overhead: you would be building a self-serve platform for four consumers.
+The failure mode at scale is specific and worth naming precisely, because interviewers listen for whether you
+have actually lived it. It is not &quot;the central team gets slow&quot;. It is that the central team becomes a queue in
+front of people who do not have the domain knowledge to answer the questions in the queue. A data en‐
+gineer is asked to model subscription churn. They do not know that status = &#x27;CANCELLED&#x27; is set by three dif‐
+ferent services, that one of them sets it optimistically before the billing retry window closes, and that finance
+excludes cancellations reversed within 14 days. So they ask. The answer takes four days to come back from a
+product engineer who is on a different roadmap. The engineer builds the model, ships it, and six weeks later
+the product team adds a fourth cancellation path and nobody tells them.
+Three symptoms follow, and each is a queue in disguise:
+•
+•
+Latency of change. Lead time for a new field goes from hours to weeks, and it is nearly all waiting, not
+working. Measure it: if the ratio of touch time to lead time on a typical data ticket is under 10 percent, you
+have a queueing problem, not a productivity problem.
+Semantic drift. Because the central team guesses, the same business concept gets encoded three ways in
+three marts. Nobody can say which active_customer is authoritative.
+868</p></section><section id="page-869"><small>Page 869</small><p>Chapter 30. Architecture Patterns and Trade-offs
+•
+Silent breakage. Producers change schemas without knowing who consumes them. The data team finds
+out from a dashboard, usually from an executive looking at it.
+The load stays finite as long as the number of domains stays finite. Past roughly 20 to 30 active source
+domains, or once the ratio of analyst-and-consumer headcount to data-engineer headcount passes about 10:1,
+the queue stops draining. That is the trigger condition for changing the shape of the organisation, not the
+volume of data.
+Interview probe. Your central data team has a six-week backlog. Leadership asks you to hire five more data
+engineers. What do you tell them? Strong answer. Hiring adds throughput to a queue whose bottleneck is do‐
+main knowledge transfer, not engineering capacity, so it buys a linear improvement against a superlinear problem
+and adds coordination cost. I would first instrument lead time versus touch time to prove where the wait is. If most
+of the wait is &quot;blocked on a producer team&quot;, the fix is to move modelling of a domain&#x27;s data into that domain,
+backed by a platform that makes it cheap, and to spend part of the headcount on that platform rather than all of it
+on more ticket-takers. Red flag. Candidate treats it as a pure staffing or tooling question, or proposes &quot;data
+mesh&quot; without first showing that the bottleneck is domain knowledge.
+</p><h3 id="data-mesh-stated-fairly-then-assessed-candidly-1201">Data mesh, stated fairly then assessed candidly</h3><p>
+Data mesh, as Zhamak Dehghani defined it, is four principles that only make sense together.
+•
+•
+•
+•
+Domain-oriented ownership. The team that produces the operational data also owns the analytical data
+derived from it, all the way to the served dataset.
+Data as a product. Those datasets are products with consumers, SLOs, documentation and a product
+owner, not by-products of a pipeline.
+Self-serve data platform. A platform team provides infrastructure so a domain team can ship a data
+product without becoming infrastructure experts. Storage, catalog registration, orchestration, lineage,
+access control and CI are paved-road capabilities.
+Federated computational governance. Global policies are agreed by a federation of domain and platform
+representatives and are then enforced by code in the platform, not by a review meeting.
+Now the candid assessment, which is what distinguishes a senior answer from a conference talk.
+Data as a product delivers most of the value, and you can adopt it without any reorganisation. Con‐
+tracts, SLOs, named owners, discoverability and deprecation policy fix the majority of real pain — silent
+breakage, unclear authority, orphaned tables — in a centralised org just as well as in a distributed one. If you
+only get to do one principle, do this one.
+Self-serve platform is the enabling constraint. Domain ownership without a platform is not a mesh, it is
+abandonment: fifteen teams each writing their own Airflow deployment, their own S3 layout and their own
+half-tested dbt project. The cost of ownership must be pushed down to something a two-engineer product
+team can absorb — call it under two days to stand up a new pipeline and under a day a month to keep it run‐
+ning.
+Federated computational governance is the hardest, and it is where programmes die. The word doing the
+work is computational. A federation that produces standards documents produces nothing. A federation that
+produces a naming linter, a PII-tagging admission check and a catalog API that rejects unregistered tables
+changes behaviour.
+Domain ownership is the most expensive and least reversible. It requires product teams to accept analytic‐
+al on-call, headcount and roadmap cost for consumers they do not serve. That is a negotiation with VPs, not an
+architecture decision.
+869</p></section><section id="page-870"><small>Page 870</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Which is why most &quot;data mesh programmes&quot; are, honestly, a platform investment plus a reorganisation,
+wearing a label that made it fundable. That is not a criticism — the platform investment is usually the right
+spend and the label unlocked the budget — but you should be able to say it out loud.
+Mesh is the right answer when: you have many genuinely independent domains with their own engineering
+teams; the domains have differing tooling and latency needs; the central team is demonstrably a knowledge
+bottleneck; you can fund a real platform team of at least four to six engineers for a year before the mesh pays
+back; and executive sponsorship survives the first quarter.
+Mesh is expensive theatre when: you have under roughly ten domains; domain teams have no spare engineers,
+so &quot;ownership&quot; means one reluctant volunteer; the platform team does not exist, so every domain reinvents
+ingestion; or the actual problem is cost or query performance, which reorganising will not fix. The tell is a
+mesh programme whose first deliverable is an org chart rather than a self-service pipeline template.
+HubAndSpoke
+Embedded engineer in
+Payments
+Central platform hub Paved road and standards
+Embedded engineer in
+Orders
+Mesh
+Payments data product
+Self-serve platform
+Federated policy
+enforcement
+Orders data product
+Centralised
+Domain teams file
+tickets
+Central data team
+backlog
+Shared warehouse and
+marts
+Figure 30.3 — Data mesh, stated fairly then assessed candidly
+870</p></section><section id="page-871"><small>Page 871</small><p>Chapter 30. Architecture Patterns and Trade-offs
+</p><h3 id="what-a-data-product-must-actually-ship-1202">What a data product must actually ship</h3><p>
+&quot;Data as a product&quot; collapses into a slogan unless you define the deliverable. A data product is not a table. It is
+a table plus six artefacts, and if any are missing it is a table with ambitions.
+•
+•
+•
+•
+•
+•
+A documented schema and a data contract. Column semantics, nullability, units, timezone, grain and the
+primary key, expressed in a machine-readable file that CI validates against the producer. Chapter 26 covers
+contract mechanics; here the point is that the contract is part of the product, versioned with it.
+An SLO. Freshness (&quot;p95 partition available by 06:00 UTC&quot;), completeness (&quot;row count within 15 percent
+of trailing 7-day median&quot;), and correctness bounds. An SLO with no error budget and no alert routing is
+decoration.
+A named owner. A team, with a rota, not an individual and not &quot;Data Engineering&quot;.
+Discoverability. Registered in a catalog with a description a consumer can act on, sample rows, lineage
+upstream and downstream, and a way to see who else uses it.
+Quality checks that run on every publish, with a defined behaviour on failure: block publication, or
+publish and alert. Say which; the ambiguity is where incidents come from.
+Versioning and a deprecation policy. Additive changes are minor; breaking changes create v2 and v1
+runs in parallel for a stated window, typically 90 days, with consumer usage tracked so you know when it is
+safe to drop.
+Made concrete as a specification file that the platform actually reads:
+# data_products/orders/orders_enriched.yaml
+name: orders.orders_enriched
+version: 2.3.0
+owner_team: orders-platform
+oncall_rota: pd-orders-data
+description: &gt;
+One row per confirmed order at the point of payment authorisation.
+Excludes test orders and orders cancelled before authorisation.
+grain: [order_id]
+storage:
+format: iceberg
+table: prod_lakehouse.orders.orders_enriched
+partition_by: [days(authorised_at)]
+schema:
+- name: order_id
+type: string
+nullable: false
+pii: false
+- name: customer_id
+type: string
+nullable: false
+pii: true
+classification: pseudonymous_id
+- name: gross_amount_minor
+type: long
+nullable: false
+description: Gross order value in minor currency units, excludes tax.
+- name: authorised_at
+type: timestamp_ntz
+nullable: false
+description: UTC timestamp of payment authorisation from the PSP.
+slo:
+freshness_p95_minutes: 45
+completeness_vs_source_pct: 99.5
+availability_monthly_pct: 99.0
+quality_checks:
+- unique: [order_id]
+871</p></section><section id="page-872"><small>Page 872</small><p>Chapter 30. Architecture Patterns and Trade-offs
+- not_null: [order_id, customer_id, authorised_at]
+- accepted_range:
+column: gross_amount_minor
+min: 0
+max: 50000000
+- referential:
+column: customer_id
+references: customers.customer_dim.customer_id
+max_violation_pct: 0.1
+on_check_failure: block_publish
+deprecation:
+supersedes: orders.orders_enriched@1
+v1_sunset_date: 2026-11-30
+Reviewing a data product is then a mechanical exercise, which is the point. When someone brings me one, I
+ask, in this order: What is the grain, and does the primary key test pass on it? Who is the first consumer and
+what decision do they make with it? What is the freshness SLO and what happens at 06:01? Which upstream
+table&#x27;s failure breaks you, and is its SLO tighter than yours? What is PII here and how is it masked in non-
+production? What breaks if you rename a column tomorrow — can you list the consumers from lineage, or are
+you guessing? Two of those questions fail most first submissions: consumers cannot be enumerated, and the
+SLO is looser upstream than downstream, which makes the published SLO a fiction.
+Interview probe. A domain team publishes a table with a 30-minute freshness SLO, but its main upstream source
+is a nightly batch export. What is wrong and how do you catch it systematically? Strong answer. An SLO cannot
+be tighter than the weakest dependency in its critical path, so the published 30 minutes is unachievable by
+construction and consumers will build on a promise the pipeline cannot keep. Systematically, I would make the
+platform compute a derived SLO from the lineage graph at registration time and fail the registration when the
+declared freshness is tighter than the composed upstream freshness, the same way you would reject an
+inconsistent type. Red flag. Candidate proposes to monitor freshness and alert, treating a structural impossibility
+as an operational issue.
+</p><h3 id="hub-and-spoke-and-the-centre-of-excellence-1203">Hub-and-spoke and the centre of excellence</h3><p>
+Most large organisations that succeed land between full centralisation and full mesh, and you should present
+this as the default recommendation rather than a compromise.
+The hub is a central platform team that owns the paved road: ingestion framework, orchestration service, the
+lakehouse catalog and table maintenance, CI templates, the testing and observability libraries, cost attribution,
+and access control. It owns tooling and standards. It does not own domain pipelines and it does not take
+modelling tickets — that boundary is the whole point.
+The spokes are data engineers embedded in domain teams. They report either into the domain (strong owner‐
+ship, weaker craft consistency) or into a data function and are seconded to domains (better craft, weaker
+domain loyalty). Both work; what does not work is embedding one engineer alone in a domain with no
+professional community, because they drift and then they leave.
+The centre of excellence variant differs in one respect: the central group is advisory and enabling rather than
+operational. It runs guilds, reviews designs, writes reference implementations and trains. Use a CoE when you
+cannot fund a platform team that runs production infrastructure; be aware that an advisory body without a
+product tends to decay into a review board.
+The governance forum must be small (six to eight people), meet on a cadence, and have a rule that a policy is
+not adopted until it exists as an executable check with a rollout plan. Anything else becomes a bottleneck, and
+872</p></section><section id="page-873"><small>Page 873</small><p>Chapter 30. Architecture Patterns and Trade-offs
+a governance bottleneck is worse than the central-team bottleneck because it blocks without producing any‐
+thing.
+Dimension Centralised Hub-and-spoke Full mesh
+Domain knowledge in the pipeline Low High High
+Consistency of modelling High Medium, enforced by standards Low without strong governance
+Time to ship a new domain dataset Weeks, queue-bound Days Days once platform is mature
+Cross-domain joins Trivial Needs conformed dimensions Hardest, needs global identifiers
+Platform investment required Low Medium High, prerequisite
+Duplication risk Low Medium High
+Works below 10 domains Yes Yes No, overhead dominates
+Works above 30 domains No Yes Yes
+</p><h3 id="conway-s-law-the-platform-boundary-and-the-on-call-test-1204">Conway&#x27;s law, the platform boundary and the on-call test</h3><p>
+Conway&#x27;s law is not a metaphor in data engineering; it is a prediction. Your pipeline DAG will converge on
+your communication structure. If two teams must coordinate to change a table, that table will accumulate a
+coordination-shaped defect: a nightly reconciliation job, a &quot;temporary&quot; copy, a duplicated dimension with a
+slightly different key. When I see three variants of customer_dim I do not ask who was careless, I ask which
+three teams could not get a meeting.
+Use the law deliberately. If you want a clean interface between ingestion and modelling, put a team boundary
+there and make the interface a contract. If you want a single conformed customer dimension, one team must
+own it end to end; a shared table with two owners has none.
+Where should the platform boundary sit? The useful rule: the platform owns everything that is undifferenti‐
+ated and horizontal, domains own everything that encodes business meaning. Concretely, the platform owns
+how a job is scheduled, retried, observed, secured and billed; the domain owns what the job computes. The
+most common mistake is a platform team that also writes domain transformations &quot;to help&quot; — it re-creates the
+central queue inside the platform team and destroys their ability to invest in tooling.
+The question that exposes whether ownership is real: who gets paged at 03:00 when the orders data
+product misses its freshness SLO? If the answer is the central data team, the domain does not own the data
+product regardless of the org chart, and you should expect the domain to keep making unilateral schema
+changes because they bear no cost. If the answer is the domain&#x27;s existing service rota, ownership is real. Follow
+up with: who gets paged when the orchestrator itself is down? That must be the platform team, and if it is not,
+your platform is a library, not a service.
+Interview probe. How would you tell, in a week, whether a company&#x27;s data mesh is real or nominal? Strong an‐
+swer. I would look at three artefacts. First, the on-call rotas: does any product team carry pages for analytical
+datasets? Second, the platform: can a domain engineer create a governed, catalogued, monitored pipeline from a
+template without opening a ticket, and how long does it take? Third, the governance backlog: are policies shipped
+as executable checks in the platform repo, or as pages in a wiki? Nominal meshes fail all three while having a
+domain-aligned org chart. Red flag. Candidate judges by tooling choice or by whether teams have their own
+accounts, without asking who bears operational pain.
+873</p></section><section id="page-874"><small>Page 874</small><p>Chapter 30. Architecture Patterns and Trade-offs
+</p><h3 id="federated-governance-in-practice-1205">Federated governance in practice</h3><p>
+Governance becomes real when it is a function that runs. Four components carry almost all the weight.
+Policy as code. Classification, retention, residency and access rules live in a repository, are tested, and are
+evaluated in CI and at runtime. A policy that cannot be evaluated by a program is a suggestion.
+A shared catalog as the control plane. One place that knows every table, its owner, its classification, its SLO
+and its lineage. Registration is mandatory, and the platform enforces it: an unregistered table cannot be
+granted to consumers, cannot be scheduled by the shared orchestrator, and does not appear in the query layer.
+Computational enforcement over documentation. Masking derived from column tags rather than from
+hand-written grants. Retention derived from a table property rather than a spreadsheet. Naming and partition
+conventions checked by a linter in the domain&#x27;s own CI, so the feedback lands in ten seconds on a pull request
+rather than in a quarterly audit.
+A minimum global standard set — and keep it genuinely minimal, because every mandated rule is a tax on
+every domain. The set worth mandating: a globally unique table identifier and naming scheme; a small
+number of shared entity keys (customer, account, product) with a defined resolution service; column-level PII
+classification; a mandatory owner and on-call reference; timestamps stored in UTC with an explicit event-time
+column; and a standard for breaking-change notification. Modelling style, transformation tool and internal
+layering are domain choices. If your global standard includes &quot;everyone must use dbt&quot;, you have mandated an
+implementation, not an interface, and domains will route around it.
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class Column:
+name: str
+classification: str | None # None, &quot;pii&quot;, &quot;sensitive_pii&quot;, &quot;pseudonymous_id&quot;
+@dataclass(frozen=True)
+class TableSpec:
+identifier: str
+owner_team: str
+oncall_rota: str
+retention_days: int | None
+columns: tuple[Column, ...]
+GLOBAL_MAX_RETENTION_DAYS= 3650
+SENSITIVE = {&quot;pii&quot;, &quot;sensitive_pii&quot;}
+def evaluate(spec: TableSpec) -&gt; list[str]:
+&quot;&quot;&quot;Global policy gate run in domain CI and again at catalog registration.&quot;&quot;&quot;
+violations: list[str] = []
+if not spec.oncall_rota:
+violations.append(f&quot;{spec.identifier}: no on-call rota; ownership is not enforceable&quot;)
+if any(c.classification in SENSITIVE for c in spec.columns):
+# Sensitive data must expire; unbounded retention is never a domain choice.
+if spec.retention_days is None or spec.retention_days &gt; GLOBAL_MAX_RETENTION_DAYS:
+violations.append(f&quot;{spec.identifier}: sensitive columns require bounded retention&quot;)
+for column in spec.columns:
+if column.name.endswith(&quot;_email&quot;) and column.classification not in SENSITIVE:
+violations.append(f&quot;{spec.identifier}.{column.name}: looks like PII but is unclassified&quot;)
+return violations
+The heuristic on the last check matters more than it looks: most classification failures are omissions, not
+disagreements, and a cheap name-based detector catches the majority of them at pull-request time.
+874</p></section><section id="page-875"><small>Page 875</small><p>Chapter 30. Architecture Patterns and Trade-offs
+</p><h3 id="build-versus-buy-as-an-engineering-decision-1206">Build versus buy as an engineering decision</h3><p>
+Treat it as a decision with six inputs rather than a preference.
+Total cost of ownership, counted in engineers you will not have for anything else. A bought tool costs li‐
+cence plus integration plus the ongoing 10 to 20 percent of an engineer to manage it. A built tool costs the
+initial build, then roughly 20 to 30 percent of the build effort per year, forever, in maintenance, upgrades, on-
+call and feature requests. Two engineers for six months is not the price; two engineers for six months plus
+about half an engineer permanently is the price. Convert the number into headcount, because that is the
+currency leadership actually trades in.
+Time to value. A vendor connector that works this week and a home-built framework that works in five
+months are not the same decision even at equal lifetime cost, because five months of missing data is five
+months of decisions made blind.
+How differentiating the capability is. Ask whether a customer, or the company&#x27;s P&amp;L, could ever notice that
+you built it. Nobody has ever won a market with a better internal scheduler. Sometimes the answer is
+genuinely yes — a real-time feature store at the scale of an ad exchange, or an ingestion path with regulatory
+constraints no vendor supports — and then building is correct.
+Switching cost you are accepting. How much of your logic ends up in the vendor&#x27;s proprietary format, and
+what is the exit path? Prefer tools whose state and outputs are readable without them: open table formats,
+SQL you can lift, config in a repository you own. A vendor that writes its transformations into your Iceberg
+tables is far easier to leave than one that hides them in its own metadata store.
+The vendor&#x27;s failure modes. Not just &quot;they go bust&quot;. Price changes at renewal once you are dependent, per-
+row or per-credit pricing that scales with your success rather than your value, a roadmap that diverges from
+yours, an acquisition that ends investment, support latency measured in days when your incident is measured
+in minutes, and the specific ceiling where their scale stops and yours continues.
+The two systematic biases. Teams underestimate the maintenance cost of what they build — the build is fun
+and visible, the seventh year of upgrades is neither — and they overestimate the flexibility of what they buy.
+Buyers imagine they will extend the tool; in practice they will use 60 percent of it and fight the last 10 percent.
+Correct for both explicitly: multiply build maintenance estimates by two, and assume any vendor feature not
+demonstrated in a proof of concept does not exist.
+Criterion Weight Ingestion Orchestration Observability
+Differentiating to the business 3 1 build score 2 1
+Time to value favours buying 3 5 2 4
+Long-run cost favours buying 2 1 2 3
+Low switching cost if bought 2 4 2 4
+Vendor covers our scale and
+edge cases
+3 3 3 3
+Weighted lean Buy, then selectively
+build
+Adopt open source, self-
+operate
+Buy the platform, build the
+checks
+Scores are 1 to 5 where 5 favours buying. The arithmetic is less important than forcing the conversation onto
+named criteria; the weights are where the real argument happens, and making them explicit is what turns a
+preference into a decision.
+875</p></section><section id="page-876"><small>Page 876</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Ingestion. Buy for the long tail, build for the few high-volume, high-value paths. Roughly 80 percent of
+connectors are SaaS APIs — Salesforce, Zendesk, Stripe, ad platforms — where the work is not engineering
+but perpetual maintenance of other people&#x27;s API changes, and per-connector vendor pricing on low-volume
+sources is cheap relative to an engineer. The exception is the handful of pipelines that carry most of your
+volume or your tightest latency: high-throughput CDC off your primary transactional database, or clickstream
+at millions of events per minute. There, vendor per-row pricing becomes punitive, the failure modes are yours
+to debug anyway, and a Debezium-to-Kafka-to-Iceberg path you operate is both cheaper and more control‐
+lable. The pattern to reject is building a generic in-house ingestion framework to cover both; you will end up
+maintaining a worse version of a commodity product.
+Orchestration. Almost never build. This is the most consistently regretted build decision in the field: a
+homegrown scheduler starts as 500 lines of cron plus a dependency table and ends as an under-documented
+distributed system with no backfill semantics, no catchup control, no retries with jitter, and one person who
+understands it. Adopt Airflow 3, Dagster or Temporal. The real question is managed versus self-operated, and
+self-operating a mature open-source orchestrator is a reasonable choice at scale because the operational
+burden is well understood and the switching cost of a managed offering built on the same engine is low. What
+you legitimately build on top is the thin layer that generates DAGs from your data product specifications.
+Observability. Split it. Buy the platform — metric storage, anomaly detection, lineage capture, incident
+routing — because that is undifferentiated infrastructure and building a lineage parser for five SQL dialects is
+a multi-year distraction. Build the checks, because the assertions that matter are business assertions:
+settlement totals reconcile to the payment processor within 0.1 percent, no order exists without a customer,
+refunds never exceed the original charge. No vendor knows those. The characteristic failure is buying an
+observability product and using only its generic freshness and volume monitors, which detect the incidents you
+would have noticed anyway and miss the ones that cost money.
+Interview probe. A team proposes building an in-house data quality framework because the vendor tool &quot;does
+not fit our workflow&quot;. How do you evaluate that? Strong answer. I would separate the platform from the asser‐
+tions. If the misfit is in how checks are expressed or where results are routed, that is a thin adapter, not a
+framework. If the misfit is that the vendor cannot express the business rules we need, I would prototype three of
+our hardest real checks in both options and compare. I would also price the build honestly as initial effort plus
+roughly a quarter of that per year in perpetuity, and name which project we are cancelling to fund it, because that
+is the actual trade. Red flag. Candidate argues from tool preference, or accepts &quot;does not fit our workflow&quot;
+without asking which specific requirement fails.
+</p><h3 id="four-reference-architectures-drawn-and-costed-1207">Four reference architectures, drawn and costed</h3><p>
+Interviewers rarely ask &quot;design a data platform&quot; in the abstract. They anchor it: a Series B company, a 3,000-
+person enterprise, a product whose selling point is a live dashboard. The fastest way to sound senior is to have
+four stacks memorised with their operating cost, their team size, and their breaking points, then pick one and
+defend the pick.
+</p><h3 id="stack-1-the-startup-stack-under-1-tb-1-to-3-data-engineers-1208">Stack 1. The startup stack — under 1 TB, 1 to 3 data engineers</h3><p>
+Components: a managed ingestion tool (Fivetran, Airbyte Cloud) pulling SaaS sources and a Postgres replica;
+a cloud warehouse (Snowflake, BigQuery, Redshift Serverless, Databricks SQL); dbt for all transformation; a BI
+tool (Looker, Metabase, Mode); dbt Cloud or GitHub Actions as the scheduler. No orchestrator, no Spark, no
+Kafka, no object-storage table format. Loads are full-refresh or simple incremental; the whole warehouse
+rebuilds in under 30 minutes.
+876</p></section><section id="page-877"><small>Page 877</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Monthly cost order of magnitude: $2k to $10k, and ingestion vendor fees are often the largest line, not
+compute. One engineer can operate it; two or three can also build meaningful analytics on it.
+What makes it appropriate: data volume fits comfortably in a warehouse, all sources have a managed connect‐
+or, and the business question is &quot;what happened last week&quot;, not &quot;what is happening now&quot;. Buying the
+connectors is cheaper than one engineer-month of maintaining them.
+The two things that break first: the ingestion bill goes non-linear when a high-churn table starts syncing mil‐
+lions of rows per month priced per active row; and the dbt DAG hits the scheduler&#x27;s ceiling — a single dbt
+build that once took 12 minutes now takes 90, and there is no way to run only the part that a late source
+needs. That is the signal to move.
+</p><h3 id="stack-2-the-growth-stack-roughly-100-tb-4-to-10-engineers-1209">Stack 2. The growth stack — roughly 100 TB, 4 to 10 engineers</h3><p>
+Object storage as the substrate, Apache Iceberg (or Delta Lake) as the table format, one catalog, Spark 3.5 for
+heavy batch and backfills, a warehouse or query engine (Trino, Databricks SQL, Snowflake with Iceberg
+external tables) for interactive and dbt-managed models, Airflow 3 as the orchestrator, Kafka with Debezium
+for CDC off the operational databases, and exactly one Flink or Structured Streaming job for the first genuine
+freshness requirement.
+877</p></section><section id="page-878"><small>Page 878</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Operational Postgres and
+MySQL
+Debezium CDC connectors
+SaaS sources via managed
+ingestion
+Kafka 4.x on KRaft
+Bronze Iceberg tables on
+object storage
+Airflow 3 orchestrator
+Spark 3.5 batch and
+backfill
+Catalog plus lineage
+plus tests
+Silver Iceberg tables
+Flink job for the
+freshness use case
+dbt models on the query
+engine
+Gold marts
+BI and reverse ETL
+Figure 30.4 — Stack 2. The growth stack — roughly 100 TB, 4 to 10 engineers
+Monthly cost order of magnitude: $30k to $100k, split roughly half compute, a quarter storage plus egress, a
+quarter vendor licences. Four engineers can operate it if they have real on-call discipline; below four, the
+orchestrator and the streaming job become bus-factor-one.
+What makes it appropriate: you have data the warehouse cannot hold economically, more than one consump‐
+tion engine, and at least one team that needs data fresher than a nightly batch. The table format buys you
+ACID commits, time travel for reprocessing, and schema evolution without rewriting files.
+The two things that break first: small files and metadata bloat — a streaming or micro-batch writer produces
+tens of thousands of tiny Parquet files per partition per day, manifest planning goes from milliseconds to tens
+878</p></section><section id="page-879"><small>Page 879</small><p>Chapter 30. Architecture Patterns and Trade-offs
+of seconds, and nobody has scheduled compaction and snapshot expiry; and the orchestrator becomes the
+bottleneck, because everything got hung off one DAG and one Airflow deployment with a scheduler that now
+takes minutes to fill task slots.
+</p><h3 id="stack-3-the-enterprise-stack-petabytes-a-platform-team-1210">Stack 3. The enterprise stack — petabytes, a platform team</h3><p>
+Multiple engines on a shared catalog is the defining property: Spark for batch, Trino or Snowflake for inter‐
+active, Flink for streaming, a feature store and a vector store for ML, all reading the same Iceberg tables
+through one REST catalog with one authorisation model. Around it: a governance layer (classification, PII
+tagging, retention, access requests, audit), a lineage and discovery product, a data quality and contract layer
+that gates publication, cost attribution down to team and job, and a platform team of 15 to 60 that ships the
+paved road while domain teams ship pipelines.
+Monthly cost order of magnitude: $500k to several million. At this scale the interesting number is not the
+total but the fraction: typically 60 to 70 percent compute, and typically 20 to 30 percent of that compute is
+waste that nobody owns.
+What makes it appropriate: more than ten teams write pipelines, regulatory obligations are real, and the cost
+of a wrong number is measured in restatements. You need it when coordination cost exceeds engineering cost.
+The two things that break first: the catalog and the metastore — one REST catalog serving 50k commits a
+day becomes the single point of failure for every engine at once; and cost attribution loses to shared
+clusters, because a multi-tenant Spark or warehouse cluster with no per-query tagging makes chargeback
+unenforceable, so nobody optimises anything.
+</p><h3 id="stack-4-the-real-time-first-stack-freshness-is-the-product-1211">Stack 4. The real-time-first stack — freshness is the product</h3><p>
+Use this only when latency is a feature customers pay for: fraud decisioning, live ops dashboards for
+merchants, personalisation, logistics ETAs. Kafka as the system of record with long retention or tiered storage;
+Flink as the primary compute for enrichment, joins, and windowed aggregation; a serving store built for reads
+(a real-time OLAP engine such as Apache Pinot, ClickHouse, or Apache Druid) behind the product API; Iceberg
+as the durable archive that Flink also writes, so batch reprocessing and correctness audits are possible; a small
+batch tier for daily reconciliation and ML training sets.
+Monthly cost order of magnitude: $50k to $300k at moderate scale, and it is dominated by always-on com‐
+pute plus replication factor 3 storage. Staffing is the real cost: 6 to 15 engineers, and at least three who
+genuinely understand watermarks, state backends, and checkpoint recovery.
+What makes it appropriate: the product breaks if data is an hour old. Nothing else justifies it.
+The two things that break first: state size — a Flink job with a keyed state that grows unbounded because a
+TTL was never set will eventually fail to checkpoint within the timeout, and recovery from a 2 TB RocksDB
+state takes longer than the business tolerates; and schema evolution in the serving store, where adding a
+column means a backfill of a real-time OLAP table while it is serving live traffic.
+879</p></section><section id="page-880"><small>Page 880</small><p>Chapter 30. Architecture Patterns and Trade-offs
+</p><h3 id="the-four-stacks-compared-1212">The four stacks compared</h3><p>
+Dimension Startup Growth Enterprise Real-time-first
+Data volume under 1 TB around 100 TB petabytes 10s of TB hot, PB archive
+Storage warehouse-man‐
+aged
+Iceberg on object
+storage
+Iceberg on object storage,
+shared catalog
+Kafka plus OLAP store plus
+Iceberg archive
+Compute warehouse only Spark plus query
+engine
+Spark, Trino, Flink, ML Flink primary, batch secondary
+Orchestration dbt Cloud or cron Airflow 3 Airflow plus event triggers streaming-native, batch for re‐
+con
+Latency de‐
+livered
+6 to 24 hours 15 minutes to 6
+hours
+mixed by domain 1 to 30 seconds
+Team to oper‐
+ate
+1 to 3 4 to 10 15 to 60 platform plus do‐
+mains
+6 to 15
+Monthly cost $2k to $10k $30k to $100k $500k plus $50k to $300k
+Breaks first ingestion bill, single
+dbt run
+small files, orches‐
+trator
+catalog, cost attribution state size, serving-store evolu‐
+tion
+</p><h3 id="outgrown-or-over-engineered-1213">Outgrown, or over-engineered</h3><p>
+Signals you have outgrown the current architecture: the nightly window is missed more than once a week and
+the fix is always &quot;add memory&quot;; a single failure blocks unrelated domains; backfilling one month takes longer
+than one day; three teams have built the same dimension because discovery does not work; the cost per query
+is rising faster than query volume; and you cannot answer &quot;which pipeline produced this column&quot; without
+asking a person.
+Signals you have over-engineered — the more common failure, and the one interviewers use to separate
+senior from senior-sounding:
+•
+•
+•
+•
+•
+•
+•
+You run Kafka and Flink to move 40 GB per day that no consumer reads more often than hourly.
+Your lakehouse has three table formats because each was adopted by a different team in a different quarter.
+You built a data mesh with four domains and eleven engineers total, so every domain is one person.
+Airflow has 900 DAGs and 700 of them wrap a single dbt model.
+You maintain a Kubernetes-based Spark platform to run jobs whose largest input is 200 GB, which a
+warehouse would have handled with no platform team at all.
+Your medallion architecture has bronze, silver, gold, and platinum, and the platinum layer is a SELECT * of
+gold with two columns renamed.
+You have a service mesh, a feature store, and a vector database, and no data contract on the one table
+finance uses to close the books.
+The honest test: for each component, name the specific failure that would occur if you deleted it. If the answer
+is &quot;we would have to do X manually once a quarter&quot;, delete it.
+880</p></section><section id="page-881"><small>Page 881</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Interview probe. A team proposes replacing their nightly dbt-on-Snowflake pipeline with Kafka plus Flink plus
+Iceberg. How do you evaluate it? Strong answer. Ask which consumer&#x27;s decision changes if data arrives in
+seconds rather than at 6 a.m., and what that decision is worth. Then price the alternative: micro-batch every 15
+minutes on the existing warehouse usually costs one engineer-week and no new operational surface. Streaming is
+justified when the freshness requirement is sub-minute, the volume makes repeated batch scans wasteful, or the
+source is genuinely unbounded. Otherwise it converts a solved problem into an on-call rotation. Red flag. Candid‐
+ate lists streaming benefits generically, never asks who consumes the output, and does not mention the
+operational cost of stateful jobs.
+</p><h3 id="a-migration-playbook-that-repeats-1214">A migration playbook that repeats</h3><p>
+Every data migration worth doing follows the same seven steps. Memorise the sequence; the specifics change,
+the sequence does not.
+1.
+Inventory and prioritise. Enumerate tables, pipelines, dashboards, and consumers. Rank by consumer
+value times query frequency, and identify the dead assets — in most estates 30 to 50 percent of tables have
+had no read in 90 days. Delete those instead of migrating them; it is the highest-leverage hour of the pro‐
+ject.
+2.
+Define the correctness gate up front, in writing. Not &quot;results should match&quot; but a precise predicate: for
+every partition of every migrated table, row counts equal, primary keys identical, and all numeric measures
+within a stated tolerance for a stated number of consecutive days. Agree it with the consuming team before
+writing code, because renegotiating it during cutover is how migrations stall.
+3.
+Build the new path alongside. Never modify the old path. New pipeline, new target namespace, same
+sources.
+4.
+Dual-run and reconcile automatically. Both paths write; a scheduled job compares and publishes the diff.
+5.
+Cut over per unit with a rollback. The unit is a table, a domain, or a dashboard — never &quot;the platform&quot;.
+Flip a routing config, not a code deploy, so rollback is one commit and one minute.
+6.
+Decommission deliberately. Freeze writes, keep the old path readable for one full reporting cycle, revoke
+access, then delete with a dated announcement. Undecommissioned old paths are how you end up paying
+for two platforms for three years.
+7.
+Report one metric leadership can track. &quot;Percent of tier-1 tables served by the new platform, weighted by
+consumer count.&quot; Publish it weekly. A migration with no visible number gets defunded.
+The reconciliation query is the heart of it, and interviewers do ask you to write it.
+-- Dual-run reconciliation for one partition. Fails the gate on any output row.
+WITH legacy AS (
+SELECT order_date, store_id,
+COUNT(*) AS row_count,
+SUM(net_revenue_usd) AS revenue,
+COUNT(DISTINCT order_id) AS distinct_orders
+FROM legacy_warehouse.fct_orders_daily
+WHERE order_date= DATE &#x27;2026-08-31&#x27;
+GROUP BY order_date, store_id
+),
+lakehouse AS (
+SELECT order_date, store_id,
+COUNT(*) AS row_count,
+SUM(net_revenue_usd) AS revenue,
+COUNT(DISTINCT order_id) AS distinct_orders
+FROM iceberg.sales.fct_orders_daily
+WHERE order_date= DATE &#x27;2026-08-31&#x27;
+GROUP BY order_date, store_id
+881</p></section><section id="page-882"><small>Page 882</small><p>Chapter 30. Architecture Patterns and Trade-offs
+)
+SELECT COALESCE(l.store_id, n.store_id) AS store_id,
+l.row_count AS legacy_rows,
+n.row_count AS new_rows,
+l.revenue AS legacy_revenue,
+n.revenue AS new_revenue,
+ABS(COALESCE(l.revenue, 0) - COALESCE(n.revenue, 0))
+/ NULLIF(ABS(l.revenue), 0) AS revenue_rel_diff
+FROM legacy l
+FULL OUTER JOIN lakehouse n
+ON l.order_date= n.order_date AND l.store_id= n.store_id
+WHERE l.store_id IS NULL
+OR n.store_id IS NULL
+OR l.row_count &lt;&gt; n.row_count
+OR ABS(COALESCE(l.revenue, 0) - COALESCE(n.revenue, 0))
+/ NULLIF(ABS(l.revenue), 0) &gt; 0.0001;
+Note the FULL OUTER JOIN: an inner join hides the two failure modes that matter most, rows present only on
+one side.
+</p><h3 id="three-playbooks-in-brief-1215">Three playbooks in brief</h3><p>
+Warehouse to lakehouse. Keep the warehouse as a query engine and move only storage first: land raw and
+silver as Iceberg on object storage, register them in the warehouse as external tables, and leave the gold marts
+native. Migrate the largest and least-queried tables first — they save the most money and carry the least risk.
+The gate is the reconciliation above plus a p95 query-latency budget, because the common failure is not wrong
+numbers but interactive dashboards that got three times slower on external tables. Add compaction and
+snapshot expiry on day one, not after the first incident.
+Batch to streaming for one pipeline. Pick a pipeline whose consumer has a stated sub-minute need. Run the
+streaming job into a separate table for two to four weeks while the batch job stays authoritative. Reconcile on
+completed windows only, comparing streaming output against a batch recomputation of the same window, and
+expect a real residual difference from late events — quantify it and get it accepted rather than chasing zero.
+Cut over the consumer, keep the batch job as a daily corrective rewrite of the last 48 hours, and only then
+consider retiring it.
+One cloud to another. Storage first, compute second, and never both at once. Replicate object storage con‐
+tinuously, stand up the catalog in the target, and run the target&#x27;s compute against replicated data while the
+source stays authoritative. Egress is the budget killer: model it before you commit, because a one-time 500 TB
+transfer plus months of dual-region reads is often the largest single line in the project. Cut over per domain
+with DNS or a connection-string switch, and be explicit that IAM, networking, and secret management take
+longer than the data movement.
+</p><h3 id="strangler-fig-for-pipelines-1216">Strangler fig for pipelines</h3><p>
+The pattern: put a routing layer in front of the consumer, migrate one unit at a time behind it, and let the new
+system grow around the old one until nothing calls the old one. In data the routing layer is usually a view or a
+table alias, which makes it cheap.
+CREATE OR REPLACE VIEW analytics.fct_orders_daily AS
+SELECT * FROM iceberg.sales.fct_orders_daily -- migrated stores
+WHERE store_id IN (SELECT store_id FROM migration.cutover_stores)
+UNION ALL
+SELECT * FROM legacy_warehouse.fct_orders_daily -- everything else
+WHERE store_id NOT IN (SELECT store_id FROM migration.cutover_stores);
+882</p></section><section id="page-883"><small>Page 883</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Consumers never change their query. Cutover is an INSERT into a control table; rollback is a DELETE. Progress
+is COUNT(*) of that table, which is also your leadership metric.
+Big-bang data migrations fail for reasons that are structural, not managerial. The estate is larger than the
+inventory says, because dashboards and notebooks reference tables no catalog knows about. Correctness
+differences are discovered at cutover, when the only options are to proceed with wrong numbers or to roll
+back everything. The freeze on new development that a big bang requires lasts longer than the business will
+tolerate, so features get built on the old platform during the migration, and the target moves. And the rollback
+unit is the entire platform, which means in practice there is no rollback.
+Interview probe. You dual-run and the new pipeline is off by 0.3 percent on revenue. Ship or not? Strong an‐
+swer. Not until it is explained. Attribute the difference before judging it: join it back to the row grain, group the diff
+by dimension and by event lateness, and find the mechanism — timezone boundary, late-arriving CDC, a cur‐
+rency-conversion rate snapshot taken at a different time, or duplicate handling. Small diffs with an understood and
+bounded cause can be accepted with sign-off from the data owner; small diffs with an unknown cause are
+unbounded diffs you have not measured yet. Red flag. Candidate calls 0.3 percent &quot;within tolerance&quot; and moves
+on without proposing an attribution method.
+</p><h3 id="anti-pattern-catalogue-1217">Anti-pattern catalogue</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+The data swamp. Thousands of tables, no catalog, no owner. Fix: mandatory owner and retention
+metadata at table creation, enforced by the catalog; auto-expire anything with zero reads in 90 days after a
+notification window.
+Streaming everything. Kafka and Flink for pipelines whose consumers read once a day. Fix: a written
+freshness SLO per consumer; streaming is only approved where the SLO is sub-minute.
+The bespoke in-house orchestrator. Someone wrote it in 2021 and left. Fix: migrate to Airflow 3, Dagster,
+or Temporal — but with the strangler fig, running new DAGs on the new tool and porting old ones by tier.
+One enormous DAG. 1,400 tasks, one failure blocks everything, and nobody can read it. Fix: split by
+domain and ownership; connect DAGs with datasets or asset-based triggers rather than cross-DAG task de‐
+pendencies.
+Transformation logic in the BI tool. Business rules in LookML, Power BI measures, or a Tableau calcu‐
+lated field. Fix: push the logic into dbt models with tests; the BI tool selects and aggregates, it does not
+define metrics.
+The shared mutable staging table. Two jobs truncate and insert into the same table on different sched‐
+ules. Fix: one writer per table, always; use per-run partitions or Iceberg branches and an atomic swap.
+The pipeline nobody owns. It runs, it fails, someone restarts it. Fix: no production schedule without an
+owning team in the code and a paging route; unowned pipelines get disabled on a published date.
+Premature data mesh. Domain ownership imposed before there is a platform to own things on. Fix: build
+the paved road first; decentralise only when the same team keeps being the bottleneck for changes it does
+not understand.
+The 200-column one big table. Every join pre-materialised, nobody knows which columns are current.
+Fix: model a proper star at the silver layer, expose a narrow, documented wide table for BI performance,
+and delete unread columns using access logs as evidence.
+The nightly full reload that outgrew its window. Started at 20 minutes, now 7 hours and colliding with
+the morning. Fix: incremental by CDC or by a reliable high-watermark column, with a scheduled full
+reconciliation weekly rather than nightly.
+883</p></section><section id="page-884"><small>Page 884</small><p>•
+Chapter 30. Architecture Patterns and Trade-offs
+The fifth copy for a different query language. A team wants Cypher, or SQL over documents, so the data
+gets copied again. Fix: judge on access pattern, not syntax preference. A new store is justified by a latency
+or query-shape requirement the existing engines cannot meet; if it is only ergonomics, add an engine over
+the same Iceberg tables instead of another copy to keep in sync.
+Interview probe. How do you tell an anti-pattern from a deliberate trade-off? Strong answer. By asking whether
+the cost was named at the time and whether an exit exists. A wide denormalised table built for a known dash‐
+board latency budget, with the star schema still maintained underneath and a documented refresh path, is a
+trade-off. The same table with no upstream model, no ownership, and no way to reproduce it is an anti-pattern.
+The distinguishing artefact is a written decision record with the rejected alternatives. Red flag. Candidate labels a
+pattern bad without conditions, for example &quot;denormalisation is always wrong&quot;.
+</p><h3 id="twelve-architecture-questions-1218">Twelve architecture questions</h3><p>
+Q. When would you not use a lakehouse?
+Under a few terabytes with one consumption engine and no ML workload. The table format&#x27;s benefits —
+multi-engine access, cheap storage, open format — cost you maintenance jobs, catalog operations, and query
+planning overhead that a warehouse hides. Buy the warehouse until scale or engine plurality forces the
+change.
+Q. Iceberg or Delta Lake for a greenfield platform in 2026?
+Both are mature and both have broad engine support. Choose Iceberg when you need several independent
+engines against one REST catalog and want the least vendor gravity; choose Delta when your compute is pre‐
+dominantly Databricks and you want the tightest integration. The decision that matters more is having exactly
+one format, and having compaction, snapshot expiry, and orphan-file cleanup scheduled from day one.
+Q. How do you size the first streaming use case?
+Pick one with a real sub-minute consumer, bounded key cardinality, and a batch equivalent to reconcile
+against. Avoid making the first one a stateful multi-stream join with a 30-day window.
+Q. What is the first thing you would fix on a platform you just inherited?
+Establish what is broken and what is unused: read access logs to find dead tables, and failure history to find
+the top three noisy pipelines. Fix ownership and alert routing before touching architecture.
+Q. How do you attribute cost in a multi-tenant platform?
+Tag every job and query with team, pipeline, and environment at submission, enforced by the submission
+wrapper so untagged jobs are rejected. Join tags to the billing export daily and publish per-team spend.
+Attribution without enforcement decays within a quarter.
+Q. What breaks when you move from 10 TB to 1 PB?
+Metadata, not data. Query planning, partition listing, catalog throughput, and orchestrator scheduling all
+become bottlenecks before storage does. Job runtime scales fairly predictably; coordination does not.
+Q. How do you decide between adding an engine and adding a copy of the data?
+Add an engine over the shared tables if the access pattern is expressible in them. Add a copy only when the
+requirement is a latency or index structure the lakehouse cannot serve — point lookups at single-digit
+milliseconds, or vector search. Every copy adds a reconciliation obligation forever.
+Q. Your nightly window is missed twice a week. What is your sequence?
+884</p></section><section id="page-885"><small>Page 885</small><p>Chapter 30. Architecture Patterns and Trade-offs
+Measure the critical path first — usually two or three tasks dominate. Then, in order: make the biggest job
+incremental, remove unnecessary dependencies serialising the DAG, tune partitioning and file sizes, and only
+then buy more compute. Adding compute first hides the design problem and raises the floor of your bill.
+Q. How long should a migration take?
+Scope it so the first tier-1 table is cut over within six weeks and the migration metric moves every week. If the
+first cutover is more than a quarter out, the units are too big.
+Q. What do you keep from the old platform after decommissioning?
+The raw immutable landing data and the schema history, retained per policy. Everything derived is
+reproducible; keeping derived tables &quot;just in case&quot; is how you pay twice indefinitely.
+Q. How do you prevent the next data swamp?
+Make the paved road the cheapest path: a template that gives you a scheduled job, tests, lineage, ownership
+metadata, and alert routing in one command. Governance that is slower than the workaround will be worked
+around.
+Q. What would make you recommend the real-time-first stack?
+A product feature whose value collapses with staleness, plus a team that already runs stateful services on call.
+Absent the second condition, recommend micro-batch and revisit in two quarters.
+</p><h3 id="chapter-30-checklist-1219">Chapter 30 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Know four stacks cold: startup, growth, enterprise, real-time-first — components, team size, monthly cost
+order of magnitude, and the two things that break first in each.
+Pick the smallest architecture that meets the stated requirement, and say out loud what would force the
+move to the next one.
+Over-engineering is the more common failure. For every component, name the concrete failure that occurs
+if you delete it.
+Streaming is justified by a sub-minute consumer SLO, not by volume or fashion.
+Metadata and coordination break before storage does when you scale up an order of magnitude.
+Migration method: inventory and delete dead assets, write the correctness gate first, build alongside, dual-
+run and reconcile, cut over per unit with a one-minute rollback, decommission on a date, publish one
+weekly metric.
+Reconcile with a FULL OUTER JOIN, never an inner join, and attribute every diff to a mechanism before
+accepting it.
+Strangler fig in data is usually a routing view plus a cutover control table; big-bang migrations fail because
+the rollback unit is the whole platform.
+One writer per table, one owner per pipeline, one table format per platform.
+Business logic lives in version-controlled transformation code, not in the BI layer.
+A new data store needs a latency or query-shape justification; a preferred query language is not one.
+Cost attribution requires enforced tagging at submission, or it decays within a quarter.
+885</p></section><footer><a href="../chapter-29-system-design-case-studies-iii-platform-and-ml/">← Previous chapter</a><a href="../chapter-31-machine-learning-and-ai-data-engineering/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

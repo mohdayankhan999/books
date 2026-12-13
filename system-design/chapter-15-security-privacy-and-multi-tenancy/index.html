@@ -1,0 +1,729 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 15. Security, Privacy and Multi-Tenancy</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 15. Security, Privacy and Multi-Tenancy</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=321">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#authentication-mechanisms-and-where-each-belongs-418">Authentication mechanisms, and where each belongs</a><a href="#the-honest-verdict-on-jwt-for-user-sessions-419">The honest verdict on JWT for user sessions</a><a href="#oauth-2-0-and-openid-connect-420">OAuth 2.0 and OpenID Connect</a><a href="#service-to-service-identity-421">Service-to-service identity</a><a href="#authorisation-models-rbac-abac-and-relationship-based-422">Authorisation models: RBAC, ABAC and relationship-based</a><a href="#permission-checks-at-scale-423">Permission checks at scale</a><a href="#session-management-details-that-come-up-424">Session management details that come up</a><a href="#encryption-in-transit-and-at-rest-425">Encryption in transit and at rest</a><a href="#envelope-encryption-426">Envelope encryption</a><a href="#application-level-field-encryption-and-what-it-costs-queries-427">Application-level field encryption and what it costs queries</a><a href="#secrets-management-428">Secrets management</a><a href="#pii-handling-429">PII handling</a><a href="#the-right-to-deletion-430">The right to deletion</a><a href="#audit-logs-431">Audit logs</a><a href="#multi-tenancy-isolation-models-432">Multi-tenancy isolation models</a><a href="#noisy-neighbours-and-quotas-433">Noisy neighbours and quotas</a><a href="#abuse-and-availability-434">Abuse and availability</a></nav></details></aside><article><section id="page-321"><small>Page 321</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+Chapter 15. Security, Privacy and Multi-
+Tenancy
+Interviewers rarely want cryptography from you. They want to know whether you can answer &quot;who is this
+caller, what may they do, and how do you revoke it in five seconds&quot; without hand-waving, at 50k QPS.
+</p><h3 id="authentication-mechanisms-and-where-each-belongs-418">Authentication mechanisms, and where each belongs</h3><p>
+Start with the simplest thing that works: a server-side session. The user posts a password over TLS, you verify
+it against an Argon2id hash, you create a row sessions(session_id, user_id, created_at, expires_at,
+device), and you return Set-Cookie: sid=&lt;128 bits of randomness&gt;; HttpOnly; Secure; SameSite=Lax.
+Every request looks the session up. That is it. For a single product with one backend, this is correct, and it is
+what I would open with.
+What does it cost? One lookup per request. At 50k QPS with sessions in Postgres you have just added 50k QPS
+of point reads to your primary — that is the number at which you move sessions to Redis. Assume 10M con‐
+currently active sessions at 300 bytes each: 3 GB of Redis, comfortably one node with a replica, and a p99
+lookup well under 1 ms in-datacentre. That is a cheap price for the thing you get in exchange: revocation is a
+DEL.
+The step up in complexity is only justified when the session lookup is in the wrong place — a different region,
+a different company, or a machine rather than a person.
+Mechanism Stateful? Revocation Scale cost Where it belongs
+Session id in
+cookie
+Yes, server-side
+store
+Immediate, delete one
+row
+1 read per request, ~3
+GB per 10M sessions
+Browser-facing first-party
+apps. The default.
+Stateless JWT No None until expiry, unless
+you add a denylist
+Zero lookups, but 400–
+1000 bytes on every re‐
+quest
+Short-lived access tokens,
+cross-service claims
+propagation
+Opaque bearer
+token plus intro‐
+spection
+Yes, at the issuer Immediate 1 introspection call per
+request, or per cache
+TTL
+Third-party API access,
+when you must be able to kill
+a token now
+API key Yes, hashed in a
+table
+Immediate 1 cached lookup; keys
+are long-lived so a 60 s
+cache is safe
+Server-to-server for external
+developers, webhooks, CLI
+tools
+Mutual TLS Trust anchored in a
+CA, no per-request
+state
+Certificate lifetime, plus
+CRL or OCSP that
+nobody operates well
+Handshake CPU, ~1–2
+ms extra on cold con‐
+nections
+Internal service-to-service,
+and partner integrations with
+fixed endpoints
+Two properties decide almost every real choice: whether the verifier can reach the issuer cheaply, and how fast
+you must be able to say no.
+321</p></section><section id="page-322"><small>Page 322</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+Interview probe. You are using JWTs. An employee is terminated at 14:02. When does their access actually stop?
+Strong answer. Not at 14:02. Access stops when the current access token expires, so the exposure window
+equals the access-token lifetime — 15 minutes if I chose 15 minutes. I stop the renewal immediately by revoking
+the refresh token, which is stateful. If the requirement is sub-second revocation, I either shorten the access token
+to 60 seconds and accept 15x more refresh traffic, or I put a revocation denylist in front of validation, which
+reintroduces the state I claimed to avoid. Red flag. Candidate says &quot;we just delete the JWT&quot;. You cannot delete a
+bearer token you handed to someone; you can only refuse it, and refusing requires state.
+</p><h3 id="the-honest-verdict-on-jwt-for-user-sessions-419">The honest verdict on JWT for user sessions</h3><p>
+JWT is the most over-applied component in this chapter. Its selling point is real: any service can verify a token
+with a public key and no network call. The cost is that you have issued a signed capability you cannot recall,
+and every mitigation for that gives the state back.
+Do the arithmetic on both sides. A 700-byte JWT sent on every request at 50k QPS is 35 MB/s of inbound
+header traffic and about 2.9 TB/day, versus 60 bytes for a cookie. Signature verification with EdDSA costs
+roughly 20–50 microseconds, negligible. The denylist people add to fix revocation only needs to hold tokens
+that are revoked and not yet expired: at 100k revocations per day spread evenly, with a 15-minute access
+token, the steady-state set is about 1,000 entries — trivially small. The problem is not size. It is that once every
+service must consult the denylist, you have a stateful check on the hot path and have lost the one advantage
+you bought JWT for.
+The pattern to describe is short access token plus refresh token:
+•
+Access token: JWT, 5–15 minutes, sent to APIs, kept out of JavaScript-readable storage where you can
+•
+•
+•
+manage it.
+Refresh token: opaque, high-entropy, stored server-side as a hash, 14–30 days sliding, single-use, sent only
+to the token endpoint.
+Rotation. Every refresh returns a new refresh token and invalidates the old one. Keep a family_id per lo‐
+gin so the whole chain is addressable.
+Reuse detection. If an already-used refresh token arrives again, the family has probably been stolen — the
+attacker and the real client now hold tokens from the same chain, and you cannot tell which is which.
+Revoke the whole family and force re-authentication. Expect false positives from clients that retried over a
+flaky network; if they exceed roughly 0.1% of refreshes, allow a 10-second grace window where the
+immediately-previous token is accepted from the same device fingerprint.
+Where a stateless token genuinely wins: internal claims propagation. Service A authenticates the user once,
+then passes a 60-second, narrowly-audienced token down to B and C so each verifies locally. Fifteen internal
+hops become fifteen local verifications instead of fifteen extra round trips to an auth service. Also mobile
+clients on 200 ms networks, and any verifier that cannot reach your session store — a CDN edge worker, or
+another company.
+Rule of thumb. If the verifier can reach a shared store in under 2 ms, prefer sessions or opaque tokens and keep
+instant revocation. Use stateless tokens when the network makes the lookup expensive, and keep the lifetime
+short enough that you can live with the revocation lag.
+Calibration: mid-level candidates should know JWT is signed, not encrypted, and that you must not put secrets
+in it. Senior candidates are expected to volunteer the revocation cost and refresh rotation unprompted. Staff
+candidates are expected to describe the migration — moving a live fleet from 30-day JWTs to 15-minute ones
+322</p></section><section id="page-323"><small>Page 323</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+without a mass logout, by dual-accepting both lifetimes for one refresh cycle and watching the refresh error
+rate.
+</p><h3 id="oauth-2-0-and-openid-connect-420">OAuth 2.0 and OpenID Connect</h3><p>
+Keep the distinction crisp. OAuth 2.0 is delegated authorisation — an app acting on a resource owner&#x27;s be‐
+half. OpenID Connect is a thin layer on top that adds authentication, an ID token and a userinfo endpoint.
+&quot;Log in with Google&quot; is OIDC. &quot;Let this app post to my calendar&quot; is OAuth.
+One flow to know cold: authorisation code with PKCE. The client generates a random code_verifier of 43–
+128 characters and sends code_challenge = base64url(SHA-256(verifier)) with the authorisation request,
+then presents the verifier when exchanging the code. An attacker who intercepts the one-time code through a
+hijacked redirect cannot redeem it. PKCE is now recommended for every client type, including confidential
+server-side ones.
+User agent Client app Authorisation server Resource API
+create verifier and challenge
+authorise request with challenge
+authenticate and consent
+redirect with one time code
+deliver code
+exchange code and verifier
+access token and refresh token
+request with access token
+verify signature audience and expiry
+resource
+Figure 15.1 — OAuth 2.0 and OpenID Connect
+Two more grants matter. Client credentials is service-to-service with no user present: the service presents its
+client_id plus a secret or a signed assertion and receives a token for its own identity. Refresh token grant
+renews without user interaction. The implicit flow returned the access token in the URL fragment, putting a
+bearer token in browser history, referrers and server logs with no client authentication; it is removed in OAuth
+2.1, along with the resource-owner password grant. If asked, say implicit existed because browsers of 2012
+could not POST cross-origin to the token endpoint, that reason died with CORS, and authorisation code with
+PKCE replaces it.
+Two claims do most of the security work and candidates skip both. Scopes say what the token may do — cal‐
+endar.read, not admin. Audience says who may accept it. Without aud validation, a token minted for the
+low-trust image service is replayable against the payments service: the classic confused deputy. Every resource
+server validates issuer, audience, expiry, signature and scope, and rejects on the first failure.
+323</p></section><section id="page-324"><small>Page 324</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+</p><h3 id="service-to-service-identity-421">Service-to-service identity</h3><p>
+Inside the fleet, do not use shared secrets in environment variables. The expected answer is a cryptographic
+workload identity the platform mints, not a password an engineer pasted into a config map.
+Mutual TLS gives both directions of authentication plus encryption. Each workload gets a certificate whose
+subject is its identity — SPIFFE writes this as spiffe://prod/ns/payments/sa/ledger-writer. A local agent
+or sidecar fetches the certificate and rotates it before expiry. Use 1–24 hour lifetimes and rotate at 50% of
+remaining life. At that point revocation lists stop mattering, because a stolen key is worthless within the hour,
+and CRL and OCSP are infrastructure almost nobody operates reliably. That is the real argument for short-
+lived certificates: it converts a distributed revocation problem into an expiry problem.
+The cost is real. A full TLS 1.3 handshake is one extra round trip plus a signature per connection, so p99 on
+cold connections rises a few milliseconds. Pool connections, keep them long-lived, enable resumption, and for
+a service doing 5k QPS over 100 persistent connections the amortised cost is noise. The operational cost is
+larger: a CA to run, clock skew to tolerate, and a failure mode where certificate distribution breaks and all
+inter-service traffic dies at once. Name that as a single point of failure and give it a mitigation — cache the last
+valid bundle on disk and keep accepting certificates from the previous CA generation.
+The trust boundary is the part to state plainly. At the edge, the gateway validates the external token and
+translates it into an internal identity plus a short-lived, narrowly-audienced internal token; internal services
+never see the customer&#x27;s raw external credential. Zero trust stated practically is three things and no slogans:
+every hop authenticates with mTLS rather than trusting an IP range, the end-user identity travels as a separate
+propagated claim so audit and per-user authorisation still work three hops deep, and authorisation is
+evaluated at the resource owner, not only at the gateway. Network position is evidence, never authority.
+Interview probe. Your gateway already checked that this user may read this order. Why should the order service
+check again? Strong answer. Because the gateway is not the only caller. Batch jobs, the internal admin tool, a
+queue retry and a mis-routed service call all reach the order service, and each is an authorisation bypass if the
+only check is at the edge. The gateway does coarse checks — token valid, scope present, rate limit fine — and
+the service does the object-level check. The cost is a duplicated check on every request; the alternative is that
+one misconfigured route exposes every order.
+</p><h3 id="authorisation-models-rbac-abac-and-relationship-based-422">Authorisation models: RBAC, ABAC and relationship-based</h3><p>
+Mod‐
+el
+Decision input Fits Costs
+RBAC The user&#x27;s roles and the
+resource type
+Internal tools, admin consoles,
+anything under roughly 50 role-
+permission pairs
+Role explosion the moment rules are per-object.
+&quot;Editor of this document&quot; is not a role.
+ABAC Attributes of subject, re‐
+source, action and envir‐
+onment
+Regulated data access, region or
+clearance rules, time-boxed ac‐
+cess
+You cannot answer &quot;who can see this?&quot; without
+evaluating policy against every subject. Policy
+debugging is genuinely hard.
+Re‐
+BAC
+A graph of relationships
+between subjects and ob‐
+jects
+Product sharing models: docu‐
+ments, folders, repos, nested
+teams
+Needs a real system and its own store. Overkill for
+one admin console.
+Most products need RBAC for staff and ReBAC for customer data. Saying that scores better than picking one
+and defending it.
+324</p></section><section id="page-325"><small>Page 325</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+Zanzibar is Google&#x27;s answer for the ReBAC case and the public design that senior candidates are now expected
+to know by name. Everything is a relation tuple:
+document:readme#viewer@user:alice
+document:readme#parent_folder@folder:eng
+folder:eng#viewer@group:eng-team#member
+A namespace config says how relations compose: viewer of a document includes its editor, and includes
+viewer of its parent_folder. The API is deliberately tiny.
+def check(object: str, relation: str, subject: str, at: Zookie | None = None) -&gt; bool: ...
+def check_batch(objects: list[str], relation: str, subject: str) -&gt; dict[str, bool]: ...
+def expand(object: str, relation: str) -&gt; Tree: ...
+It exists because the alternative — every service reimplementing sharing rules over its own tables — produces
+answers that disagree, no central audit, and no way to express &quot;shared with a group that contains a group&quot;. A
+check is a memoised graph traversal; Google reported roughly 3 ms median and about 20 ms at p99, which is
+the number to design around: single-digit milliseconds, not microseconds.
+Consistency versus freshness is where the follow-up lives. Serving checks from a slightly stale snapshot is fast
+and usually harmless — except for the new-enemy problem, which has two shapes. First: Alice removes Bob
+from a folder, then adds a sensitive file. A check evaluated against a pre-removal snapshot lets Bob read the
+new file, because the ACL write and the content write were ordered and the check broke the order. Second:
+Alice removes Bob and adds Carol in one operation; a check that sees those writes out of order briefly grants
+Bob and denies Carol.
+Zanzibar fixes this with globally ordered timestamps and zookies — an opaque consistency token stored
+alongside the content, so a check on that content must be evaluated at or after the timestamp of the last ACL
+write. Do not try to rebuild Spanner in an interview. Say: &quot;ordinary checks are eventually consistent with about
+a 10-second staleness bound; for objects whose ACL changed recently I pin the check to a version token stored
+on the object, so a removal can never be observed after content added behind it.&quot; That answer lands.
+</p><h3 id="permission-checks-at-scale-423">Permission checks at scale</h3><p>
+The list endpoint is the exam question. A user opens a folder of 1,000 items. A per-item remote check at 2 ms,
+serially, is 2 seconds — a failed page. Four ways out, in the order I would introduce them.
+1.
+2.
+3.
+4.
+Batch the check. One check_batch with 1,000 objects. Server-side parallel traversal with a shared memo
+cache collapses 1,000 walks into roughly the cost of 20, because they share the folder and group subtrees.
+One round trip, p99 maybe 30 ms. This usually ends the problem.
+Cache decisions. Cache (subject, relation, object) -&gt; bool in-process with a 10-second TTL. On a
+read-heavy workload at a 95% hit rate you cut authz load 20x. The cost is exactly a 10-second window in
+which a revoked user still gets true; shorten the TTL or publish targeted invalidations for high-value ob‐
+jects.
+Filter, do not check. Ask for the set of object ids the subject may view and intersect it in the query. Fine
+while that set is under roughly 10k ids; beyond that the payload and the IN clause become the bottleneck.
+Denormalise an access list. Store acl(object_id, subject_id) in the same database as the data and
+make listing a join. Reads become one local query with no external hop. The cost lands on writes.
+325</p></section><section id="page-326"><small>Page 326</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+List request for 1000
+items
+Local decision cache
+misses
+Batch check RPC
+hits
+authz unavailable
+Authorisation graph walk Serve cached allows and
+deny the rest
+Render page
+Figure 15.2 — Permission checks at scale
+Now the fan-out. A user shares a folder holding 10,000 documents with a team of 200 people. With a denorm‐
+alised ACL that is $10{,}000 \times 200 = 2$M rows to insert for one click. At 20k inserts per second that is
+100 seconds of write amplification, during which permissions are partially applied and two users see different
+answers. Remove one member and you delete 10,000 rows. This is fan-out on write, with the same trade as a
+timeline: reads get cheap, writes get spiky, and a celebrity object — a folder shared with 50,000 employees —
+becomes a hot key that can saturate one shard.
+The alternative is fan-out on read: store the single tuple folder:eng#viewer@group:eng-team#member and re‐
+solve the group at check time. One row per share, instant permission changes, and the cost moves to every
+read as an extra traversal hop. In practice: keep group indirection in tuples so a membership change is ,
+cache the resolved decisions with a short TTL, and only materialise an ACL for the specific read paths that need
+a database join — usually search indexing, where you cannot filter 10M documents at query time anyway. Say
+out loud that a permission removal then takes up to one cache TTL plus one reindex cycle to be visible, and
+that for a hard-delete-style requirement you invalidate by object rather than waiting.
+One more decision: when the authorisation service is down, do you fail open or closed? Fail closed, and serve
+stale-but-positive cached decisions for up to 60 seconds so existing users keep working while new grants stall.
+Fail open is defensible only for read-only, non-sensitive resources, and if you say it, say the blast radius you ac‐
+cepted.
+326</p></section><section id="page-327"><small>Page 327</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+</p><h3 id="session-management-details-that-come-up-424">Session management details that come up</h3><p>
+•
+Logout everywhere. With server-side sessions, delete all rows for the user. With JWTs, you need a ses‐
+sions_min_issued_at per user: bump it, and every access token issued earlier fails validation. That is one
+small stateful check, which is the honest price of stateless tokens. Either way, revoke all refresh-token fam‐
+ilies.
+•
+•
+Device lists. Make the session row first-class: device_name, user_agent, ip_city, created_at,
+last_seen_at, current. Update last_seen_at at most once per 60 seconds per session to avoid turning a
+read-heavy path into 50k writes per second. Users expect to revoke one device without disturbing the
+others, which is another reason not to keep the whole session in a token.
+Step-up auth. Sensitive actions — changing email, adding a payout account, exporting all data — require
+a fresh factor even inside a valid session. Record auth_time and the factors used in the session or the ID
+token, and require auth_time within 5 minutes plus a second factor for that action class. OIDC exposes
+this as the acr and amr claims with max_age on the request.
+In practice. Most real incidents in this area are not broken crypto. They are an object-level check missing on one
+endpoint, a token whose audience was never validated, or a permission cache with a 5-minute TTL that kept a
+fired contractor&#x27;s access alive for 5 minutes. Interviewers know this, which is why they probe revocation timing
+and per-object checks rather than asking you to name a cipher.
+</p><h3 id="encryption-in-transit-and-at-rest-425">Encryption in transit and at rest</h3><p>
+Start with the simplest thing that works: TLS 1.3 on every hop, and whole-disk or whole-volume encryption on
+every store. That is one config flag per component and near-zero engineering cost. Say it in the first ten
+seconds so the interviewer can stop asking and move to the parts that actually differ between candidates.
+Then be precise about what each layer buys.
+In transit means TLS terminating as late as possible. Public traffic terminates at the edge; the question is what
+happens behind it. Plaintext inside the VPC is still common and defensible for a startup. Re-encrypting internal
+hops — mutual TLS between services — costs roughly 1 to 2 ms of extra p99 on a short-lived connection and a
+certificate-issuance system you now have to run, and buys you protection against a compromised host sniffing
+a neighbour&#x27;s traffic plus cryptographic service identity. At senior level, say &quot;mTLS via the service mesh,
+certificates with a 24-hour lifetime, rotated automatically&quot; and note the cost: when the certificate authority is
+down, nothing new can start, so you need certificates long-lived enough to ride out a 30-minute CA outage.
+At rest is where candidates overclaim. Transparent disk or volume encryption protects against exactly one
+threat: someone obtaining the physical media, or a decommissioned disk, or a snapshot copied to an account
+that lacks the key. It protects against nothing else. It does not protect against a compromised application, SQL
+injection, a stolen database credential, an over-broad IAM role, a curious operator with a psql prompt, or a
+leaked backup that ships with its key. Those attackers read through the encryption layer because the process is
+authorised to decrypt.
+327</p></section><section id="page-328"><small>Page 328</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+Layer Threat it stops Threat it does not stop Cost
+TLS in transit Network sniffing, on-path tamper‐
+Anything at either endpoint ~1 ms, cert lifecycle
+ing
+Volume or disk encryption Lost disks, stolen snapshots App compromise, stolen creden‐
+tials, insider with query access
+~0, one flag
+Database or tablespace en‐
+cryption managed by a KMS
+Snapshot theft, key revoked cent‐
+rally
+Same as above Small, KMS calls on
+mount
+Application-level field encryp‐
+tion
+Insider with SQL access, injection
+dumping the table, log leakage
+Compromise of the service that
+holds the key
+Loss of indexes,
+range queries, joins
+Client-side encryption where
+only the user holds the key
+Provider compromise entirely Server-side search, dedup, recov‐
+ery when the user loses the key
+Product features
+</p><h3 id="envelope-encryption-426">Envelope encryption</h3><p>
+Do not call a key management service once per record. A managed KMS gives you on the order of 10,000 to
+50,000 cryptographic operations per second per account per region, with 5 to 20 ms latency per call. At
+50,000 writes per second you would blow the quota and add 10 ms to every write.
+Envelope encryption fixes this. The KMS holds a key encryption key that never leaves its hardware boundary.
+Your service asks it once for a data encryption key: the KMS returns the key in plaintext plus the same key
+wrapped under the KEK. You encrypt records with AES-256-GCM locally — around 1 to 2 GB/s per core with
+AES-NI, so a 500-byte record costs under a microsecond — store the wrapped key next to the ciphertext, and
+cache the plaintext key in memory for, say, 5 minutes. At 50,000 writes per second with a 5-minute cache and
+200 pods, that is 200 KMS calls per 5 minutes, about 0.7 per second, four orders of magnitude below the
+quota. The cost you pay: a plaintext key sits in process memory for up to 5 minutes, so a heap dump or a
+memory-disclosure bug leaks it. Shorter cache means more KMS dependency; state the number you chose and
+why.
+Granularity is the interesting choice. One data key per table is simplest. One data key per tenant gives you a
+per-tenant kill switch and lets a tenant&#x27;s key live in their own KMS account if the contract demands it. One
+data key per user is the enabling move for deletion, discussed below: 200 million users at roughly 100 bytes of
+key row each is 20 GB of key material, which fits comfortably in a single replicated store and can serve 100k
+lookups per second from cache.
+Rotation without re-encrypting everything. Rotate the KEK, not the data keys. Every stored record already
+carries its wrapped DEK and a key version; the KMS keeps old KEK versions available for unwrap while new
+DEKs are wrapped under the new version. Rotating a KEK is an operation regardless of whether you hold
+10 GB or 10 PB. Re-encryption of the actual data then happens lazily — on next write, or by a background
+sweeper at whatever rate your write budget allows. If you must fully re-encrypt 500 TB and you can spare 200
+MB/s of background throughput, that is about 29 days. Plan the rotation cadence around that number, not
+around a compliance slide.
+Interview probe. Your database volumes are encrypted. An attacker gets a valid application credential and runs
+SELECT * FROM users. What did the encryption buy you? Strong answer. Nothing for that attack. Volume encryp‐
+tion only defends stolen media and snapshots. To defend that scenario I need field-level encryption on the
+sensitive columns with the key held by a narrower service, or tokenisation so the table never holds the value, plus
+per-query access logging so the dump is detected. I would also scope the credential to a read-only role with a row
+filter and a 1-hour TTL. Red flag. Candidate says &quot;the data is encrypted at rest so PII is safe&quot;, and cannot name
+the threat model.
+328</p></section><section id="page-329"><small>Page 329</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+</p><h3 id="application-level-field-encryption-and-what-it-costs-queries-427">Application-level field encryption and what it costs queries</h3><p>
+Encrypting ssn or dob in the application means the database sees random bytes. Randomised AES-GCM
+destroys equality lookups, ordering, LIKE, and joins on that column. Your options, each with a price:
+•
+•
+•
+Deterministic encryption (same plaintext to same ciphertext) restores equality and grouping, and leaks
+the frequency distribution. For a low-cardinality field like country, frequency analysis recovers the values
+almost immediately, so use it only on high-cardinality identifiers.
+A blind index: store HMAC-SHA256(pepper, normalise(value)) truncated to 8 bytes in an indexed
+column. Exact-match lookup works, ordering does not. Truncation gives deliberate collisions — 8 bytes
+over 100 million rows means a handful of false positives you filter after decrypting, which is fine and
+slightly blunts frequency analysis.
+No index at all. A range query over an encrypted column becomes a full scan plus decrypt. Over 20 million
+rows at 0.5 µs of AES per row that is 10 seconds of CPU before I/O; the honest answer is that you move
+that query to a separate purpose-built path or you do not offer it.
+Say this out loud: field encryption is not free, it is paid for in query flexibility, and you apply it to the 3 to 8
+columns that matter rather than to the whole schema.
+</p><h3 id="secrets-management-428">Secrets management</h3><p>
+A secret store holds credentials the application needs at runtime and that a human should never see: database
+passwords, third-party API keys, signing keys, TLS private keys. It gives you central revocation, an audit trail of
+who read what, versioning, and per-workload access policy. Hashicorp Vault, AWS Secrets Manager and cloud-
+native equivalents all do this; naming one is enough.
+The senior answer moves past static secrets. Dynamic credentials: the service authenticates with its workload
+identity, the secret store creates a database user on demand with a 1-hour lease and the exact grants needed,
+and revokes it at expiry. A leaked credential is then worth at most an hour, and every credential is attributable
+to one pod. The cost is a hard dependency on the store during pod startup and lease renewal, so you cache the
+lease, renew at 50 percent of TTL, and decide what happens on renewal failure — usually keep serving on the
+existing credential and alarm, rather than fail closed and take an outage.
+For secrets that cannot be dynamic (a payment provider API key), rotate on a schedule — 90 days is the
+common compliance answer — using two active slots. Write the new secret as version N+1, let both N and
+N+1 be valid at the provider for an overlap window of 24 hours, deploy, then retire N. Single-slot rotation is
+the classic self-inflicted outage: the moment you rotate, every in-flight process still holding the old value starts
+failing.
+Two anti-patterns to name explicitly:
+•
+•
+Secrets in environment variables. They appear in /proc/PID/environ, in docker inspect, in crash
+dumps, in the output of a debug endpoint that prints config, and they are inherited by every child process
+including the shell that a support engineer opens. They also cannot be rotated without a restart. Prefer a
+mounted file with mode 0400 that the sidecar refreshes, or an SDK call at startup.
+Secrets baked into images. A deleted file in a later layer is still present in the layer history, so docker
+history and a registry pull recover it. Worse, images are copied to every node and often to a public-ish
+internal registry. The same applies to secrets in Git: rotating is mandatory once committed, because history
+is forever.
+329</p></section><section id="page-330"><small>Page 330</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+In practice. The most common real breach path in incident write-ups is not cryptography, it is a long-lived
+credential in a repository, a CI log, or a Slack message. Design so that no credential lives longer than a day and no
+human ever needs to read one.
+</p><h3 id="pii-handling-429">PII handling</h3><p>
+Classify first. You cannot protect what you have not labelled. Three or four tiers is enough for an interview:
+public, internal, confidential, and restricted (PII, payment data, health data, credentials). Put the tier in the
+schema registry or the column comment, and make the tier drive policy mechanically — restricted columns get
+field encryption, are excluded from the analytics replica unless pseudonymised, and are never logged. Manual
+policy applied by memory fails within one sprint.
+Minimise. The cheapest privacy control is not collecting the field. The second cheapest is a shorter retention:
+raw request logs at 30 days instead of 2 years cuts both breach surface and cost, and if you keep 1 TB/day of
+logs, 30-day retention at roughly $0.023 per GB-month is about $700/month against $16,000/month for two
+years.
+Tokenise. The vault pattern moves the sensitive value out of your main system entirely. A small, hardened
+token service stores the value encrypted, keyed by an opaque random token; everything else — order service,
+search index, data warehouse, logs — carries only the token. This is how card data is kept out of PCI scope:
+200 services see tok_9f3a…, one service sees the card number. The cost is a network hop and a hard depend‐
+ency whenever you genuinely need the value, and you must decide the token format: fully random is safest,
+format-preserving keeps legacy schemas working but leaks length and checksum structure.
+Pseudonymised analytics. Analysts almost never need the identity, they need a stable join key. Replace
+user_id and email with HMAC(analytics_pepper, user_id) on the way into the warehouse, and keep the
+pepper out of the warehouse account. Be honest about the limit: pseudonymised is not anonymous. A table
+with birth date, postcode and gender re-identifies a large fraction of a population, so also drop or bucket the
+quasi-identifiers — age to 5-year bands, location to city.
+Log access to sensitive reads. Every read of a restricted field by a human or an internal tool emits an audit
+record with actor, subject, purpose and justification. This is the control that catches the employee looking up a
+celebrity&#x27;s account, and no encryption scheme substitutes for it.
+</p><h3 id="the-right-to-deletion-430">The right to deletion</h3><p>
+This is the hardest privacy question asked in system design rounds, because a correct answer collides with
+everything else in the book: immutable logs, replicas, backups, caches and derived indexes. GDPR gives you
+one month to comply (extendable to three); CCPA gives 45 days. Set an internal SLA of 7 days so you have
+room.
+The naive answer, DELETE FROM users WHERE id = ?, misses at least six places the data still lives.
+330</p></section><section id="page-331"><small>Page 331</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+Where the data still is Why the delete missed it Practical answer
+Immutable event log or
+Kafka topic
+Append-only by design; rewriting history
+breaks consumers and offsets
+Crypto-shredding, or a tombstone plus log
+compaction on a keyed topic
+Read replicas and cross-
+region copies
+Replication is asynchronous and a region may
+be lagging or partitioned
+Deletion is a replicated write; a verification job re-
+checks each region
+Backups and snapshots Immutable by design, often under legal hold or
+object lock
+Crypto-shredding; otherwise expire naturally and
+record the residual window
+Caches and CDN TTL-based, keyed by URL or object id Explicit purge by key, plus TTL as the backstop
+Search index and derived
+aggregates
+Built by a separate pipeline with its own lag Delete event on the same pipeline; rebuild
+aggregates without the user
+Data warehouse and ML
+training sets
+Copied months ago, possibly into model
+weights
+Delete from tables; for models, document
+retraining cadence honestly
+Crypto-shredding is the answer that makes the immutable parts tractable. If every user&#x27;s personal fields were
+encrypted under a per-user data key, then destroying that one key row renders every copy of that ciphertext —
+in the event log, in last quarter&#x27;s snapshot, in the offsite backup under legal hold, in a replica you forgot about
+— permanently unreadable. Deleting 100 bytes achieves what re-writing 500 TB could not. Costs, and you
+must state them: you need the per-user key indirection from day one, retrofitting it means re-encrypting the
+corpus; a key row deleted by mistake is unrecoverable data loss, so key deletion needs its own two-person
+control and a soft-delete window of, say, 72 hours; and regulators are not unanimous that ciphertext-without-
+key counts as erased, though the position is widely accepted and it is the standard interview answer.
+Tombstone and compaction handles the streaming layer. On a Kafka topic keyed by user id with
+cleanup.policy=compact, producing a null-valued record for that key causes the log cleaner to drop all prior
+records for it. It is asynchronous: with a 24-hour delete.retention.ms and compaction triggered by dirty-ra‐
+tio, physical removal typically lands within a day or two, not within seconds. Unkeyed topics cannot be
+compacted — that is precisely why crypto-shredding exists.
+Deletion propagation with verification. Model the erasure as a saga, not a single call. A deletion request
+becomes a durable record with a per-system checklist; a fan-out publishes UserDeletionRequested to every
+owning service; each service acknowledges idempotently; a verification job then runs independently a few
+days later and searches for the subject id across systems, reporting any residue as a paging alert. Without the
+verifier, the first time you learn a service was missed is during a regulator&#x27;s audit or a subject access request
+that returns data you swore was gone.
+331</p></section><section id="page-332"><small>Page 332</small><p>Primary store tombstone Deletion request
+accepted
+Durable erasure record
+with per system
+checklist
+Publish user deletion
+event
+Destroy per user data
+key
+Search index and
+aggregates
+Cache and CDN purge by
+key
+Warehouse and
+pseudonymised tables
+Event log backups and
+snapshots unreadable
+Verification job scans
+for residue
+Close request or page on
+residue
+Figure 15.3 — The right to deletion
+332</p></section><section id="page-333"><small>Page 333</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+Two related constraints come up in the same breath. Data residency: if EU personal data must stay in the EU,
+region becomes part of the partition key and of routing, not an afterthought. The practical design is regional
+cells with a global, non-personal routing directory mapping user id to home region, and strictly no cross-region
+replication of restricted tables. The cost is real: a user travelling to Singapore pays 160 ms of round-trip
+latency to Frankfurt, global secondary indexes over personal data become impossible, and every analytics
+query becomes federated or region-local. Consent as data: consent is a first-class, versioned, timestamped
+record — purpose, scope, consent text version, source — that every pipeline reads before processing, with the
+default being deny. Consent must also be revocable, and revocation triggers the same propagation machinery
+as deletion for the affected purpose.
+Interview probe. Your architecture is built on an immutable event log as the source of truth. A user exercises their
+right to erasure. What do you do? Strong answer. I do not rewrite the log. Personal fields in events are encrypted
+under a per-user data key held in a key service, so erasure means destroying that key — every copy of that
+ciphertext in the log, in replicas and in backups becomes unreadable in one operation. For the keyed topics that
+carry the user id I also produce a tombstone so compaction removes the records, I fan out deletes to search,
+caches, aggregates and the warehouse through a saga with idempotent acknowledgements, and a verification job
+re-scans days later and pages if residue remains. Non-personal facts like &quot;an order of 3 items shipped&quot; stay,
+because they are no longer linked to an identifiable person. Red flag. Candidate promises to rewrite or delete
+from the immutable log and from all historical backups, without noticing that this invalidates consumer offsets and
+breaks point-in-time restore.
+</p><h3 id="audit-logs-431">Audit logs</h3><p>
+Record, for every security-relevant action: timestamp with source, actor identity including the human behind
+any assumed role, the tenant, the action, the target resource, the outcome, the request id, and the source IP or
+workload identity. Do not record the sensitive value itself — an audit log that contains the PII it is auditing is
+now the biggest liability in the estate.
+Storage is append-only. In practice that means a separate account or project with write-only credentials for
+producers, object lock or WORM retention on the bucket, and no delete permission for anyone in the opera‐
+tional path. Tamper evidence is a hash chain: each record includes the hash of the previous record, and every
+hour you publish the chain head to a store in a different trust boundary. Cheap and enough — an attacker who
+alters a record cannot reproduce a matching head that you already published elsewhere. Full external
+notarisation or a blockchain is overkill and safe to skip.
+Size it: 1,000 audit events per second at 500 bytes is 500 KB/s, 43 GB/day, 15.8 TB/year. Hot searchable
+storage for 90 days and cold object storage for 7 years puts the cold tier near $360/month at $0.023 per GB-
+month, which is a rounding error against the compliance requirement. Retention is not &quot;forever&quot; — say the
+number, and say that audit records themselves are usually exempt from erasure requests under a legal-
+obligation basis.
+</p><h3 id="multi-tenancy-isolation-models-432">Multi-tenancy isolation models</h3><p>
+Start pooled. A tenant_id column on every table, present in every index as the leading column, and enforced
+in one place — a repository layer or a database row-level security policy driven by a session variable — is the
+cheapest thing that works, and it is what most SaaS runs on.
+333</p></section><section id="page-334"><small>Page 334</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+Model Cost per tenant at 5,000
+tenants
+Isolation strength Migration and ops bur‐
+den
+Noisy neighbour
+risk
+Shared
+everything, ten‐
+ant_id column
+Lowest; one 8-node fleet
+serves all, roughly $2 to $10
+per tenant per month
+Weakest; one missing
+predicate leaks across
+tenants
+Easiest; one schema,
+one migration, minutes
+Highest; one ten‐
+ant&#x27;s scan degrades
+everyone
+Shared database,
+schema per ten‐
+ant
+Low to moderate; thou‐
+sands of schemas strain the
+catalogue and connection
+pools
+Moderate; grants are per
+schema, hard to leak ac‐
+cidentally
+5,000 migrations per re‐
+lease, hours, with par‐
+tial-failure states
+High; same buffer
+pool and CPU
+Database per ten‐
+ant
+Moderate to high; at $50/
+month minimum per in‐
+stance, 5,000 tenants is
+$250k/month
+Strong; separate creden‐
+tials, separate backups,
+per-tenant restore
+Heavy; a fleet orches‐
+trator, schema drift, per-
+tenant upgrade win‐
+dows
+Low within the data‐
+base, still shared
+network and app tier
+Full stack per ten‐
+ant
+Highest; typically only viable
+above roughly $100k annual
+contract value
+Strongest; separate ac‐
+counts, keys, blast
+radius of one
+Heaviest; deploy
+pipeline multiplied, per-
+tenant on-call reality
+Effectively none
+The pragmatic answer for almost every real system is a hybrid: pooled by default, with the ability to promote
+a tenant to a dedicated shard. Keep a tenant-to-shard routing table so promotion is a data migration plus a
+routing flip rather than a rewrite. If your largest tenant is 100 times the median — normal in B2B, where the
+top 1 percent of tenants often generate 50 percent of load — promotion is not optional, it is the only way to
+keep the pool&#x27;s p99 usable.
+334</p></section><section id="page-335"><small>Page 335</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+New tenant onboards
+Contract demands
+dedicated database
+yes
+no
+Siloed database per
+tenant
+Tenant above 5
+percent of fleet
+load
+yes
+no
+Own credentials own
+backups own upgrade
+window
+Dedicated shard inside
+pooled fleet
+Pooled tables keyed by
+tenant id
+Per tenant quotas and
+enforced tenant
+predicate
+Figure 15.4 — Multi-tenancy isolation models
+Rule of thumb. Choose pooled unless a specific requirement forbids it — a contractual isolation clause, a
+residency rule, a per-tenant encryption key held by the customer, or a tenant large enough to be its own workload.
+Then keep the escape hatch, because you will need it for your third-largest customer.
+</p><h3 id="noisy-neighbours-and-quotas-433">Noisy neighbours and quotas</h3><p>
+In a pooled system, isolation is not only about who can read what, it is about who can consume what. Every
+tenant needs three limits, and they are different mechanisms:
+•
+•
+Rate limit: a token bucket per tenant per endpoint. Sizing example — a tenant on the standard plan gets
+100 requests per second sustained with a burst of 500, enforced at the gateway with a shared counter
+store. Reject with 429 and a Retry-After.
+Concurrency cap: bound in-flight work, because rate limits do not stop 50 slow reports from monopolising
+the pool. By Little&#x27;s law, 40 concurrent slots at a 200 ms mean service time supports 200 requests per
+335</p></section><section id="page-336"><small>Page 336</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+second; if a tenant&#x27;s queries slow to 2 seconds, the cap converts that into their own queueing rather than
+•
+everyone&#x27;s timeout.
+Resource quota: rows, storage, connections, export size. A per-tenant statement timeout of 5 seconds and
+a row-scan limit is the single highest-value control against the accidental full-table scan.
+Fair queueing goes one step further. Instead of one FIFO queue that a bulk-importing tenant fills with 200,000
+messages, run a per-tenant queue with weighted or deficit round-robin dispatch. The head-of-line blocking
+disappears; the cost is more queues to manage and a scheduler that must handle 5,000 mostly-empty queues
+efficiently. For asynchronous work, this and a per-tenant concurrency cap are what stop a single onboarding
+job from adding an hour of lag to everyone&#x27;s exports.
+Usage metering serves two purposes at once, which is why it is worth building properly: it is the billing feed,
+and it is the protection signal. The same per-tenant counters that produce an invoice drive the quota check and
+the anomaly alert when a tenant&#x27;s write rate goes up 40 times in ten minutes — which is usually a bug in their
+integration, occasionally a compromised key.
+Interview probe. One tenant runs an unbounded report and your p99 across all tenants goes from 120 ms to 4
+seconds. What did you get wrong, and what do you change? Strong answer. I had no concurrency isolation, so
+one tenant&#x27;s slow queries consumed the shared connection pool and thread pool. Immediate mitigation is a per-
+tenant concurrency cap and a statement timeout, plus load shedding on the expensive endpoint. Structurally I
+move reporting to a separate pool reading from a replica so analytical work cannot touch the transactional pool,
+add per-tenant queues with fair dispatch for async work, and set an alert on per-tenant resource share so I see
+the 100x tenant before the pager does. Red flag. Candidate answers only &quot;add more replicas&quot;. Capacity hides the
+problem until the next tenant does it, and it does nothing about head-of-line blocking.
+</p><h3 id="abuse-and-availability-434">Abuse and availability</h3><p>
+Keep this layer defensive and coarse; interviewers want to see that you thought about it, not an offensive play‐
+book.
+Rate limiting for abuse differs from rate limiting for capacity: the limiting key is the thing the attacker cannot
+cheaply rotate. Per-account is easy to enforce and easy to evade with many accounts; per-IP breaks under
+carrier NAT, where thousands of legitimate users share an address; the practical answer is a layered set of
+counters — per account, per IP, per IP prefix, per device — with the strictest limits on the endpoints that
+matter (login, password reset, signup, payment) and generous limits elsewhere.
+Credential stuffing is the dominant real attack: attackers replay breached password lists at low volume per
+account, so per-account lockout barely fires. The design-level answers are checking submitted passwords
+against a breached-credential set at registration and login, scoring each attempt on device and network
+reputation, requiring step-up verification above a risk threshold rather than blocking outright, and requiring a
+second factor for high-value actions. Notice that this is a risk-scoring pipeline, not a boolean: it needs a feature
+store, a decision service in the login path with a strict 50 ms budget and a fail-open default, and an offline
+label loop from confirmed account takeovers.
+Bot detection at design level: cheap signals first (request shape, TLS fingerprint consistency, timing), a
+challenge second, a hard block last, and always an allowlist path for legitimate automation such as your
+customers&#x27; API integrations. Every one of these has a false-positive cost — a blocked real user who churns —
+so the escalation order matters more than the individual signal.
+DDoS posture, briefly and honestly: volumetric layer 3 and 4 attacks are absorbed by an anycast edge and a
+scrubbing provider, because a 500 Gbps flood is not something your origin can be sized for. Layer 7 floods are
+handled at the edge with per-key rate limits, caching of anonymous responses, and connection limits, with the
+336</p></section><section id="page-337"><small>Page 337</small><p>Chapter 15. Security, Privacy and Multi-Tenancy
+origin protected by a small allowlist of edge address ranges so nobody bypasses the edge by resolving your
+origin directly. Inside the system, the controls are the same ones used for overload generally: bounded queues,
+load shedding of low-priority traffic first, circuit breakers so a saturated dependency does not consume all
+threads, and a static degraded response you can serve when everything else is failing. State the trade-off: the
+edge is now a single point of failure for availability and adds 5 to 15 ms to every request, and a misconfigured
+rule there takes down the whole product faster than any attacker could.
+337</p></section><footer><a href="../chapter-14-reliability-resilience-and-operations/">← Previous chapter</a><a href="../chapter-16-service-topology-and-api-design/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

@@ -1,0 +1,1066 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 3. How Language Models Work, Enough to Debug Them</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI Forward Deployed Engineer · All chapters</a><h1>Chapter 3. How Language Models Work, Enough to Debug Them</h1><a href="../../The-AI-Forward-Deployed-Engineer-Interview-Guide.pdf#page=84">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#tokens-the-layer-where-most-production-bugs-actually-live-95">Tokens: the layer where most production bugs actually live</a><a href="#a-worked-example-96">A worked example</a><a href="#why-the-model-cannot-count-characters-or-reverse-a-string-97">Why the model cannot count characters or reverse a string</a><a href="#practical-consequences-98">Practical consequences</a><a href="#embeddings-geometry-not-meaning-99">Embeddings: geometry, not meaning</a><a href="#the-transformer-at-the-depth-an-fde-must-be-able-to-explain-it-100">The transformer, at the depth an FDE must be able to explain it</a><a href="#autoregressive-generation-and-the-sampling-knobs-101">Autoregressive generation and the sampling knobs</a><a href="#why-a-seed-does-not-guarantee-determinism-102">Why a seed does not guarantee determinism</a><a href="#the-kv-cache-ttft-and-tokens-per-second-103">The KV cache, TTFT and tokens per second</a><a href="#the-context-window-and-why-long-context-is-not-retrieval-104">The context window and why long context is not retrieval</a><a href="#from-corpus-to-assistant-what-each-training-stage-changes-105">From corpus to assistant: what each training stage changes</a><a href="#preference-optimisation-without-hand-waving-106">Preference optimisation without hand-waving</a><a href="#rlhf-and-the-reward-model-idea-107">RLHF and the reward-model idea</a><a href="#direct-preference-optimisation-108">Direct preference optimisation</a><a href="#reinforcement-learning-against-verifiable-rewards-109">Reinforcement learning against verifiable rewards</a><a href="#reasoning-models-and-extended-thinking-110">Reasoning models and extended thinking</a><a href="#the-failure-taxonomy-an-fde-must-be-able-to-name-111">The failure taxonomy an FDE must be able to name</a><a href="#non-determinism-in-practice-112">Non-determinism in practice</a><a href="#what-models-cannot-do-that-customers-assume-they-can-113">What models cannot do that customers assume they can</a><a href="#choosing-a-model-is-an-engineering-decision-not-a-preference-114">Choosing a model is an engineering decision, not a preference</a><a href="#talk-in-model-classes-not-version-numbers-115">Talk in model classes, not version numbers</a><a href="#cascades-and-routing-116">Cascades and routing</a><a href="#open-weights-and-self-hosting-117">Open weights and self-hosting</a><a href="#reading-benchmarks-critically-118">Reading benchmarks critically</a><a href="#building-your-own-model-comparison-119">Building your own model comparison</a><a href="#deprecations-and-upgrades-will-happen-mid-deployment-120">Deprecations and upgrades will happen mid-deployment</a><a href="#multimodal-practically-121">Multimodal, practically</a><a href="#chapter-3-checklist-122">Chapter 3 checklist</a></nav></details></aside><article><section id="page-84"><small>Page 84</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Chapter 3. How Language Models Work,
+Enough to Debug Them
+You will never be asked to train a model in an FDE loop. You will constantly be asked why one behaved the
+way it did in front of a customer, and whether the fix belongs in the prompt, the retrieval layer, the serving
+config or the product. This chapter gives you the mechanical model needed to answer that: tokens, embed‐
+dings, attention, sampling, caching and the context window, each tied to the production symptom it produces.
+Interviewers grade this section hard because it separates people who have shipped LLM systems from people
+who have called an API. The tell is specificity — a strong candidate names the layer where a bug lives before
+proposing a fix.
+</p><h3 id="tokens-the-layer-where-most-production-bugs-actually-live-95">Tokens: the layer where most production bugs actually live</h3><p>
+A model does not see text. It sees a sequence of integers drawn from a fixed vocabulary, typically tens to
+hundreds of thousands of entries. The mapping is produced by a tokeniser, almost always a byte-pair encod‐
+ing (BPE) variant or a close cousin such as unigram SentencePiece.
+BPE is built by a greedy merge procedure over a training corpus. Start with the raw bytes as the vocabulary.
+Count adjacent pairs, merge the most frequent pair into a new symbol, repeat until you hit the target
+vocabulary size. The result is that common English words become single tokens, common suffixes and prefixes
+become tokens, and anything rare falls back to short fragments or individual bytes. That is the whole idea, and
+nearly every surprising tokenisation behaviour follows from it: frequency in the tokeniser&#x27;s training corpus
+determines how cheaply your text encodes.
+</p><h3 id="a-worked-example-96">A worked example</h3><p>
+Take this string, which is the sort of thing that appears a hundred thousand times in an invoice-processing
+pipeline:
+Total: $1,234,567.89 due 2026-03-14
+That is 35 characters. Under a typical modern BPE vocabulary it segments roughly like this — the exact split
+differs per tokeniser, so treat the shape, not the count, as the lesson:
+&quot;Total&quot; | &quot;:&quot; | &quot; $&quot; | &quot;1&quot; | &quot;,&quot; | &quot;234&quot; | &quot;,&quot; | &quot;567&quot; | &quot;.&quot; | &quot;89&quot; | &quot; due&quot; | &quot; &quot; | &quot;202&quot; | &quot;6&quot; | &quot;-&quot;
+| &quot;03&quot; | &quot;-&quot; | &quot;14&quot;
+Roughly 18 tokens for 35 characters: under 2 characters per token, against the ~4 characters per token you
+get for ordinary English prose. The digits are the problem. Numbers get chopped into arbitrary groups that do
+not respect place value, and the same numeric quantity can tokenise differently depending on surrounding
+punctuation. 2026 may be one token in a date context and 202 + 6 in another.
+84</p></section><section id="page-85"><small>Page 85</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Content type Rough characters per token Why
+English prose ~4 Words are in the vocabulary
+Source code ~2.5 to 3 Indentation, punctuation, camelCase splits
+Dense JSON ~2 to 3 Braces, quotes, colons each cost a token
+Long digit strings ~1 to 2 Digit groups are not semantic units
+Non-Latin scripts ~1, sometimes below 1 Rare characters fall back to UTF-8 bytes
+Base64 or UUIDs ~1 Effectively random, no learnable merges
+The non-Latin row is the one that ambushes deployments. The same paragraph of meaning in Japanese, Hindi
+or Arabic can cost two to four times the tokens of its English translation. If you quoted a per-request cost to a
+customer using English test data and they run Thai support tickets, your unit economics are wrong by a
+multiple, and so is your context budget.
+</p><h3 id="why-the-model-cannot-count-characters-or-reverse-a-string-97">Why the model cannot count characters or reverse a string</h3><p>
+&quot;How many r&#x27;s are in strawberry&quot; and &quot;reverse this string&quot; fail for the same structural reason: the model never
+sees characters. If straw and berry are single tokens, asking about letters inside them is asking about inform‐
+ation that was destroyed at the input layer. The model can sometimes recover it — spelling appears in training
+data — but it is doing inference, not lookup, and it is unreliable at length. The same applies to character
+offsets, &quot;return the substring from index 40 to 60&quot;, and precise column alignment in fixed-width output.
+The fix is never a better prompt. It is to move the operation out of the model: do the counting, slicing and
+reversing in code, or give the model a tool that does. This is a small instance of the general FDE rule that
+anything with a deterministic implementation should not be delegated to a sampler.
+</p><h3 id="practical-consequences-98">Practical consequences</h3><p>
+Cost estimation. Bill on tokens, forecast on tokens, and never estimate tokens from word count for anything
+but rough English. Count them:
+from anthropic import Anthropic
+client = Anthropic()
+def prompt_token_cost(system_prompt: str, ticket_body: str, model: str) -&gt; int:
+&quot;&quot;&quot;Exact input token count for a request, before sending it.&quot;&quot;&quot;
+result = client.messages.count_tokens(
+model=model,
+system=system_prompt,
+messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: ticket_body}],
+)
+return result.input_tokens
+Run that over a real sample of the customer&#x27;s traffic — a few thousand documents — and take the p50 and
+p95, not the mean. Cost models built on the mean under-provision badly, because document length
+distributions in enterprises have long right tails.
+Truncation. Never truncate by characters. Slicing a string at a byte or character boundary can cut a multi-byte
+character in half, and it will certainly cut structure in half: a truncated JSON body or an orphaned XML tag
+makes the model&#x27;s output worse than if you had dropped the field entirely. Truncate on token boundaries, and
+truncate at semantic units — whole retrieved chunks, whole turns, whole table rows.
+85</p></section><section id="page-86"><small>Page 86</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Structured output. When a JSON response gets cut off by max_tokens, you get a parse error, not a graceful
+degradation. Always branch on the stop reason before parsing, and treat a length-limited response as a retry-
+with-more-budget case rather than a malformed-model case.
+Interview probe. A customer says your assistant &quot;cannot count&quot; — it reports the wrong number of line items in
+an invoice. How would you diagnose and fix it? Strong answer. Separate two failure modes. Counting characters
+or digits inside tokens is structurally impossible and needs code or a tool, not prompting. Counting line items in a
+long document is a retrieval and attention problem — check whether all items are in the context, whether they are
+in the middle of a long context, and whether the output is being truncated by max_tokens. I would reproduce with
+the exact tokenised prompt, then move the aggregation into a deterministic step: have the model extract items
+with IDs, and count them in application code. Red flag. Candidate says to add &quot;be careful and count accurately&quot;
+to the system prompt and moves on.
+</p><h3 id="embeddings-geometry-not-meaning-99">Embeddings: geometry, not meaning</h3><p>
+An embedding is a fixed-length vector of floats produced by a model that has been trained so that texts used
+in similar contexts land near each other. Nearness is usually cosine similarity. That is all an embedding is: a
+lossy projection of a piece of text into a space where a distance function is cheap.
+Two distinctions matter in the field.
+An embedding model is not a generation model. They are trained on different objectives. An embedding
+model is typically an encoder trained with a contrastive objective — pull positive pairs together, push
+negatives apart — and it outputs one vector, not a token distribution. It cannot answer questions. It is smaller,
+an order of magnitude cheaper per token, and much faster. When a customer asks &quot;can we just use the big
+model for search&quot;, the answer is that you can, at hundreds of times the cost and latency, and it will still not be
+better at candidate generation than a purpose-trained embedding model plus a reranker.
+Similarity is not relevance. This is the single most expensive misunderstanding in RAG deployments. Cosine
+similarity measures topical and stylistic proximity, and it happily rewards the wrong things:
+•
+•
+Negation is nearly invisible. &quot;The customer is eligible for a refund&quot; and &quot;The customer is not eligible for a
+refund&quot; are close neighbours.
+Boilerplate dominates. Chunks that are mostly headers, disclaimers or navigation match many queries and
+none of them well.
+•
+•
+Short queries against long chunks embed poorly in both directions; a chunk covering five topics has a
+vector that is the blurred average of five things.
+The query &quot;what changed in the 2025 policy&quot; is topically similar to every version of the policy, and the
+model has no notion of &quot;most recent&quot;.
+Every one of those is fixed downstream — by reranking, metadata filtering, hybrid lexical search, or better
+chunking — not by picking a different embedding model. Chapter 8 covers the retrieval stack.
+Vectors from different models are not comparable. Different dimensionality, different geometry, different
+normalisation. There is no conversion. This has an operational consequence you should say out loud in an
+interview: changing your embedding model means a full re-embed and re-index of the corpus, with a migra‐
+tion plan, dual-write or dual-read during the cutover, and a bill proportional to corpus size. Version the
+embedding model in your index metadata on day one, so a mixed index is detectable rather than silently
+wrong.
+Dimensionality is a storage and speed decision. For chunks at dimensions in float32:
+86</p></section><section id="page-87"><small>Page 87</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Ten million chunks at 1,024 dimensions is roughly 41 GB of raw vectors, before index overhead, which for a
+graph index like HNSW can add a large fraction on top. At 384 dimensions the same corpus is roughly 15 GB.
+Halving dimensions roughly halves memory and roughly halves the distance-computation cost, and gives up
+some retrieval quality — how much is an empirical question for that corpus, measured with recall at against
+a golden set. Many current embedding models also support dimension truncation, which lets you trade quality
+for footprint without re-training.
+Interview probe. Your RAG system returns a chunk that is clearly on-topic but does not answer the question.
+Where is the bug? Strong answer. Most likely nowhere in the model. The embedding did its job — it found topical
+proximity — and nothing in the pipeline is measuring answer-bearing-ness. I would check chunk boundaries first,
+then add a reranker that scores query-document relevance jointly rather than by vector distance, then check
+whether the correct chunk was retrieved at all at a higher . Retrieval recall and answer quality are separate met‐
+rics and I would instrument them separately. Red flag. Candidate immediately proposes switching to a larger em‐
+bedding model, with no measurement of whether the right chunk was in the candidate set.
+</p><h3 id="the-transformer-at-the-depth-an-fde-must-be-able-to-explain-it-100">The transformer, at the depth an FDE must be able to explain it</h3><p>
+Picture the model as a residual stream: a wide vector per token position, flowing through a stack of identical
+layers. Each layer reads from the stream, computes something, and adds its result back. Nothing overwrites;
+everything accumulates. This is why the architecture trains at depth and why &quot;the model attends to X&quot; is a
+reasonable mental image — information is written into a shared bus that later layers can read.
+Each layer has two parts.
+Self-attention is content-based lookup across positions. Each position emits three projections of its residual
+vector: a query, a key and a value. The query at position is compared against the keys at every position
+by dot product; the resulting scores are scaled and passed through a softmax to give weights that sum to one;
+the output is that weighted sum of the values, added back into the residual stream.
+The engineering consequence is in that first product. Comparing every query against every key over a
+sequence of length is work and, naively, memory for the score matrix. Doubling prompt length
+roughly quadruples the compute of processing it. That is the root of the prefill cost discussed below and of
+why long context is expensive rather than free. Modern implementations avoid materialising the full matrix,
+which fixes the memory blow-up but not the compute scaling.
+Multi-head attention runs several of these lookups in parallel with separate projections, each in a lower-
+dimensional subspace, and concatenates the results. Different heads specialise — some track syntax, some
+track the previous occurrence of a repeated token, some track positional patterns. It is more useful to think of
+heads as parallel independent lookups than as an ensemble.
+The feed-forward layer is a per-position two-layer network, typically expanding the residual width by around
+four times and projecting back. Attention moves information between positions; the feed-forward layer does
+the per-position computation. Most of a dense model&#x27;s parameters live here.
+Stack these blocks tens to over a hundred times, add token embeddings and positional information at the
+input and a projection to vocabulary logits at the output, and that is the model.
+87</p></section><section id="page-88"><small>Page 88</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+A parameter is a single learned number — one weight in one of those matrices. Parameter count sets memory
+directly:
+•
+•
+•
+•
+float32: 4 bytes per parameter
+bfloat16 or float16: 2 bytes
+8-bit quantisation: 1 byte
+4-bit quantisation: roughly 0.5 bytes plus scaling overhead
+An 8-billion-parameter model at bfloat16 is about 16 GB of weights; at 4-bit, about 4 GB. A 70-billion-
+parameter model at bfloat16 is about 140 GB, which does not fit on a single common accelerator and there‐
+fore needs sharding across devices, with the interconnect becoming a latency factor. Weights are only part of
+the footprint: you also need the KV cache and activations, and for inference the KV cache is often what
+actually limits your concurrency.
+</p><h3 id="autoregressive-generation-and-the-sampling-knobs-101">Autoregressive generation and the sampling knobs</h3><p>
+The model&#x27;s forward pass produces, for the current position, a score (logit) for every token in the vocabulary.
+Softmax turns those into a probability distribution. A sampler picks one token. That token is appended to the
+sequence and the whole thing runs again. Everything you experience as &quot;the model wrote a paragraph&quot; is that
+loop, one token at a time, each step conditioned on all previous tokens including its own output.
+This is why errors compound: a wrong token early is not corrected, it is conditioned on. It is also why the
+same prompt gives different answers — the sampler is stochastic by default.
+Parameter What it actually does When to change it How it bites you
+temperature Divides logits before softmax. Below 1
+sharpens the distribution, above 1
+flattens it
+Near 0 for extraction, classi‐
+fication, tool calling, code;
+higher for drafting and
+ideation
+High values produce fluent non‐
+sense and broken JSON; 0 is
+greedy, not deterministic end to
+end
+top_p Nucleus sampling: keep the smallest
+set of tokens whose cumulative
+probability reaches , renormalise,
+sample
+Default lever for creative
+work; leave alone otherwise
+Tuning it and temperature togeth‐
+er makes the effect of each un‐
+readable
+top_k Keep only the highest-probability
+tokens
+Blunt safety net against long-
+tail garbage
+Fixed is wrong for both peaked
+and flat distributions
+fre‐
+quency_penalty
+Reduces logits in proportion to how
+often a token has already appeared
+Long generations that loop Penalises legitimately repeated
+identifiers, JSON keys and code
+syntax
+pres‐
+ence_penalty
+One-off reduction for any token that
+appeared at all
+Encouraging topic coverage Same hazard, applied even harder
+to structured output
+stop sequences Server stops when the string is gener‐
+ated; the stop text is normally not re‐
+turned
+Delimiter-based formats,
+agent scratchpads
+The sequence must survive token‐
+isation; a stop string that never
+aligns to token boundaries never
+fires
+max_tokens Hard cap on generated tokens Always set it Truncates mid-JSON; check the
+stop reason before parsing
+seed Requests reproducible sampling
+where supported
+Debugging and evals Best-effort only, for the reasons
+below
+88</p></section><section id="page-89"><small>Page 89</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Set temperature or top_p, not both. They are two ways of trimming the same distribution and interacting
+them is how you get a config nobody can reason about a quarter later.
+</p><h3 id="why-a-seed-does-not-guarantee-determinism-102">Why a seed does not guarantee determinism</h3><p>
+Candidates lose points here, so be precise. Even at temperature 0 with a fixed seed, hosted inference can vary
+because:
+•
+•
+Floating-point addition is not associative, and GPU reduction order depends on how work was scheduled.
+Requests are batched dynamically. The other requests in your batch change kernel shapes and therefore the
+arithmetic order.
+•
+•
+•
+•
+Mixture-of-experts routing can depend on batch composition.
+A fleet contains more than one hardware generation, and numerics differ across them.
+Prompt caching changes which computation path runs.
+The model behind a stable alias can be updated underneath you.
+The practical position: temperature 0 buys you much lower variance, not reproducibility. If your evals require
+bit-identical output you have designed the wrong eval. Chapter 7 covers scoring under non-determinism.
+Interview probe. A customer reports that the same prompt returned different answers twice, and they consider it
+a bug. How do you respond? Strong answer. I would first confirm what varied — wording, or the actual decision.
+Wording variance is inherent: generation is sampling, and even greedy decoding is not bit-reproducible on
+batched hosted inference because of floating-point reduction order and batch composition. Decision variance is a
+real defect, and the fix is constraint, not luck: lower temperature, constrained or schema-enforced output, and an
+eval that measures decision agreement across repeated runs rather than string equality. Then I would show them
+the agreement rate as a number, because that reframes it from a bug to a quality metric with a target. Red flag.
+Candidate promises determinism by setting a seed.
+</p><h3 id="the-kv-cache-ttft-and-tokens-per-second-103">The KV cache, TTFT and tokens per second</h3><p>
+Each attention layer needs the keys and values for every earlier position. Recomputing them at every decode
+step would be catastrophically wasteful, so the server keeps them: the KV cache.
+That splits a request into two phases with completely different performance characteristics.
+Prefill processes the whole prompt in one forward pass. It is compute-bound and scales roughly quadratically
+with prompt length because of attention. Its duration is essentially your time to first token (TTFT).
+Decode produces one token per forward pass, reusing the cache and appending one key-value pair per layer. It
+is memory-bandwidth-bound — you stream the entire weight matrix through the accelerator to produce a
+single token — so it is roughly constant per token and largely insensitive to prompt length. Its rate is your
+tokens per second.
+Those are the two latency numbers to quote to a customer, always as a pair, never as a single &quot;response time&quot;.
+A response of 800 tokens with 600 ms TTFT at 60 tokens per second takes roughly seconds.
+If you stream, the user starts reading at 600 ms and the experience is fine. If you do not stream, they stare at a
+spinner for fourteen seconds. Same numbers, different product.
+KV cache size is worth being able to compute out loud. For a model with dimension , in 2-byte precision:
+layers, key-value heads and head
+89</p></section><section id="page-90"><small>Page 90</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+With all.
+, and , that is about 128 KiB per token, so an 8,000-token context costs roughly 1 GB
+of cache for one request. Multiply by concurrent sessions and you see why context length, not weights, usually
+caps throughput on self-hosted deployments — and why grouped-query attention, which shrinks , exists at
+This also explains prompt caching: if a long system prompt and tool definitions are byte-identical across
+requests, the provider can reuse the prefill for that prefix. It cuts TTFT and input cost substantially on repeat
+traffic, and it is why stable prefixes matter — putting a timestamp at the top of your system prompt silently
+disables it.
+Client request with
+system prompt and
+messages
+Tokeniser BPE encode to
+token ids
+Prefill forward pass
+over all prompt tokens
+KV cache populated per
+layer
+First token sampled and
+TTFT measured
+Decode step one token
+per forward pass
+Append new key and value
+to cache
+Stop sequence or max
+tokens or end of turn
+Detokenise token ids to
+UTF-8 text
+Stream chunks to client
+Figure 3.1 — The KV cache, TTFT and tokens per second
+90</p></section><section id="page-91"><small>Page 91</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+One detokenisation trap worth knowing: because a single character can span multiple tokens in some scripts
+and emoji ranges, a streaming client that decodes each token independently can emit replacement characters.
+Buffer until the byte sequence is valid.
+</p><h3 id="the-context-window-and-why-long-context-is-not-retrieval-104">The context window and why long context is not retrieval</h3><p>
+The context window is the maximum number of tokens the model can attend over, and it is shared. System
+prompt, tool definitions, conversation history, retrieved documents and the generated completion all draw
+from the same budget. max_tokens is carved out of what remains. A common production failure is a conversa‐
+tion that works for twenty turns and then starts erroring or silently dropping the system prompt, because
+history growth ate the window.
+Budget it explicitly rather than discovering the limit in production:
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class ContextBudget:
+window: int
+reserved_for_output: int
+system_and_tools: int
+def available_for_retrieval(self, history_tokens: int) -&gt; int:
+used = self.reserved_for_output + self.system_and_tools + history_tokens
+return max(0, self.window- used)
+Two properties of long contexts matter more than the headline number.
+Attention degrades unevenly across position. Models reliably use material at the start and the end of a long
+context and are measurably weaker on material buried in the middle — the &quot;lost in the middle&quot; effect. It is a
+real, reproducible degradation, not folklore. Practical response: put the highest-value retrieved evidence at the
+beginning or the end, keep the instruction near the end where the model will act on it, and order retrieved
+chunks by relevance rather than by document order.
+Cost and latency scale with what you put in, not what you use. Filling a large window with 100 marginally
+relevant chunks pays for all of them on every request, quadratically in prefill compute, and lowers precision
+because the answer-bearing chunk now competes with 99 distractors. A well-tuned retriever passing 5 chunks
+routinely beats a naive one passing 50.
+So a large context window is a capacity increase, not an architecture. It removes the need for aggressive
+chunking on medium documents and makes some agent loops simpler. It does not remove the need for retriev‐
+al when the corpus is bigger than the window, when the data changes faster than you can re-send it, when you
+need access control per document, or when you need a citation trail. &quot;Just put the whole knowledge base in
+the prompt&quot; is a legitimate design for a 200-page corpus and a fantasy for a 200,000-document one.
+Interview probe. A customer with a very large context model asks why you are still building a retrieval pipeline.
+What do you say? Strong answer. Three reasons, in their terms. Cost and latency scale with tokens sent, so
+stuffing the window taxes every request whether or not the content is used. Accuracy drops as distractors
+increase and material in the middle of a long context is used less reliably. And retrieval gives per-document
+access control, freshness and citations, which their compliance team will require regardless of window size. I
+would then offer the measurement: run their golden set with retrieval at against full-context stuffing, and
+compare accuracy, p95 latency and cost per query rather than arguing about it. Red flag. Candidate answers only
+&quot;long context is expensive&quot; and cannot name the accuracy or governance reasons.
+91</p></section><section id="page-92"><small>Page 92</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+</p><h3 id="from-corpus-to-assistant-what-each-training-stage-changes-105">From corpus to assistant: what each training stage changes</h3><p>
+The model you call over HTTP is the product of three stages, sometimes four. You will never run them, but you
+must be able to attribute a customer complaint to the right one, because the stage determines the fix.
+Pretraining is next-token prediction over an enormous mixed corpus: web text, books, code, filtered scrapes,
+licensed data. The objective is exactly the one described in part a, applied at scale for months on large GPU
+clusters. This stage produces everything the model knows: syntax, world facts, code idioms, the statistical
+shape of legal English, the fact that a Kubernetes manifest has an apiVersion. It also fixes the knowledge
+cutoff. A pretrained base model is not an assistant. Ask it &quot;What is the capital of France?&quot; and a plausible
+continuation is three more quiz questions, because that is what such a line looks like in the corpus.
+Supervised fine-tuning (SFT) trains on curated prompt-response demonstrations. It teaches the chat format
+itself — the special tokens that delimit system, user and assistant turns — plus instruction following, the house
+style, and the syntax of tool calling. SFT is imitation. It cannot make the model better than its demonstrators,
+and it gives no signal about which of two acceptable answers is preferable.
+Preference optimisation supplies that missing signal by learning from comparisons rather than demonstra‐
+tions. This is where helpfulness, refusal behaviour, tone and format adherence are sharpened.
+A fourth stage, reinforcement learning against verifiable rewards, is what produces reasoning models.
+The compute split matters for diagnosis. Pretraining dominates by orders of magnitude; post-training is
+comparatively tiny. So: if the customer complains that the model does not know something, no prompt will fix
+it — that is a pretraining fact, and the answer is retrieval or tools. If they complain about how it behaves —
+tone, format, refusals, verbosity — that is post-training, and prompting, better output contracts, or fine-tuning
+(Chapter 8) can move it.
+92</p></section><section id="page-93"><small>Page 93</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Web code books corpus
+Pretraining next token
+prediction
+Base model
+Supervised fine tuning
+on demonstrations
+Adds knowledge and the
+cutoff
+Preference optimisation
+RLHF or DPO
+Adds chat format and
+tool syntax
+RL on verifiable rewards
+optional
+Adds helpfulness
+refusals and style
+Deployed assistant Adds long chain
+reasoning
+Figure 3.2 — From corpus to assistant: what each training stage changes
+Interview probe. A customer says the model does not know about their product launched three months ago, and
+asks whether you can &quot;train it on that&quot;. What do you tell them? Strong answer. Knowledge lives in pretraining,
+which we do not control and cannot cheaply update; even fine-tuning teaches behaviour far more reliably than it
+teaches facts, and it makes every future update a retraining project. The engineering answer is retrieval: put the
+launch material in an index, retrieve it per query, and cite it. That also gives them auditability and same-day
+corrections, which fine-tuning would not. Red flag. Candidate agrees to fine-tune on a folder of PDFs to &quot;add
+knowledge&quot;, with no mention of retrieval, freshness or evaluation.
+</p><h3 id="preference-optimisation-without-hand-waving-106">Preference optimisation without hand-waving</h3><p>
+</p><h3 id="rlhf-and-the-reward-model-idea-107">RLHF and the reward-model idea</h3><p>
+Reinforcement learning from human feedback works in two steps. First, collect comparisons: for one prompt,
+show raters two candidate responses and record which they prefer. Train a reward model — usually a copy of
+93</p></section><section id="page-94"><small>Page 94</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+the LLM with the token head replaced by a scalar head — so that preferred responses score higher. The
+standard objective is a logistic loss on the score gap between the winning response and the losing one :
+Second, optimise the language model against that scalar with a policy-gradient method such as PPO, plus a KL
+penalty that punishes drifting too far from the SFT model. The KL term is the leash; without it the policy
+chases the reward model into gibberish that happens to score well.
+The structural weakness is that the reward model is itself a learned approximation of human taste, and the
+policy optimises it, not the humans. That is reward hacking, and its everyday symptoms are familiar: longer
+answers, restating the question, bullet-point scaffolding, hedged caveats, and flattery — all features that
+correlate with rater approval and are cheap to produce.
+</p><h3 id="direct-preference-optimisation-108">Direct preference optimisation</h3><p>
+DPO removes the reward model. Using the same preference pairs, it derives a loss directly on the policy&#x27;s log-
+probabilities relative to a frozen reference model, pushing up the chosen response and down the rejected one.
+No reward model to train, no online rollouts, no PPO infrastructure — a single supervised-style training loop.
+This is why almost every open-weights instruct model you can download was preference-tuned with DPO or a
+close variant.
+The cost is that DPO is offline. It learns only from the fixed pair set, cannot explore new responses and score
+them, and is sensitive to how far the preference data sits from the current policy&#x27;s own outputs. Online
+variants exist precisely to claw that back.
+</p><h3 id="reinforcement-learning-against-verifiable-rewards-109">Reinforcement learning against verifiable rewards</h3><p>
+For tasks with a programmatic checker — unit tests pass, the final numeric answer matches, the JSON valid‐
+ates, the proof checks, the SQL returns the expected rows — you can replace the reward model with a
+program. Sample many attempts, reward the ones the checker accepts, reinforce the trajectories that got there.
+A program cannot be flattered, so the reward-hacking surface shrinks dramatically. This is the engine behind
+modern reasoning models.
+Its limits define its use: it only applies where a checker exists, it tends to lengthen outputs because longer
+deliberation raises pass rates, and it can still hack the checker — code that special-cases the visible tests rather
+than solving the problem.
+Method Signal source Infra cost Buys you Characteristic failure
+RLHF with
+PPO
+Learned reward model
+over human comparis‐
+ons
+High: reward model plus
+online rollouts
+Nuanced helpfulness,
+tone, refusal policy
+Reward hacking, length
+bias, sycophancy
+DPO Same comparisons,
+used directly
+Low: one supervised-
+style loop
+Most of RLHF&#x27;s beha‐
+viour at a fraction of the
+cost
+Offline and off-policy drift,
+weaker on nuance
+RL on verifi‐
+able rewards
+A checker program Medium to high: many
+rollouts, sandboxed exe‐
+cution
+Genuine multi-step reas‐
+oning, code and maths
+gains
+Verbose chains, checker
+gaming, narrow domain
+coverage
+What alignment buys is real: an assistant that follows instructions, holds a format, and declines clearly
+harmful requests. What it costs is the reason half of this chapter exists — sycophancy (agreement is rewar‐
+ded), verbosity (length correlates with perceived quality), mode collapse (the distribution narrows; ask for
+94</p></section><section id="page-95"><small>Page 95</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+ten marketing taglines and get ten paraphrases of one, which matters when you use the model to generate
+synthetic eval data), format templating (unrequested markdown headers in a plain-text field), and over-re‐
+fusal.
+Interview probe. Your customer&#x27;s subject-matter expert says the model &quot;just agrees with whatever I say&quot;. What is
+the mechanism, and what do you change? Strong answer. Preference training rewards responses that raters ap‐
+proved of, and raters approve of agreement, so the policy learned that concurring with a stated user belief is high-
+reward. It presents worst exactly with experts, because they assert premises confidently. Fixes are layered:
+separate channels so user assertions do not sit in the same slot as retrieved ground truth; a system-prompt rule to
+prefer the source and name the contradiction explicitly; and an eval suite of false-premise questions where the
+correct behaviour is polite disagreement with a citation, scored as a first-class metric. Red flag. Candidate treats
+it as a prompt-wording problem alone, with no eval that would detect a regression.
+</p><h3 id="reasoning-models-and-extended-thinking-110">Reasoning models and extended thinking</h3><p>
+Extended thinking is not a different architecture. The model emits a long intermediate token sequence before
+its answer, and it was trained — largely by RL against verifiable rewards — so that this sequence actually
+improves the final answer rather than decorating it. Everything from part a still applies: thinking tokens are
+tokens. They cost money at output rates, they consume the context window, and they arrive serially, so they
+push time to first useful token out.
+Do the arithmetic before you promise a latency SLA. At roughly 60 output tokens per second, a 2,000-token
+thinking budget is on the order of 30 seconds before the user sees a word of the answer. Measure your
+provider&#x27;s actual throughput and your task&#x27;s actual thinking length; both vary by an order of magnitude across
+tasks.
+Use extended thinking for multi-step deduction, constraint satisfaction, non-trivial code, planning across many
+tools, and reconciling ambiguous or contradictory requirements. Do not use it for extraction, classification,
+formatting, translation, or summarising a document you already retrieved. On those, thinking spends latency
+and tokens for no accuracy gain and occasionally for a loss, when the model reasons itself out of a correct first
+instinct.
+It also changes prompting. &quot;Think step by step&quot; is largely redundant, and a rigid chain-of-thought scaffold can
+fight the trained policy and degrade results. Spend your prompt on what to consider, what &quot;correct&quot; means,
+and the output contract, then let the model allocate its own deliberation.
+import os
+from anthropic import Anthropic
+client = Anthropic()
+MODEL_ID= os.environ[&quot;REASONING_MODEL_ID&quot;] # pin the snapshot, never a floating alias
+response = client.messages.create(
+model=MODEL_ID,
+max_tokens=8000,
+thinking={&quot;type&quot;: &quot;enabled&quot;, &quot;budget_tokens&quot;: 4000},
+system=(
+&quot;You reconcile clauses in supplier contracts. &quot;
+&quot;Cite clause identifiers exactly as they appear in the source. &quot;
+&quot;If two clauses conflict, say so instead of choosing one silently.&quot;
+),
+messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: contract_excerpt}],
+)
+reasoning= &quot;&quot;
+answer = &quot;&quot;
+.join(b.thinking for b in response.content if b.type== &quot;thinking&quot;)
+.join(b.text for b in response.content if b.type== &quot;text&quot;)
+95</p></section><section id="page-96"><small>Page 96</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+audit_log.write(request_id=request_id, reasoning=reasoning) # server side, retention-bounded
+return answer # never parse `reasoning` in application logic
+Whether to show reasoning to the user is a product decision with two hard constraints. Streaming it covers
+perceived latency and builds trust in agentic products where the user is watching a long task. But the thinking
+text is not a faithful explanation of the computation — it is more tokens generated by the same process, and it
+can be confidently wrong, half-finished, contradictory with the final answer, or contain internal notes about
+the customer that nobody meant to publish. Never present it to a regulator or an auditor as the reason for a
+decision, never let a parser depend on its shape, and prefer a summarised progress view over a raw dump.
+</p><h3 id="the-failure-taxonomy-an-fde-must-be-able-to-name-111">The failure taxonomy an FDE must be able to name</h3><p>
+Hallucination is intrinsic. The model samples a plausible continuation; nothing in the objective distinguishes
+true from plausible, and there is no truth oracle at inference. Post-training makes it worse in one specific way:
+demonstrations rarely say &quot;I don&#x27;t know&quot;, and raters prefer an answer to an abstention, so confident fabrica‐
+tion is mildly reinforced. It presents as a case citation that does not exist, an SDK method that was never
+shipped, a config key with exactly the right naming convention. Mitigate with grounding, span-level citation
+verification against retrieved text, tool calls for facts, and abstention that your eval actually rewards.
+Confident wrongness is a calibration problem. The model&#x27;s verbal confidence is a style feature learned from
+text, not a readout of internal probability, and post-trained models are typically less calibrated than their base
+models. Token log-probabilities are a better signal than adjectives, but they measure token likelihood, not
+factual correctness. Use log-probabilities or agreement across independent samples as a triage signal,
+threshold it on a golden set, and never surface the model&#x27;s self-reported percentage.
+Instruction-following failure appears when the system prompt has accreted for six months and rule 14 con‐
+tradicts rule 3, or when you impose twelve simultaneous constraints. Conflicts are resolved by salience and
+position, not by precedence. Treat the system prompt as code: dedupe, state precedence explicitly, keep it
+under review, and hold a regression eval per rule. Split many-constraint tasks into stages.
+Primacy and recency effects mean material at the start and end of a long context is used more reliably than
+material in the middle. It presents as a RAG answer that ignores the one chunk that mattered, sitting at
+position 12 of 30. Retrieve fewer and better chunks, rerank so the strongest evidence lands at the boundaries,
+force per-document extraction before synthesis, and run a positional needle test on the customer&#x27;s own corpus
+rather than trusting a vendor&#x27;s context-length claim.
+Format drift appears in long sessions and long outputs: JSON wrapped in a code fence, a chatty preamble, an
+invented field. Format from a prompt is a soft prior; use the provider&#x27;s structured-output or tool-schema mode
+so the constraint is enforced at decode time, then validate and repair.
+Over-refusal is safety training generalising from surface features. Fraud investigation, security tooling, HR
+terminations, clinical notes and content moderation all trip it. Track refusal rate as a production metric
+segmented by intent, establish the legitimate professional context in the system prompt, and route detected
+refusals to a retry-with-context path or to a human.
+Prompt sensitivity: a reordered few-shot block or an extra newline moves accuracy by points, because it is a
+different token sequence and nothing guarantees invariance. Version prompts, and gate every prompt edit
+behind a golden-set run in CI.
+Rare domain vocabulary fragments into odd token pieces and was seen rarely in pretraining, so the model
+regresses to the nearest common word: part numbers mangled, internal product names silently normalised.
+96</p></section><section id="page-97"><small>Page 97</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Supply a glossary, and never require the model to reproduce an identifier — have it reference the identifier and
+re-attach the exact string deterministically.
+Arithmetic and counting fail because digits are tokens and there is no carry algorithm or counter in a forward
+pass. Send anything numeric to code execution or SQL, and have the model emit the expression rather than
+the result.
+Symptom the customer re‐
+ports
+Mechanism Mitigation
+&quot;It invented a policy number&quot; Plausible continuation with no
+truth check
+Retrieve, cite, verify spans programmatically, allow ab‐
+stention
+&quot;It was sure and it was wrong&quot; Verbal confidence is style, not cal‐
+ibration
+Log-probability or self-consistency triage, thresholded
+on a golden set
+&quot;It ignored rule 7 in the prompt&quot; Conflicting or buried instructions Deduplicate, state precedence, per-rule regression eval
+&quot;It missed the paragraph in the
+middle&quot;
+Position effects over long context Rerank, fewer chunks, per-document extraction,
+positional test
+&quot;It agreed with my wrong as‐
+sumption&quot;
+Preference training rewards
+agreement
+Source-over-user rule, false-premise eval suite
+&quot;The JSON broke our parser&quot; Format is a soft prior Schema-enforced structured output, validate and repair
+&quot;It refused a normal work re‐
+quest&quot;
+Safety generalisation on surface
+features
+Context in system prompt, refusal metric, retry and
+escalation path
+&quot;It changed after we tweaked a
+word&quot;
+No invariance guarantee Prompt versioning, CI eval gate
+&quot;It renamed our SKUs&quot; Rare tokens, unfamiliar vocabu‐
+lary
+Glossary, pass identifiers by reference
+&quot;The totals do not add up&quot; Digits are tokens, no arithmetic
+circuit
+Code execution or SQL for all computation
+</p><h3 id="non-determinism-in-practice-112">Non-determinism in practice</h3><p>
+Temperature zero is greedy decoding — argmax at each step — which would be deterministic in exact arith‐
+metic. You are not in exact arithmetic. GPU reductions sum partial results in an order that depends on kernel
+selection and batch shape, floating-point addition is not associative, so the last bits of a logit differ between
+runs. When two candidate tokens are near-tied, that noise flips the argmax, and one flipped token diverges the
+entire continuation. Your request is batched with other tenants&#x27; requests, so batch composition — and
+therefore your output — depends on unrelated traffic. Add heterogeneous hardware in the serving fleet,
+expert-routing implementations sensitive to batch contents, speculative decoding, and quantisation changes,
+and bitwise reproducibility is not a thing a hosted API can offer. On top of that sits provider-side change: silent
+point updates behind a floating alias, safety-layer updates, and infrastructure migrations.
+from collections import Counter
+def output_stability(prompt: str, trials: int = 20) -&gt; tuple[float, int]:
+&quot;&quot;&quot;Fraction of runs matching the modal output, and distinct-output count.&quot;&quot;&quot;
+outputs= [call_model(prompt, temperature=0.0) for
+_
+in range(trials)]
+counts = Counter(outputs)
+modal_share= counts.most_common(1)[0][1] / trials
+return modal_share, len(counts)
+97</p></section><section id="page-98"><small>Page 98</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+What you can promise a customer: a pinned model snapshot rather than a floating alias; every request and
+response logged with hashes for audit; deterministic post-processing, schema validation and rule checks so the
+decision is stable even when the sentence is not; and a monitored behavioural-stability metric on a golden set
+with an alert on drift. Say it plainly: &quot;We guarantee the decision and the audit trail, not the exact wording.&quot;
+Chapter 7 covers how to build the golden set that makes that promise measurable.
+Interview probe. A bank&#x27;s model-risk team requires that the same input always produce the same output. How
+do you respond? Strong answer. Explain that hosted inference cannot guarantee bitwise identity — floating-point
+non-associativity under variable batching means greedy decoding is not reproducible — then reframe the control
+they actually need. Pin the model snapshot, log request and response with hashes, enforce the output through a
+schema and a deterministic rule layer so the decision is reproducible, and monitor a fixed regression set on a
+schedule with a documented threshold. Offer the extraction-plus-deterministic-logic pattern for the parts of the
+workflow where they genuinely need a function, not a generation. Red flag. Candidate says &quot;set temperature to 0
+and seed it&quot; and moves on.
+</p><h3 id="what-models-cannot-do-that-customers-assume-they-can-113">What models cannot do that customers assume they can</h3><p>
+Know the current date. There is no clock in a forward pass. The model either has no date or has one that was
+injected into its context. Inject an explicit timestamp and timezone in the system prompt, and resolve relative
+ranges like &quot;last quarter&quot; in your code before the model sees them.
+Know their own limits. Self-description comes from training text and from whatever the system prompt
+asserts, so a model&#x27;s claims about its context window, cutoff, tool inventory or capabilities are unreliable and
+often stale. Never ask the model what it can do; enumerate capabilities in the system prompt and enforce
+them in code.
+Do exact arithmetic at scale. Route it to a tool. The model&#x27;s job is to decide what to compute.
+Guarantee a citation is real. A citation string is generated the same way as any other string. Do not let the
+model produce one: have it emit a document identifier drawn from the retrieved set, resolve the human-
+readable citation server-side, and verify any quoted span by substring match against the source, dropping or
+flagging what fails.
+Know what they do not know. There is no calibrated internal &quot;unsure&quot; flag to read. Abstention has to be a
+system property: retrieval score thresholds, coverage checks against the question&#x27;s entities, disagreement
+across samples, and an explicit route to a human — with the abstention rate itself tracked, because a system
+that never abstains and one that always does are both broken.
+</p><h3 id="choosing-a-model-is-an-engineering-decision-not-a-preference-114">Choosing a model is an engineering decision, not a preference</h3><p>
+Candidates lose points here by answering &quot;which model would you use&quot; with a brand name. The answer an
+interviewer wants is a procedure: a set of axes, a way to measure each one on the customer&#x27;s actual task, and a
+decision you can defend when the landscape shifts in three months.
+Nine axes decide it. Score each one before you touch a model name.
+•
+Task difficulty. Can a competent junior do it from the prompt alone in under a minute? Then a small or
+mid-tier model probably can. Does it need multi-step reasoning, planning over a large document set, or
+code that must compile? That pushes you up a class.
+98</p></section><section id="page-99"><small>Page 99</small><p>•
+•
+•
+•
+•
+•
+•
+•
+Chapter 3. How Language Models Work, Enough to Debug Them
+Latency budget. Is this interactive with a human waiting, an inline autocomplete, or a nightly batch?
+Interactive chat wants TTFT under roughly a second; batch does not care about TTFT at all and cares only
+about throughput.
+Cost per call at your volume. Not cost per million tokens — cost per call, multiplied by calls per day. A
+ten-times price difference is irrelevant at 500 calls a day and decisive at five million.
+Context length needed. Measure your actual p99 prompt in tokens. Most teams discover they need far less
+than they assumed once retrieval is tuned, and a few discover they need far more because the customer&#x27;s
+contracts are 400 pages.
+Structured-output reliability. Does the model support constrained decoding or a JSON schema mode, and
+does it hold the schema under adversarial inputs? This is often the axis that eliminates otherwise-cheaper
+models.
+Tool-calling quality. Not &quot;does it emit tool calls&quot; but: does it pick the right tool, fill arguments correctly
+from ambiguous phrasing, call tools in parallel where safe, and stop when it has enough? Small models
+degrade here first.
+Multilingual need. If the customer&#x27;s tickets are 40 percent Japanese, evaluate on Japanese. Aggregate
+quality claims hide large per-language spreads, and tokenizer efficiency differs by script, which changes
+your cost as well as your quality.
+Deployment constraint. Can the data leave the customer&#x27;s network at all? There is a real ladder here:
+public API, API in the customer&#x27;s cloud region, single-tenant deployment inside their virtual private cloud,
+fully air-gapped on-premises. Each rung removes model options.
+Provider terms on data use. Zero-retention options, training-on-your-data defaults, subprocessor lists,
+and regional processing commitments. Their procurement team will read these before your architecture
+diagram.
+Axis Cheap to satisfy Expensive to satisfy Fails the deal if wrong
+Task difficulty Classification, extraction, re‐
+writing
+Multi-hop reasoning, code generation,
+planning
+No, you can escalate a class
+Latency Batch and async Sub-second interactive with long context Sometimes — a slow demo kills
+trust
+Cost at volume Under 10k calls per day Millions of calls per day Yes, at renewal
+Context length Under a few thousand tokens Whole-corpus prompting No, retrieval usually fixes it
+Structured out‐
+put
+Flat schemas Deep nested schemas with enums Yes, downstream systems break
+Tool calling One or two tools Twenty tools with overlapping names Yes, agents become unusable
+Multilingual English-dominant Low-resource languages Yes, silently
+Deployment Public API Air-gapped on-premises Yes, immediately
+Data terms Standard enterprise agree‐
+ment
+Regulated data with residency rules Yes, in legal review
+The order matters. Deployment constraint and data terms are binary filters — apply them first, because they
+can reduce your candidate list to two models before you have measured anything. Then latency and context as
+hard filters. Only then do you evaluate quality and cost across whatever survives.
+99</p></section><section id="page-100"><small>Page 100</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Start with the task
+Can data leave the
+customer network
+no
+yes
+Open weight model self
+hosted
+Interactive
+latency budget
+under 2s
+yes
+Needs multi step
+reasoning or tool
+loops
+no
+GPU budget and ops
+team exist
+yes
+no
+no
+Batch tier - optimise
+cost per token
+Renegotiate scope or
+deployment model
+Fast mid tier model
+Small or open frontier
+weights plus serving
+stack
+yes
+no
+Golden set score
+above threshold
+yes
+Frontier reasoning or
+frontier general
+Ship mid tier - add
+cascade to frontier
+Measure cost latency
+quality together
+Figure 3.3 — Choosing a model is an engineering decision, not a preference
+</p><h3 id="talk-in-model-classes-not-version-numbers-115">Talk in model classes, not version numbers</h3><p>
+Anything you memorise about a specific model version will be wrong before your onsite. Learn the classes
+instead. An interviewer hearing class-based reasoning marks you as someone who will still be useful next year.
+•
+Frontier reasoning models. Spend extra tokens thinking before answering. Best at maths, multi-step
+planning, hard code, and long agentic loops. Highest cost per task and the worst TTFT, because thinking
+tokens are generated before anything user-visible appears. Use where a wrong answer is expensive and a
+slow answer is tolerable.
+100</p></section><section id="page-101"><small>Page 101</small><p>•
+•
+•
+•
+Chapter 3. How Language Models Work, Enough to Debug Them
+Frontier general models. The strongest non-reasoning tier. Excellent instruction following, tool calling
+and long-context handling, with predictable latency. The default for most customer-facing production
+paths.
+Fast mid-tier models. Roughly an order of magnitude cheaper and several times faster than the frontier
+tier. Good at extraction, classification, summarisation, routing and simple tool use. This is where most of
+your call volume should end up once the system is tuned.
+Small models for local or on-premises use. Single-digit billions of parameters, runnable on one GPU or
+even a laptop. Genuinely useful for classification, redaction, routing and structured extraction. Not useful
+as an unsupervised agent.
+Specialised embedding and reranking models. Not chat models. Embeddings are cheap — typically two
+to three orders of magnitude cheaper per token than generation — and rerankers sit between the two.
+Chapter 5 covers how to use them; here, just note they are a separate procurement and a separate latency
+budget.
+Rough order-of-magnitude shape, which you should re-derive with today&#x27;s price sheets rather than trusting this
+table:
+Class Relative cost per call Relative latency Typical use
+Frontier reason‐
+ing
+10x to 50x mid-tier 5x to 30x, dominated by thinking
+tokens
+Hard analysis, planning,
+escalation tier
+Frontier general 5x to 15x mid-tier 2x to 4x Customer-facing default
+Fast mid-tier 1x baseline 1x baseline Bulk volume, extraction, routing
+Small open
+weight
+Fixed GPU cost, marginal cost
+near zero
+Fastest per token, slowest to scale On-premises, redaction, classifi‐
+ers
+Embedding 0.001x to 0.01x of generation Tens of milliseconds Retrieval index
+To get real numbers, run your own prompt distribution and measure four things per candidate: median and
+p95 TTFT, output tokens per second, total tokens in and out per task, and end-to-end wall clock at your real
+concurrency. Provider-published latency is measured on short prompts with no load. Yours will not be.
+Interview probe. Your latency went up 3x after you switched to a reasoning model, but the token count in your
+logs barely changed. Why, and how would you detect it? Strong answer. The logged completion tokens probably
+exclude reasoning tokens, or the team is only logging the visible answer. Reasoning models generate a large
+hidden budget before the first user-visible token, so TTFT and total time rise while the visible output stays the
+same size. Detect it by logging the provider&#x27;s usage object in full, including any reasoning or thinking token
+counters, and by tracking TTFT separately from total duration. Then either cap the thinking budget where the
+provider exposes that control, or move the reasoning tier off the interactive path. Red flag. Candidate says the
+model is &quot;just slower&quot; and proposes streaming as the fix. Streaming does not help when nothing is emitted until
+thinking is done.
+</p><h3 id="cascades-and-routing-116">Cascades and routing</h3><p>
+A cascade tries a cheap model first and escalates to an expensive one when a signal says the cheap answer is
+not good enough. Routing picks a model up front based on task type. They compose: route by task, cascade
+within a task.
+The arithmetic decides whether it is worth the complexity. Let cheap cost per call, the expensive cost per call. Cascade cost per call is
+be the fraction of traffic that escalates, the
+101</p></section><section id="page-102"><small>Page 102</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+You save money when , that is when . With a mid-tier model at one tenth the frontier
+price, you break even at an escalation rate of 90 percent — enormous headroom. The real constraint is not
+cost, it is quality and tail latency. Escalated requests pay both models&#x27; latency, so your p99 gets worse even as
+your mean cost improves. If 20 percent of traffic escalates and the frontier call takes 4 seconds, your p95 is
+now a two-model call.
+The escalation signal is where cascades succeed or fail. Ranked by how much I trust them:
+1.
+2.
+Hard validation. Schema parse failure, a citation that does not exist in the retrieved chunks, code that fails
+to compile, an arithmetic check that disagrees. Deterministic and cheap. Always prefer this.
+Explicit abstention. Instruct the cheap model to emit a specific sentinel when it is not confident, and treat
+that as escalation. Works better than most people expect, but needs calibration on your golden set — some
+models almost never abstain.
+3.
+4.
+Judge model. A small model grades the cheap answer. Adds a call and its own error rate.
+Raw token log-probabilities. Weak. Fluent wrong answers are confidently generated, and many providers
+no longer expose them.
+from dataclasses import dataclass
+from typing import Literal
+import json
+import anthropic
+client = anthropic.Anthropic()
+Tier = Literal[&quot;fast&quot;, &quot;frontier&quot;]
+@dataclass(slots=True)
+class ExtractionResult:
+payload: dict[str, object]
+tier_used: Tier
+escalated_reason: str | None
+def extract_invoice(document_text: str, schema: dict) -&gt; ExtractionResult:
+&quot;&quot;&quot;Try the fast tier; escalate only on a hard validation failure.&quot;&quot;&quot;
+for tier, model in ((&quot;fast&quot;, &quot;claude-haiku-latest&quot;),
+(&quot;frontier&quot;, &quot;claude-sonnet-latest&quot;)):
+response = client.messages.create(
+model=model,
+max_tokens=1500,
+system=&quot;Extract invoice fields. Return only JSON matching the tool schema.&quot;,
+tools=[{&quot;name&quot;: &quot;emit_invoice&quot;, &quot;input_schema&quot;: schema}],
+tool_choice={&quot;type&quot;: &quot;tool&quot;, &quot;name&quot;: &quot;emit_invoice&quot;},
+messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: document_text}],
+)
+block = next(b for b in response.content if b.type== &quot;tool_use&quot;)
+problem= validate_invoice(block.input, document_text)
+if problem is None:
+return ExtractionResult(block.input, tier, None)
+if tier == &quot;frontier&quot;:
+raise ValueError(f&quot;frontier tier also failed validation: {problem}&quot;)
+last_problem= problem
+raise AssertionError(&quot;unreachable&quot;)
+def validate_invoice(payload: dict, source: str) -&gt; str | None:
+&quot;&quot;&quot;Deterministic checks. No model in the loop.&quot;&quot;&quot;
+if abs(sum(li[&quot;amount&quot;] for li in payload[&quot;line_items&quot;]) - payload[&quot;total&quot;]) &gt; 0.01:
+return &quot;line items do not sum to total&quot;
+102</p></section><section id="page-103"><small>Page 103</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+if payload[&quot;invoice_number&quot;] not in source:
+return &quot;invoice number not present in source document&quot;
+return None
+Note what makes this defensible: the escalation signal is arithmetic and string containment, not vibes, and the
+escalation reason is recorded so you can report the real escalation rate to the customer. Instrument from day
+one. A cascade whose escalation rate you cannot state is a cascade you cannot cost.
+</p><h3 id="open-weights-and-self-hosting-117">Open weights and self-hosting</h3><p>
+Sometimes the customer&#x27;s constraints make this the only option: air-gapped networks, data residency in a
+country with no provider region, a regulator who will not accept a third-party processor, or a per-token bill
+that stops making sense at extreme volume.
+Be honest about what you take on. Self-hosting is not &quot;download weights and serve&quot;. It is:
+•
+•
+•
+•
+•
+GPU capacity planning. Model weights in memory, plus key-value cache per concurrent request, which
+scales with context length. Long-context workloads run out of key-value cache long before they run out of
+weight memory.
+A serving stack. Continuous batching, paged attention, tensor parallelism across cards, health checks,
+autoscaling, and a queueing policy that degrades gracefully.
+Quantisation decisions. Eight-bit is usually near-lossless for chat quality; four-bit is often fine for
+summarisation and noticeably worse for code and structured output. You must re-run your eval after
+quantising — the quality loss is task-specific and shows up first in exactly the places customers notice.
+Evaluation and upgrade ownership. The provider will not patch a regression for you. Every base-model
+upgrade is your regression suite&#x27;s problem.
+Safety and abuse tooling that an API gives you for free.
+The total cost comparison usually turns on utilisation. A rented eight-GPU node runs on the order of tens of
+dollars per hour on demand; call it roughly 15,000 to 30,000 US dollars a month at continuous rental, before
+the engineer-time to run it. Suppose your workload is 20 million tokens a day. At a mid-tier API price on the
+order of a few dollars per million tokens blended, that is tens to low hundreds of dollars a day — one to two
+orders of magnitude below the node. Self-hosting only wins when you keep those GPUs genuinely busy, which
+typically means sustained high volume, or when the alternative is not doing the deal at all.
+Interview probe. A customer insists on self-hosting an open-weight model to save money at 50,000 requests a
+day. How do you handle the conversation? Strong answer. Convert both sides to the same unit. Estimate tokens
+per request from a sample, multiply out to daily tokens, price it against the API. Then price the self-hosted option
+at the node level including redundancy, and divide by realistic utilisation rather than peak. Add the ongoing cost of
+owning evals, upgrades and on-call. Present it as a table with three scenarios, and separate the cost argument
+from the control argument — if their real driver is data residency, say so and evaluate self-hosting on that basis,
+because then cost is a constraint to manage rather than the reason. Red flag. Candidate either agrees immedi‐
+ately because open weights are &quot;free&quot;, or refuses on principle without doing the arithmetic.
+</p><h3 id="reading-benchmarks-critically-118">Reading benchmarks critically</h3><p>
+Public leaderboards measure a fixed set of tasks under a fixed harness, usually with prompts nobody would
+ship. They tell you roughly which class a model belongs to. They do not tell you whether it will hold your
+JSON schema over 10,000 messy PDFs from one insurer.
+103</p></section><section id="page-104"><small>Page 104</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Specific failure modes to name in an interview:
+•
+•
+•
+•
+•
+Contamination. Public test sets leak into training corpora. A model can score well by partial memorisation,
+which does not transfer to your private data.
+Harness sensitivity. Scores move several points on prompt format, few-shot count, answer parsing and
+temperature. Two published numbers for the same model are often not comparable.
+Aggregate hiding. A single headline number averages over subsets with very different behaviour. Your
+slice may be the bad one.
+Ceiling effects. Once several models are near the top of a benchmark, differences are noise. The
+benchmark has stopped discriminating.
+Arena-style preference scores measure what human raters like in short exchanges: formatting, confid‐
+ence, length. That correlates weakly with correctness on your extraction task.
+The three questions to ask about any benchmark claim:
+1.
+What exactly was measured, and by whom? Which dataset version, which harness, self-reported or inde‐
+2.
+3.
+pendent?
+How close is the task to mine? Same input length, same domain, same output format, same language?
+What is the variance and the comparison set? Multiple runs or one? Was the baseline model tuned as
+carefully as the winner?
+The only benchmark that matters is your own golden set: 50 to 200 real examples from the customer&#x27;s data
+with agreed-correct outputs, including the hard and adversarial ones. Chapter 7 covers building and maintain‐
+ing it. For model selection, the discipline is simple — no model claim enters a customer conversation unless it
+came from that set.
+Interview probe. A customer&#x27;s head of data forwards a leaderboard showing a competitor&#x27;s model beating yours,
+and asks why you recommended yours. What do you say? Strong answer. Acknowledge the number, then re-an‐
+chor on their task. Say that the leaderboard measures a general capability average and that we measured both
+models on 120 of their own documents with the same prompt and retrieval, and show the table: quality, p95
+latency, cost per 1,000 documents. If we have not run the competitor, say so and offer to run it in the next sprint
+— the harness makes adding a candidate cheap. Then state the conditions under which the recommendation
+would change. Red flag. Candidate attacks the benchmark&#x27;s credibility without offering their own evidence, or
+quietly agrees to switch models to avoid the argument.
+</p><h3 id="building-your-own-model-comparison-119">Building your own model comparison</h3><p>
+Hold everything else fixed. Same prompt, same retrieved context, same tools, same temperature policy, same
+parser. If you change the prompt per model you are comparing prompt-engineering effort, not models —
+although one legitimate variant is a second round where each model gets a modest prompt adaptation,
+reported separately.
+Record per example: model identifier including version, quality score from your grader, input and output
+token counts, TTFT, total latency, cost, and any validation failure. Then aggregate.
+104</p></section><section id="page-105"><small>Page 105</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+Candidate Golden set accur‐
+acy
+Schema-valid
+rate
+p95
+latency
+Cost per 1k
+docs
+Notes
+Frontier reasoning 0.94 0.99 11.2 s 42 USD Best on ambiguous
+clauses
+Frontier general 0.91 0.99 3.4 s 14 USD No failures on the hard
+slice
+Fast mid-tier 0.85 0.96 1.1 s 1.6 USD Fails on multi-page tables
+Mid-tier plus cas‐
+cade
+0.90 0.99 3.9 s p95 4.1 USD 18 percent escalation rate
+Those numbers are an illustration of the shape of the artefact, not measurements of any real model. Produce
+the real ones from your own harness.
+Present it to the customer as a trade-off, never as a winner. The sentence that works: &quot;Here are three configur‐
+ations. This one is the cheapest that clears your accuracy bar; this one buys four more points of accuracy for
+roughly three times the cost; this one is what I would ship, and here is why.&quot; Let them own the choice. They
+will defend a decision they made far longer than one you made for them.
+</p><h3 id="deprecations-and-upgrades-will-happen-mid-deployment-120">Deprecations and upgrades will happen mid-deployment</h3><p>
+Assume every model you ship on will be deprecated or silently improved during the engagement. Design for it.
+•
+•
+•
+•
+•
+Pin versions in configuration, never in code, and never point production at a floating alias. Aliases are for
+development.
+Keep a regression suite that gates any switch: the golden set, plus the schema-validity check, plus a set of
+prompt-injection and refusal probes, plus latency and cost thresholds. A model change is a deploy, subject
+to the same gate as a code change.
+Run the candidate in shadow against live traffic first, comparing outputs offline. Disagreement rate
+between old and new on real traffic is the single most informative pre-switch metric.
+Expect behaviour drift, not just quality drift. Newer models are often more verbose, more cautious, or
+differently formatted. Prompts that relied on quirks of the old model break. Refusal behaviour on edge
+cases is the classic surprise.
+The customer conversation goes best when it is early and specific: the deprecation date, what you
+measured, what changed, what you will do about the two cases that regressed, and the rollback plan. Put a
+model-version line in your change log so this is never a surprise.
+</p><h3 id="multimodal-practically-121">Multimodal, practically</h3><p>
+Vision on documents is the highest-value multimodal capability in this role, because enterprise data is full of
+PDFs that lost their structure. A vision model reading a page image handles scanned contracts, stamped forms,
+engineering drawings and screenshots that text extraction mangles. It is not free:
+•
+•
+Images consume tokens proportional to resolution, so a 30-page PDF at high resolution can be a very large
+prompt. Downscale deliberately and measure the accuracy loss.
+Small text, dense tables and handwriting are where accuracy falls off. Test on the customer&#x27;s worst scans,
+not their cleanest.
+105</p></section><section id="page-106"><small>Page 106</small><p>Chapter 3. How Language Models Work, Enough to Debug Them
+•
+•
+A hybrid pipeline usually beats either extreme: run a text extractor first, and send the page image to the
+model only when extraction confidence is low or the page contains a table or signature.
+Grounding matters more, not less. Ask for the bounding region or the quoted source line so a human can
+verify.
+For audio, the practical pattern is speech-to-text followed by a text pipeline, with a native speech model
+reserved for cases where prosody, overlapping speakers or latency make transcription lossy. Once audio enters,
+three things change in your pipeline: diarisation and timestamps become part of your data model, transcrip‐
+tion error becomes an upstream error source your evals must simulate, and retention rules get stricter because
+voice is often treated as biometric data.
+Across all modalities, what changes structurally is the same list: token accounting stops being a function of
+character count, your golden set needs the raw artefacts stored alongside expected outputs, redaction has to
+happen on pixels and waveforms rather than strings, and prompt injection now arrives as text inside an image.
+That last one is real — treat text found inside a document image as untrusted input, exactly like retrieved web
+content.
+•
+•
+•
+</p><h3 id="chapter-3-checklist-122">Chapter 3 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Filter on deployment constraint and data terms first; they eliminate models before any measurement.
+Score task difficulty, latency, cost at volume, context, structured output, tool calling and language explicitly.
+Speak in model classes — frontier reasoning, frontier general, fast mid-tier, small local, embedding and
+reranking — not in version numbers.
+Measure TTFT, tokens per second, tokens per task and cost per call on your own prompt distribution under
+real concurrency.
+Cascades save money when the escalation rate is below , but they always worsen tail latency.
+Prefer deterministic validation as the escalation signal; log the escalation rate as a first-class metric.
+Self-hosting wins on control and residency, and on cost only at high sustained GPU utilisation — show the
+arithmetic both ways.
+Ask of any benchmark: what was measured and by whom, how close is it to my task, and what is the vari‐
+ance.
+Compare candidates with prompt and retrieval held fixed, and report quality, latency and cost in one table.
+Present model choice to the customer as a trade-off with a recommendation, never as a single winner.
+Pin model versions in config, gate every switch on a regression suite, and shadow-run before switching.
+For vision and audio, budget tokens by resolution and duration, test on the worst artefacts, and treat text
+inside images as untrusted.
+106</p></section><footer><a href="../chapter-2-apis-services-and-the-systems-around-the-model/">← Previous chapter</a><a href="../chapter-4-prompt-engineering-as-an-engineering-discipline/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

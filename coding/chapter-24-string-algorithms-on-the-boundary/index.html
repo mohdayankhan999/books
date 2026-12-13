@@ -1,0 +1,572 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 24. String Algorithms on the Boundary</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 24. String Algorithms on the Boundary</h1><a href="../../The-Coding-Interview-Guide.pdf#page=644">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-honest-framing-1013">The honest framing</a><a href="#rolling-hash-1014">Rolling hash</a><a href="#where-rolling-hash-earns-its-place-1015">Where rolling hash earns its place</a><a href="#kmp-and-the-prefix-function-1016">KMP and the prefix function</a><a href="#what-the-prefix-function-gives-you-beyond-matching-1017">What the prefix function gives you beyond matching</a><a href="#the-z-function-in-two-sentences-1018">The Z-function, in two sentences</a><a href="#explicitly-skipped-1019">Explicitly skipped</a><a href="#the-string-technique-decision-table-1020">The string technique decision table</a><a href="#problems-1021">Problems</a><a href="#p1-implement-substring-search-easy-1022">P1. Implement substring search — Easy</a><a href="#p2-string-rotation-check-easy-1023">P2. String rotation check — Easy</a><a href="#p3-repeated-substring-pattern-medium-1024">P3. Repeated substring pattern — Medium</a><a href="#p4-all-anagram-start-indices-medium-1025">P4. All anagram start indices — Medium</a><a href="#p5-shortest-palindrome-by-prepending-hard-1026">P5. Shortest palindrome by prepending — Hard</a><a href="#p6-distinct-substrings-of-a-string-medium-1027">P6. Distinct substrings of a string — Medium</a><a href="#p7-longest-duplicate-substring-hard-1028">P7. Longest duplicate substring — Hard</a><a href="#p8-longest-common-substring-of-two-strings-hard-1029">P8. Longest common substring of two strings — Hard</a><a href="#questions-interviewers-actually-ask-1030">Questions interviewers actually ask</a><a href="#chapter-24-checklist-1031">Chapter 24 checklist</a></nav></details></aside><article><section id="page-644"><small>Page 644</small><p>Chapter 24. String Algorithms on the Boundary
+Chapter 24. String Algorithms on the Boundary
+This chapter covers the two dedicated string algorithms that actually turn up in coding rounds — rolling hash
+and the KMP prefix function — and names the rest so you can stop worrying about them. Almost every string
+question you will be asked is really hashing, two pointers, a sliding window or dynamic programming wearing
+a costume, and those live in Chapters 4, 12, 13 and 19. Dedicated string matching shows up perhaps once in
+twenty loops, usually as a follow-up rather than the main question. Rolling hash is worth real study because it
+composes with binary search on the answer; KMP is worth memorising because it is occasionally asked ver‐
+batim. Suffix trees, suffix automata, suffix arrays, Manacher and bitap are excluded, with reasons given at the
+end.
+</p><h3 id="the-honest-framing-1013">The honest framing</h3><p>
+If an interviewer says &quot;find the first occurrence of a needle in a haystack&quot;, the expected answer is
+text.find(pattern) in Python, indexOf in Java, strstr in C. If they want it implemented, the expected
+answer is the naive double loop. What they are testing is whether you notice, unprompted, that the naive scan
+is O(n * m) in the worst case and can name a witness for it: text = &quot;aaaa...a&quot;, pattern = &quot;aaa...ab&quot;.
+Every alignment matches m - 1 characters and then fails.
+Almost nobody expects you to produce KMP under time pressure unless they explicitly asked for linear time.
+Say the quadratic bound out loud, offer KMP or Rabin-Karp as the linear alternative, and let them choose.
+Volunteering &quot;I&#x27;d normally use the built-in, which is a tuned two-way algorithm&quot; is a signal of judgement, not
+laziness.
+Interview probe. The naive substring scan is O(n * m). When is that actually a problem? Strong answer. Only
+when the text and pattern share long repeated prefixes — DNA strings, log lines with fixed headers, aaaa... in‐
+puts. On natural text, mismatches happen within one or two characters and the scan is effectively O(n). So the
+answer depends on the alphabet and the data, and I would ask about the input distribution before optimising.
+Red flag. Candidate writes KMP immediately without stating the naive complexity, then cannot explain the failure
+function when probed.
+</p><h3 id="rolling-hash-1014">Rolling hash</h3><p>
+Treat a string as a number in base b. For a window s[i..i+m-1]:
+H = s_i \cdot b^{m-1} + s_{i+1} \cdot b^{m-2} + \dots + s_{i+m-1} \pmod{M}
+Slide the window right by one. The leading character s_i contributes s_i * b^(m-1); remove it, multiply by
+b to shift everything left one place, then add the new trailing character. That is three multiplications and two
+additions, so O(1) per slide.
+644</p></section><section id="page-645"><small>Page 645</small><p>Chapter 24. String Algorithms on the Boundary
+window hash H over s i
+to s i+m-1
+subtract s i times b^m-1
+multiply by base b
+add s i+m
+new hash H over s i+1 to
+s i+m
+compare against target
+hash
+verify characters only
+on hash match
+Figure 24.1 — Rolling hash
+Practical details, all of which an interviewer may poke at:
+•
+•
+•
+•
+Base. Any value larger than the alphabet size works. 256 for bytes, 131 or 31 for lowercase letters. Map
+characters to 1..26 rather than 0..25 if you hash variable-length strings, so that &quot;a&quot; and &quot;aa&quot; differ.
+Modulus. A large prime. 10**9 + 7 is the reflex; (1 &lt;&lt; 61) - 1 is better because the birthday bound
+over n^2 substring pairs stays negligible. With a 10**9 modulus and n = 10**5, you have about 5 *
+10**9 pairs against 10**9 slots — collisions are near certain.
+Modular subtraction. (h - s_i * pow_high) % M can go negative in C, C++, Java and Go. Add M before
+taking the modulus. Python&#x27;s % already returns a non-negative result, so the Python code below is safe, but
+say the caveat aloud.
+Collisions. A hash match is evidence, not proof. Verify with a real character comparison whenever correct‐
+ness matters, or use two independent moduli and accept the residual probability.
+Here is Rabin-Karp with verification.
+def rabin_karp(text: str, pattern: str) -&gt; int:
+&quot;&quot;&quot;Index of the first occurrence of pattern in text, or -1.&quot;&quot;&quot;
+645</p></section><section id="page-646"><small>Page 646</small><p>Chapter 24. String Algorithms on the Boundary
+n, m = len(text), len(pattern)
+if m == 0:
+return 0
+if m &gt; n:
+return -1
+base, mod = 256, (1 &lt;&lt; 61) - 1
+high= pow(base, m- 1, mod)
+pat_hash= 0
+win_hash= 0
+for i in range(m):
+pat_hash= (pat_hash * base + ord(pattern[i])) % mod
+win_hash= (win_hash * base + ord(text[i])) % mod
+for start in range(n- m + 1):
+if win_hash== pat_hash and text[start:start + m] == pattern:
+return start
+if start + m &lt; n:
+win_hash= (win_hash- ord(text[start]) * high) % mod
+win_hash= (win_hash * base + ord(text[start + m])) % mod
+return -1
+Time O(n + m) expected, O(n * m) in the adversarial worst case where every hash collides. Space O(1).
+</p><h3 id="where-rolling-hash-earns-its-place-1015">Where rolling hash earns its place</h3><p>
+Not single-pattern matching — KMP and the built-in both beat it there. Rolling hash wins when you need to
+compare many substrings of the same length cheaply. Three recurring shapes:
+•
+•
+•
+Detect duplicate substrings of a fixed length.
+Compare a substring of a against a substring of b in O(1) after O(n) precomputation of prefix hashes.
+Binary search on the length, which is the composition that matters.
+The third one is the payoff. Questions like &quot;longest repeated substring&quot; or &quot;longest common substring&quot; look
+intractable because there are O(n^2) substrings. But the predicate &quot;does a repeated substring of length L ex‐
+ist&quot; is monotone: if one exists at length L, truncating it gives one at every shorter length. Monotone predicate
+plus a cheap test equals binary search on the answer (Chapter 12). The test at a fixed L is one linear sweep of
+rolling hashes into a set. Total O(n log n) expected.
+Memorise this shell; two of the problems below are just it with a different feasible.
+def longest_length_with_property(n: int, feasible) -&gt; int:
+&quot;&quot;&quot;Largest L in 0..n such that feasible(L) is truthy. Monotone predicate.&quot;&quot;&quot;
+lo, hi, best = 1, n, 0
+while lo &lt;= hi:
+mid = (lo + hi) // 2
+if feasible(mid):
+best = mid
+lo = mid + 1
+else:
+hi = mid- 1
+return best
+Interview probe. Why is binary search valid here? Substring existence is not obviously monotone. Strong an‐
+swer. If some string of length L occurs twice, every prefix of it of length L - 1 also occurs twice, at the same two
+positions. So the predicate is false for all lengths above the answer and true for all lengths at or below it — a
+sorted boolean array, which is exactly what binary search needs. Red flag. Candidate binary searches without ar‐
+guing monotonicity, or binary searches over a predicate that is not monotone and does not notice.
+646</p></section><section id="page-647"><small>Page 647</small><p>Chapter 24. String Algorithms on the Boundary
+</p><h3 id="kmp-and-the-prefix-function-1016">KMP and the prefix function</h3><p>
+Be blunt with yourself: KMP is a memorise-the-template topic, not a derive-it-live topic. The two nes‐
+ted- while version is short but the invariant is easy to get wrong under pressure. Write it out five times from
+memory and move on; do not spend an evening trying to rediscover it.
+The prefix function pi[i] is the length of the longest proper prefix of s[0..i] that is also a suffix of
+s[0..i]. Proper means shorter than the whole thing. For s = &quot;ababaca&quot;:
+i 0 1 2 3 4 5 6
+s[i] a b a b a c a
+pi[i] 0 0 1 2 3 0 1
+Why this makes matching linear: when the pattern mismatches after k matched characters, those k characters
+of the text are known. The longest prefix of the pattern that could still be alive is the longest prefix that is also
+a suffix of those k — that is pi[k-1]. So you shift the pattern and never move the text pointer backwards.
+Each text character is consumed once; k increases at most n times and therefore decreases at most n times,
+giving O(n) amortised.
+def prefix_function(s: str) -&gt; list[int]:
+&quot;&quot;&quot;pi[i] = length of the longest proper prefix of s[:i+1] that is also a suffix.&quot;&quot;&quot;
+pi= [0] * len(s)
+k = 0
+for i in range(1, len(s)):
+while k &gt; 0 and s[i] != s[k]:
+k = pi[k- 1]
+if s[i] == s[k]:
+k += 1
+pi[i] = k
+return pi
+def kmp_search(text: str, pattern: str) -&gt; list[int]:
+&quot;&quot;&quot;All start indices where pattern occurs in text.&quot;&quot;&quot;
+if not pattern:
+return list(range(len(text) + 1))
+pi= prefix_function(pattern)
+found: list[int] = []
+k = 0
+for i, ch in enumerate(text):
+while k &gt; 0 and ch != pattern[k]:
+k = pi[k- 1]
+if ch == pattern[k]:
+k += 1
+if k == len(pattern):
+found.append(i- k + 1)
+k = pi[k- 1]
+return found
+Time O(n + m), space O(m). The alternative to two functions is to run prefix_function on pattern +
+&quot;\x00&quot; + text and report positions where the value equals len(pattern); it is shorter to write but uses O(n
++ m) space, so mention the trade rather than defaulting to it.
+647</p></section><section id="page-648"><small>Page 648</small><p>Chapter 24. String Algorithms on the Boundary
+</p><h3 id="what-the-prefix-function-gives-you-beyond-matching-1017">What the prefix function gives you beyond matching</h3><p>
+Two standalone facts, both asked directly:
+•
+•
+Shortest repeating unit. Let n = len(s) and p = n - pi[n-1]. If n % p == 0, then s is n // p copies
+of s[:p] and p is the shortest such unit. Otherwise s has no whole repetition.
+Rotation. b is a rotation of a if and only if len(a) == len(b) and b occurs in a + a. Run KMP for b
+over a + a for O(n) time.
+</p><h3 id="the-z-function-in-two-sentences-1018">The Z-function, in two sentences</h3><p>
+The Z-function stores, for each index i, the length of the longest common prefix of s and s[i:], and it
+solves matching, repetition and rotation with the same complexities as the prefix function. Learn one of the
+two, not both; if you already know KMP, the Z-function is optional.
+</p><h3 id="explicitly-skipped-1019">Explicitly skipped</h3><p>
+Topic Why skip
+Suffix trees Ukkonen is unwritable in an interview and no interviewer expects it.
+Suffix automata Competitive programming only. Never seen in a hiring loop.
+Suffix array plus
+LCP
+Beats binary-search-plus-hash asymptotically for longest repeated substring, but the hashing solution
+passes and is far quicker to write.
+Aho-Corasick Know the idea in one sentence — a trie of all patterns plus failure links built by breadth-first search. For
+interview multi-pattern problems, a plain trie with a scan from every position is accepted. Chapter 8 covers
+tries.
+Manacher Linear-time palindromes. Expand-around-centre at O(n^2) is accepted everywhere for longest palindromic
+substring, and DP handles the counting variants.
+Bitap and bit-par‐
+allel matching
+Elegant, and never asked.
+</p><h3 id="the-string-technique-decision-table-1020">The string technique decision table</h3><p>
+Signal in the problem Reach for Where it lives
+Contiguous window, constraint on characters inside sliding window Chapter 13
+Palindrome check, reverse, in-place edit two pointers Chapter 4
+Anagram or grouping by character multiset frequency map or sorted key Chapter 4
+Prefix queries, autocomplete, many patterns trie Chapter 8
+Edit distance, subsequence, interleaving, two strings and a cost string DP Chapter 19
+&quot;Longest ... such that&quot; with a monotone length predicate binary search on the answer plus rolling hash this chapter
+Compare many equal-length substrings, detect duplicates rolling hash with prefix hashes this chapter
+Single pattern, linear time demanded, no backtracking allowed KMP this chapter
+Repetition structure, borders, rotation prefix function this chapter
+648</p></section><section id="page-649"><small>Page 649</small><p>Chapter 24. String Algorithms on the Boundary
+</p><h3 id="problems-1021">Problems</h3><p>
+</p><h3 id="p1-implement-substring-search-easy-1022">P1. Implement substring search — Easy</h3><p>
+Pattern. naive scan with a stated worst case
+Frequency. Very common · phone screens everywhere, warm-up at large product and infrastructure companies
+Problem. Given haystack and needle, return the index of the first occurrence of needle in haystack, or
+-1. Empty needle returns 0.
+Brute force. Try every start index and compare up to m characters: O(n * m) time, O(1) space.
+Insight. There is no insight to find — the interviewer wants you to name the worst case and know that linear-
+time alternatives exist. Produce the clean scan, state O(n * m), name the &quot;aaaab&quot; witness, then offer KMP or
+Rabin-Karp.
+Solution.
+def str_str(haystack: str, needle: str) -&gt; int:
+n, m = len(haystack), len(needle)
+if m == 0:
+return 0
+for start in range(n- m + 1):
+offset = 0
+while offset &lt; m and haystack[start + offset] == needle[offset]:
+offset += 1
+if offset == m:
+return start
+return -1
+Complexity. Time O(n * m) worst case and near O(n) on natural text, space O(1). The inner comparison
+dominates.
+Edge cases. Empty needle; needle longer than haystack; needle equal to haystack; overlapping occurrences if
+they ask for all indices.
+Follow-ups.
+•
+•
+•
+Return all occurrences, including overlapping ones — switch to kmp_search.
+Make it linear worst case — KMP or Rabin-Karp with verification.
+Case-insensitive or Unicode input — normalise first, and warn that byte length is not character length.
+</p><h3 id="p2-string-rotation-check-easy-1023">P2. String rotation check — Easy</h3><p>
+Pattern. concatenation trick
+Frequency. Common · phone screens, systems and product companies
+Problem. Given a and b, decide whether b is a rotation of a. &quot;erbottlewat&quot; is a rotation of
+&quot;waterbottle&quot;.
+Brute force. Try all n rotations of a and compare each with b: O(n^2) time.
+Insight. Every rotation of a is a contiguous substring of a + a, and only rotations of length n are.
+Solution.
+def is_rotation(a: str, b: str) -&gt; bool:
+if len(a) != len(b):
+649</p></section><section id="page-650"><small>Page 650</small><p>Chapter 24. String Algorithms on the Boundary
+return False
+if not a:
+return True
+return len(kmp_search(a + a, b)) &gt; 0
+Complexity. Time O(n) with KMP, space O(n) for the doubled string. Using b in a + a is the same idea and
+what most interviewers accept; the KMP version is what to write if they ask for a guaranteed linear bound.
+Edge cases. Both empty; different lengths; a == b, which is a rotation by zero.
+Follow-ups.
+•
+•
+•
+Do it without building a + a — index modulo n inside the matcher.
+Rotation by exactly k positions.
+Rotation check for a linked list, where concatenation is not available.
+</p><h3 id="p3-repeated-substring-pattern-medium-1024">P3. Repeated substring pattern — Medium</h3><p>
+Pattern. prefix function border, or concatenation trick
+Frequency. Common · large product companies, mid-loop question
+Problem. Given s, decide whether it can be built by taking some proper substring and concatenating two or
+more copies of it.
+Brute force. For each divisor p of n with p &lt; n, check whether s equals s[:p] repeated n // p times: O(n
+* d(n)), effectively O(n * sqrt(n)) in the worst case. This is a perfectly acceptable answer.
+Insight. The shortest border complement p = n - pi[n-1] is the shortest period of s. s is a whole repetition
+exactly when p divides n and p &lt; n.
+Solution.
+def repeated_substring_pattern(s: str) -&gt; bool:
+n = len(s)
+if n &lt; 2:
+return False
+pi= prefix_function(s)
+period= n- pi[n- 1]
+return period &lt; n and n % period== 0
+def repeated_substring_pattern_concat(s: str) -&gt; bool:
+if len(s) &lt; 2:
+return False
+doubled = (s + s)[1:-1]
+return s in doubled
+Complexity. Both O(n) time; the prefix-function version uses O(n) space, the concatenation version O(n) for
+the doubled string. The concatenation trick works because a non-trivial occurrence of s inside s + s at an
+offset strictly between 0 and n forces a period dividing n.
+Edge cases. Length 0 or 1 returns false; &quot;aa&quot; returns true; &quot;aba&quot; returns false.
+Follow-ups.
+•
+•
+Return the shortest repeating unit itself, not just a boolean.
+Prove the concatenation trick.
+•
+Find the shortest period of every prefix — read off i + 1 - pi[i].
+650</p></section><section id="page-651"><small>Page 651</small><p>Chapter 24. String Algorithms on the Boundary
+</p><h3 id="p4-all-anagram-start-indices-medium-1025">P4. All anagram start indices — Medium</h3><p>
+Pattern. rolling frequency signature
+Frequency. Very common · large product and search companies
+Problem. Given s and p, return every start index in s where a permutation of p begins.
+Brute force. Sort each window of length m and compare: O(n * m log m).
+Insight. The window has fixed length, so its character-count vector is itself a rolling hash — a signature
+updated in O(1) by decrementing the outgoing character and incrementing the incoming one. Track how
+many of the 26 counts currently match to avoid re-comparing arrays. Chapter 13 covers the general fixed-size
+window.
+Solution.
+def find_anagrams(s: str, p: str) -&gt; list[int]:
+n, m = len(s), len(p)
+if m == 0 or m &gt; n:
+return []
+need = [0] * 26
+have = [0] * 26
+base = ord(&quot;a&quot;)
+for ch in p:
+need[ord(ch) - base] += 1
+matched = sum(1 for c in range(26) if need[c] == 0)
+result: list[int] = []
+for i, ch in enumerate(s):
+idx = ord(ch) - base
+have[idx] += 1
+if have[idx] == need[idx]:
+matched += 1
+elif have[idx] == need[idx] + 1:
+matched -= 1
+if i &gt;= m:
+out = ord(s[i- m]) - base
+have[out] -= 1
+if have[out] == need[out]:
+matched += 1
+elif have[out] == need[out] - 1:
+matched -= 1
+if i &gt;= m- 1 and matched == 26:
+result.append(i- m + 1)
+return result
+Complexity. Time O(n), space O(1) for a fixed alphabet. The matched counter is what removes the 26-ele‐
+ment comparison per position.
+Edge cases. p longer than s; repeated characters in p; the same index reported once, not per permutation.
+Follow-ups.
+•
+•
+•
+Arbitrary Unicode alphabet — swap the arrays for dictionaries, space becomes O(k).
+Permutation-in-string as a boolean, which is the same loop with an early return.
+Concatenated words of equal length, which is this signature over word tokens.
+</p><h3 id="p5-shortest-palindrome-by-prepending-hard-1026">P5. Shortest palindrome by prepending — Hard</h3><p>
+Pattern. prefix function on a transformed string
+Frequency. Occasional · large product companies, senior loops
+651</p></section><section id="page-652"><small>Page 652</small><p>Chapter 24. String Algorithms on the Boundary
+Problem. Given s, prepend the fewest characters so the result is a palindrome. Return that palindrome.
+Brute force. For each k from n down to 1, test whether s[:k] is a palindrome; the first success gives the an‐
+swer reverse(s[k:]) + s. O(n^2).
+Insight. You need the longest palindromic prefix. Build t = s + &quot;#&quot; + reverse(s). The last prefix-function
+value of t is the longest prefix of s that is also a suffix of reverse(s) — that is, the longest palindromic
+prefix of s. The separator prevents the border from spilling across the join. This is the cleanest KMP
+application asked, and it is very hard to invent in thirty minutes without having seen it; memorise it.
+Solution.
+def shortest_palindrome(s: str) -&gt; str:
+if len(s) &lt; 2:
+return s
+combined = s + &quot;#&quot; + s[::-1]
+pi= prefix_function(combined)
+keep= pi[-1]
+return s[keep:][::-1] + s
+Complexity. Time O(n), space O(n) for the combined string and its prefix array.
+Edge cases. Empty or single character returns itself; already a palindrome returns itself; &quot;aacecaaa&quot; gives
+&quot;aaacecaaa&quot;.
+Follow-ups.
+•
+•
+•
+Append to the back instead — reverse the roles.
+Why the separator is needed: without it &quot;aaa&quot; can produce a border longer than n.
+Solve it with a single rolling hash comparing forward and reverse hashes of each prefix.
+</p><h3 id="p6-distinct-substrings-of-a-string-medium-1027">P6. Distinct substrings of a string — Medium</h3><p>
+Pattern. hash every substring into a set
+Frequency. Occasional · quantitative and data-heavy companies
+Problem. Count the number of distinct non-empty substrings of s, with n up to a few thousand.
+Brute force. Insert every substring into a set: O(n^2) substrings each costing O(n) to slice and hash, so
+O(n^3) time and O(n^3) space in characters.
+Insight. Precompute prefix hashes once; then the hash of any substring is an O(1) arithmetic expression, and
+the set stores integers instead of strings.
+Solution.
+def count_distinct_substrings(s: str) -&gt; int:
+n = len(s)
+if n == 0:
+return 0
+mod = (1 &lt;&lt; 61) - 1
+base = 131
+prefix= [0] * (n + 1)
+power = [1] * (n + 1)
+for i, ch in enumerate(s):
+prefix[i + 1] = (prefix[i] * base + ord(ch) - 96) % mod
+power[i + 1] = power[i] * base % mod
+seen: set[int] = set()
+for length in range(1, n + 1):
+for start in range(n- length + 1):
+652</p></section><section id="page-653"><small>Page 653</small><p>Chapter 24. String Algorithms on the Boundary
+h = (prefix[start + length] - prefix[start] * power[length]) % mod
+seen.add(h)
+return len(seen)
+Complexity. Time O(n^2), space O(n^2) for the set. Honest note: this counts distinct hashes, not distinct sub‐
+strings. With a 61-bit modulus and n = 5000 the failure probability is around 10^-4; with 10**9 + 7 it is ef‐
+fectively 1. Say this out loud, and add a second modulus if the interviewer wants certainty. The exact answer
+needs a suffix automaton or suffix array, which is why the hashing answer is the expected one.
+Edge cases. Empty string; all-identical string, where the answer is n; single character.
+Follow-ups.
+•
+•
+•
+Count distinct substrings of exactly length k — one sweep, O(n).
+Double hashing with two moduli in a tuple.
+What the exact-answer data structure would be, and why you are not writing it.
+</p><h3 id="p7-longest-duplicate-substring-hard-1028">P7. Longest duplicate substring — Hard</h3><p>
+Pattern. binary search on length plus rolling hash
+Frequency. Occasional · large search and infrastructure companies, senior loops
+Problem. Given s of length up to 10^5, return the longest substring that occurs at least twice, possibly
+overlapping. Empty string if none.
+Brute force. Check every pair of start positions and extend: O(n^3), or O(n^2) with careful DP, both too slow
+at 10^5.
+Insight. &quot;Some duplicate of length L exists&quot; is monotone in L, and testing one L is a single sweep of rolling
+hashes into a dictionary. This is the longest_length_with_property shell from above with feasible doing
+the sweep. P8 uses the identical shell.
+Solution.
+def longest_duplicate_substring(s: str) -&gt; str:
+n = len(s)
+if n &lt; 2:
+return &quot;&quot;
+mod = (1 &lt;&lt; 61) - 1
+base = 131
+prefix= [0] * (n + 1)
+power = [1] * (n + 1)
+for i, ch in enumerate(s):
+prefix[i + 1] = (prefix[i] * base + ord(ch) - 96) % mod
+power[i + 1] = power[i] * base % mod
+def find_duplicate(length: int) -&gt; int:
+&quot;&quot;&quot;Start index of some substring of this length occurring twice, else -1.&quot;&quot;&quot;
+buckets: dict[int, list[int]] = {}
+for start in range(n- length + 1):
+h = (prefix[start + length] - prefix[start] * power[length]) % mod
+for other in buckets.get(h, ()):
+if s[other:other + length] == s[start:start + length]:
+return start
+buckets.setdefault(h, []).append(start)
+return -1
+lo, hi, best_start, best_len= 1, n- 1, 0, 0
+while lo &lt;= hi:
+mid = (lo + hi) // 2
+found = find_duplicate(mid)
+653</p></section><section id="page-654"><small>Page 654</small><p>Chapter 24. String Algorithms on the Boundary
+if found &gt;= 0:
+best_start, best_len= found, mid
+lo = mid + 1
+else:
+hi = mid- 1
+return s[best_start:best_start + best_len]
+Complexity. Time O(n log n) expected, space O(n). The explicit character verification inside find_duplic‐
+ate makes the result exact rather than probabilistic; it costs O(L) only on a hash hit, which is rare. Without
+verification the answer can be wrong, and this is the one problem where interviewers reliably ask about it.
+Edge cases. No duplicate at all, so return &quot;&quot;; all-identical string, where the answer has length n - 1 and
+overlaps itself; n = 1.
+Follow-ups.
+•
+•
+•
+Require non-overlapping occurrences — track min and max start per hash and compare the gap against L.
+Why binary search is valid.
+What a suffix array plus LCP would give — O(n log n) deterministic — and why you did not write it.
+</p><h3 id="p8-longest-common-substring-of-two-strings-hard-1029">P8. Longest common substring of two strings — Hard</h3><p>
+Pattern. binary search on length plus rolling hash
+Frequency. Occasional · large product companies, follow-up to the DP version
+Problem. Given a and b, return the length of the longest contiguous string appearing in both.
+Brute force. Every substring of a tested against b: O(n^2 * m).
+Insight. Identical template to P7. Hash all length- L substrings of a into a set, then sweep b looking for a
+member. Monotone in L, so binary search the length.
+Solution.
+def longest_common_substring(a: str, b: str) -&gt; int:
+if not a or not b:
+return 0
+mod = (1 &lt;&lt; 61) - 1
+base = 131
+def hashes(s: str, length: int) -&gt; dict[int, int]:
+h = 0
+high= pow(base, length- 1, mod)
+out: dict[int, int] = {}
+for i, ch in enumerate(s):
+if i &gt;= length:
+h = (h- (ord(s[i- length]) - 96) * high) % mod
+h = (h * base + ord(ch) - 96) % mod if i &lt; length else (h * base + ord(ch) - 96) % mod
+if i &gt;= length- 1:
+out.setdefault(h, i- length + 1)
+return out
+def feasible(length: int) -&gt; bool:
+seen = hashes(a, length)
+for h, start in hashes(b, length).items():
+if h in seen and a[seen[h]:seen[h] + length] == b[start:start + length]:
+return True
+return False
+lo, hi, best = 1, min(len(a), len(b)), 0
+while lo &lt;= hi:
+mid = (lo + hi) // 2
+654</p></section><section id="page-655"><small>Page 655</small><p>Chapter 24. String Algorithms on the Boundary
+if feasible(mid):
+best = mid
+lo = mid + 1
+else:
+hi = mid- 1
+return best
+Complexity. Time O((n + m) log min(n, m)) expected, space O(n + m). Contrast with the DP of Chapter
+19: dp[i][j] is the length of the common suffix ending at a[i-1] and b[j-1], which is O(n * m) time and
+O(min(n, m)) space after rolling the rows. The DP is what most interviewers expect — it is shorter, determ‐
+inistic and easier to explain. Reach for hashing only when the inputs are large enough that n * m is prohibit‐
+ive, and say why you switched.
+Edge cases. Either string empty; no common character at all; one string contained in the other.
+Follow-ups.
+•
+•
+•
+Return the substring itself, not just the length.
+Longest common subsequence instead, which is a different DP entirely.
+Three strings — intersect the hash sets pairwise.
+</p><h3 id="questions-interviewers-actually-ask-1030">Questions interviewers actually ask</h3><p>
+Q. Why prefer KMP over Rabin-Karp for a single pattern?
+KMP is deterministic O(n + m) with no collision risk and no modular arithmetic to get wrong. Rabin-Karp is
+expected linear but adversarially quadratic, and needs verification to be exact. Rabin-Karp wins only when you
+have many patterns of the same length, or when you need substring comparisons rather than one match.
+Q. What actually breaks if you use a small modulus?
+Collisions. Comparing k substrings gives about k^2 / 2 pairs; with modulus M the chance of at least one ac‐
+cidental collision is roughly k^2 / (2M). At k = 10^5 and M = 10^9 that is greater than one, so a collision is
+essentially guaranteed. Use 2^61 - 1, or two moduli, or verify on match.
+Q. Can you explain the prefix function in one sentence, without code?
+pi[i] is the length of the longest string that is both a proper prefix and a suffix of s[0..i]. On a mismatch
+after k matched characters, pi[k-1] is the longest still-viable alignment, so the text pointer never moves
+backwards.
+Q. When would you write a trie instead of anything in this chapter?
+When there are many patterns, when queries are by prefix, or when you need to match while walking a grid or
+a stream. Chapter 8 covers it. A trie plus breadth-first failure links is Aho-Corasick, and knowing that sentence
+is enough.
+Q. Longest palindromic substring — do you need Manacher?
+No. Expand around each of the 2n - 1 centres for O(n^2) time and O(1) space; that is the accepted answer
+at every company I have interviewed for. Mention that Manacher does it in O(n) and that you would look it
+up if the constraint demanded it.
+655</p></section><section id="page-656"><small>Page 656</small><p>Chapter 24. String Algorithms on the Boundary
+</p><h3 id="chapter-24-checklist-1031">Chapter 24 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+State the naive substring scan&#x27;s O(n * m) worst case and name a witness input before writing anything
+clever.
+Have the polynomial rolling hash memorised: subtract the leading term times b^(m-1), multiply by b, add
+the new character.
+Use a large prime modulus such as 2^61 - 1, add the modulus before taking it in non-Python languages,
+and verify on hash match when correctness matters.
+Recognise &quot;longest something&quot; plus a monotone length predicate as binary search on the answer plus
+rolling hash, and reuse the one shell for both duplicate and common substring.
+Have prefix_function and kmp_search memorised verbatim; do not plan to derive them live.
+Know the two prefix-function corollaries: shortest period is n - pi[n-1], and rotation is a search inside
+the doubled string.
+Know the s + &quot;#&quot; + reverse(s) transform for the longest palindromic prefix.
+Prefer the DP of Chapter 19 for longest common substring unless the input size rules it out, and say why
+you switched.
+For a fixed-length window over a small alphabet, the rolling signature is a count vector plus a matched
+counter, not a re-comparison per step.
+Skip suffix trees, suffix automata, suffix arrays, Manacher and bitap; name each in one sentence with the
+reason if asked.
+Reach for a trie for multi-pattern and prefix problems, and know that Aho-Corasick is a trie plus breadth-
+first failure links.
+656</p></section><footer><a href="../chapter-23-divide-and-conquer/">← Previous chapter</a><a href="../chapter-25-design-problems-in-a-coding-round/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

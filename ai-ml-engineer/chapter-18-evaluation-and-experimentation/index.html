@@ -1,0 +1,1240 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 18. Evaluation and Experimentation</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 18. Evaluation and Experimentation</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=442">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#what-offline-evaluation-is-actually-for-540">What offline evaluation is actually for</a><a href="#building-an-evaluation-set-that-predicts-production-541">Building an evaluation set that predicts production</a><a href="#comparing-two-models-without-fooling-yourself-542">Comparing two models without fooling yourself</a><a href="#slice-based-evaluation-543">Slice-based evaluation</a><a href="#error-analysis-as-a-discipline-544">Error analysis as a discipline</a><a href="#baselines-that-must-be-beaten-545">Baselines that must be beaten</a><a href="#ablations-and-changing-one-thing-at-a-time-546">Ablations and changing one thing at a time</a><a href="#backtesting-simulation-and-off-policy-evaluation-547">Backtesting, simulation and off-policy evaluation</a><a href="#the-offline-online-gap-and-how-to-shrink-it-548">The offline-online gap and how to shrink it</a><a href="#the-randomisation-unit-is-the-design-549">The randomisation unit is the design</a><a href="#designing-the-test-before-you-see-data-550">Designing the test before you see data</a><a href="#the-statistical-machinery-stated-correctly-551">The statistical machinery, stated correctly</a><a href="#multiple-comparisons-552">Multiple comparisons</a><a href="#variance-reduction-553">Variance reduction</a><a href="#validity-checks-before-you-read-the-result-554">Validity checks before you read the result</a><a href="#interference-and-network-effects-555">Interference and network effects</a><a href="#interleaving-for-ranking-556">Interleaving for ranking</a><a href="#bandits-instead-of-a-test-557">Bandits instead of a test</a><a href="#long-term-effects-558">Long-term effects</a><a href="#reading-the-result-and-deciding-559">Reading the result and deciding</a><a href="#what-changes-when-the-output-is-free-text-560">What changes when the output is free text</a><a href="#the-evaluation-hierarchy-561">The evaluation hierarchy</a><a href="#building-a-task-specific-evaluation-set-562">Building a task-specific evaluation set</a><a href="#llm-as-judge-563">LLM-as-judge</a><a href="#the-bias-catalogue-564">The bias catalogue</a><a href="#the-validation-step-most-teams-skip-565">The validation step most teams skip</a><a href="#pairwise-versus-absolute-scoring-566">Pairwise versus absolute scoring</a><a href="#reference-free-checks-that-matter-in-production-567">Reference-free checks that matter in production</a><a href="#statistical-care-with-small-evaluation-sets-568">Statistical care with small evaluation sets</a><a href="#regression-suites-in-continuous-integration-569">Regression suites in continuous integration</a><a href="#online-evaluation-for-llm-products-570">Online evaluation for LLM products</a><a href="#twelve-interview-questions-571">Twelve interview questions</a><a href="#chapter-18-checklist-572">Chapter 18 checklist</a></nav></details></aside><article><section id="page-442"><small>Page 442</small><p>Chapter 18. Evaluation and Experimentation
+Chapter 18. Evaluation and Experimentation
+This chapter is about knowing whether a model is actually better. It delivers the machinery for offline
+evaluation done rigorously — evaluation sets that predict production, paired comparisons with honest error
+bars, slice reports, error analysis, baselines, ablations and off-policy estimation — and then the online half that
+decides ship or no-ship. Interviewers grade this heavily because it is the one part of the pipeline where a
+candidate&#x27;s discipline is directly observable: anyone can say &quot;we used a transformer&quot;, but only someone who
+has shipped will say &quot;the aggregate moved 0.4 points and the tail-query slice regressed 3 points, so we blocked
+it&quot;. A design answer without an evaluation plan is an unfalsifiable claim. This part covers offline evaluation
+only; the online experiment and LLM-specific evaluation follow.
+</p><h3 id="what-offline-evaluation-is-actually-for-540">What offline evaluation is actually for</h3><p>
+Offline evaluation is a cheap filter, not a decision procedure. It runs on logged data, costs minutes of compute,
+risks no users, and answers one question: is this candidate plausible enough to be worth a slot in the online
+experiment queue? That queue is the scarce resource. A large surface can run maybe tens of well-powered
+experiments per quarter, each occupying one to three weeks and a slice of traffic. Offline evaluation exists to
+keep that queue full of candidates with a decent prior of winning.
+It cannot be the decision itself, because the offline objective and the business objective are different functions
+of different data. You optimise log loss on yesterday&#x27;s impressions; the business cares about seven-day
+retention under a model that changes what gets impressed tomorrow. The empirical regularity everyone who
+has run a mature experimentation platform reports is the same: only a minority of offline wins reproduce
+online, and the fraction gets worse as the offline margin gets smaller. Teams that measure it typically find
+something on the order of one in three to one in five launched candidates showing a statistically significant
+positive move on the primary online metric — and those candidates were already filtered by offline evalu‐
+ation.
+Two failure modes follow directly. The first is treating an offline delta as a launch decision, which ships
+regressions. The second, less discussed and more expensive, is treating offline evaluation as a formality —
+running it on a badly built set, getting noise, and burning experiment slots on candidates with no signal. The
+rest of this part is about avoiding the second.
+Interview probe. Your model improves offline AUC from 0.812 to 0.826 but the A/B test is flat. Give me four
+distinct explanations and how you would distinguish them. Strong answer. One, distribution mismatch: the evalu‐
+ation set was sampled from all logged events including a period before a UI change, so the offline gain sits in a
+region of input space that barely occurs in current traffic — check by re-scoring on the last seven days only and
+by comparing feature histograms. Two, metric mismatch: AUC is a global ranking measure over all pairs, while the
+product only shows the top three items, so gains in the middle of the ranking are invisible — recompute as recall
+at 3 or NDCG at 3. Three, position and selection bias: the labels come from items the old model chose to show,
+so the new model is being graded on the old model&#x27;s support. Four, the online system truncates the candidate set
+or times out on the heavier model, so the deployed behaviour is not the evaluated behaviour — check the online
+latency and timeout-fallback rate. I would rank these by cheapest test first: metric recomputation, then temporal
+re-slice, then logged-latency inspection. Red flag. Candidate says the A/B test needs to run longer, without ask‐
+ing what the confidence interval on the online estimate already was.
+442</p></section><section id="page-443"><small>Page 443</small><p>Chapter 18. Evaluation and Experimentation
+</p><h3 id="building-an-evaluation-set-that-predicts-production-541">Building an evaluation set that predicts production</h3><p>
+Three properties matter, in this order.
+Distribution match. The evaluation set must be a sample from the distribution the model will see at serving
+time, with the same sampling weights. This sounds obvious and is violated constantly. Common breaks: de-
+duplicating queries so that head queries lose the frequency mass they actually have in traffic; filtering out
+sessions with no click, which removes exactly the hard cases; sampling uniformly over users when traffic is
+dominated by heavy users; evaluating on a curated &quot;golden set&quot; that a human found interesting. Every one of
+these produces an evaluation whose weighted average is not the production expectation. If you must reweight
+— say you oversample a rare segment to get sample size — record the weights and report both the
+unweighted slice metric and the traffic-weighted aggregate.
+Temporal alignment. The evaluation period must come strictly after the training period, with a gap equal to
+the real deployment lag. If features are computed from aggregates over a trailing window, the aggregation
+window for evaluation examples must not reach back into the training period, or you have leakage through
+the feature store. Random k-fold cross-validation on time-series-shaped data is the single most common source
+of a spectacular offline number that vanishes online: the model has seen the future of each user. The correct
+structure is rolling-origin backtesting — train on weeks 1 to 8, evaluate on week 9; train on 2 to 9, evaluate on
+10; and so on — which also gives you a distribution of deltas across folds instead of one number.
+Sample size. Here the argument is statistical and interviewers do ask for it. Suppose you compare two
+classifiers by accuracy on independently drawn examples and you want to detect a true difference acy with significance level and power . For two independent samples of size in accur‐
+each, with per-example
+outcome variance ,
+where and are standard normal quantiles: and , so . Take
+, so , and , half a point of accuracy. Then $n \ge 2 \cdot 7.84 \cdot 0.25 / (0.005)^2
+= 3.92 / 2.5 \times 10^{-5} \approx 1.57 \times 10^{5}$ examples per arm.
+That is the unpaired number, and it is pessimistic, because you do not have to use independent samples. Score
+both models on the same examples. Let where are the two models&#x27; correctness on ex‐
+ample the mean is . Then , and if is the fraction where A is right and B is wrong and the reverse,
+and the variance is
+The required sample size becomes disagreement rate . Two similar models agree on most examples; a
+is typical for a fine-tuning-scale change. Then
+. Pairing bought an eight-fold reduction in labelling cost for
+the same power. This is the whole reason paired evaluation is non-negotiable.
+</p><h3 id="comparing-two-models-without-fooling-yourself-542">Comparing two models without fooling yourself</h3><p>
+Report an interval on the difference, never two point estimates side by side. For metrics that decompose over
+examples — accuracy, log loss, per-query NDCG — the paired difference has a closed-form standard error,
+with the sample standard deviation of . For metrics that do not decompose (AUC, calibration
+error, corpus BLEU, any metric computed over the whole set), use the paired bootstrap: resample example in‐
+443</p></section><section id="page-444"><small>Page 444</small><p>Chapter 18. Evaluation and Experimentation
+dices with replacement, recompute both metrics on the same resample, take the difference, and read the
+percentile interval off the resulting distribution. Resampling the same indices for both models is what
+preserves the pairing.
+import numpy as np
+from sklearn.metrics import roc_auc_score
+def paired_bootstrap_delta(
+y: np.ndarray,
+score_a: np.ndarray,
+score_b: np.ndarray,
+n_boot: int = 2000,
+seed: int = 0,
+) -&gt; tuple[float, float, float]:
+&quot;&quot;&quot;Percentile CI for metric(A) - metric(B) with shared resamples.&quot;&quot;&quot;
+rng = np.random.default_rng(seed)
+n = len(y)
+point= roc_auc_score(y, score_a) - roc_auc_score(y, score_b)
+deltas = np.empty(n_boot)
+for b in range(n_boot):
+idx = rng.integers(0, n, size=n)
+if y[idx].min() == y[idx].max(): # degenerate resample
+deltas[b] = np.nan
+continue
+deltas[b] = roc_auc_score(y[idx], score_a[idx]) - roc_auc_score(y[idx], score_b[idx])
+lo, hi = np.nanpercentile(deltas, [2.5, 97.5])
+return point, float(lo), float(hi)
+Two refinements matter. If your unit of decision is a session or a user rather than an example, resample at that
+unit — bootstrap whole sessions, keeping all their rows together — or your interval will be too narrow by
+roughly the square root of the intra-cluster correlation factor. And if the evaluation set was reweighted,
+bootstrap the weighted metric.
+The interval on the difference is still not enough, because it only captures sampling variance of the evaluation
+set. It does not capture training variance: rerun the same recipe with a different seed and you get a different
+model. Train three to five seeds of each arm, compute the metric for each, and compare the between-arm
+difference of means against the within-arm standard deviation across seeds. On a mid-sized deep model, seed-
+to-seed standard deviation on a held-out AUC of 0.05 to 0.2 points is ordinary; on small fine-tuning sets it can
+exceed a point.
+The rule, stated so you can say it in an interview: a difference is not evidence if the 95 percent paired con‐
+fidence interval on the delta contains zero, or if the delta is smaller than the seed-to-seed standard
+deviation of either arm, or if it survives only under one of several reasonable metric choices. Any of the
+three, and the honest report is &quot;no measurable difference at this sample size&quot;, plus the minimum detectable
+effect you actually had power for.
+Comparison method Variance captured Cost When it is the right tool
+Two point estimates none free never for a ship decision
+Unpaired CI per model eval sampling, both arms one eval run each arms scored on different data
+Paired CI on the delta eval sampling, correlated one eval run each default for model-vs-model
+Paired bootstrap as above, non-decomposable metrics n_boot metric evaluations AUC, NDCG, calibration
+Multi-seed paired eval plus training variance k trainings per arm architecture or recipe changes
+Rolling-origin backtest eval, training, temporal k trainings, k evals anything time-dependent
+444</p></section><section id="page-445"><small>Page 445</small><p>Chapter 18. Evaluation and Experimentation
+</p><h3 id="slice-based-evaluation-543">Slice-based evaluation</h3><p>
+An aggregate metric is a traffic-weighted average, so it can improve while a segment that is 3 percent of traffic
+collapses. If that segment is a market you are launching in, or a device class, or the accessibility path, the
+aggregate is lying to you about the launch risk. Senior candidates are expected to raise slices unprompted.
+Define slices along axes the product cares about and along axes where the model is likely to be weak: user
+segment (new versus tenured, logged-in versus anonymous), item or content category, geography and lan‐
+guage, device and network class, query type (head, torso, tail, navigational, typo-containing), and time period
+(weekday versus weekend, the most recent day). Also slice by data-quality conditions: examples with a
+missing feature, cold-start items with no interaction history, and sessions where a fallback path fired.
+The report is a table, and the gate is per-slice, not aggregate. Treat a statistically significant regression on any
+slice above a materiality threshold as a blocker until it is explained, even if the aggregate is strongly positive.
+Slice n Traffic
+share
+Baseline NDCG at
+5
+Candid‐
+ate
+Delta 95 percent CI Verdict
+Overall 412,000 100 percent 0.4180 0.4291 +0.0111 +0.0082 to
++0.0140
+pass
+Head queries 178,000 43 percent 0.5510 0.5602 +0.0092 +0.0058 to
++0.0126
+pass
+Tail queries 97,000 24 percent 0.2740 0.2455 -0.0285 -0.0341 to -0.0229 blocker
+New users day 0 to
+7
+31,000 8 percent 0.3120 0.3168 +0.0048 -0.0021 to
++0.0117
+no sig‐
+nal
+Cold-start items 22,000 5 percent 0.2010 0.2402 +0.0392 +0.0301 to
++0.0483
+pass
+Locale de-DE 14,000 3 percent 0.3980 0.3901 -0.0079 -0.0166 to
++0.0008
+watch
+Low-end Android 26,000 6 percent 0.3860 0.3944 +0.0084 +0.0011 to
++0.0157
+pass
+Read that table the way a reviewer would: the aggregate is a clean win, driven by head queries and cold-start
+items, and it is bought with a 2.85-point regression on a quarter of traffic. That is not a launch; that is a
+diagnosis. The likely story is that the candidate leans harder on interaction-history features, which are dense
+for head queries and absent for tail. The fix is in the model, not in the report.
+Two statistical cautions. With twenty slices at you expect one false positive by chance, so control the
+family-wise error — Bonferroni at is crude but defensible for a blocker gate — or pre-register a small set
+of slices that carry gate authority. And compute each slice&#x27;s minimum detectable effect up front; a slice with
+400 examples cannot detect anything you care about, and reporting &quot;no regression&quot; there is meaningless.
+from dataclasses import dataclass
+@dataclass
+class SliceResult:
+name: str
+n: int
+delta: float
+lo: float
+hi: float
+@property
+445</p></section><section id="page-446"><small>Page 446</small><p>Chapter 18. Evaluation and Experimentation
+def verdict(self) -&gt; str:
+if self.hi &lt; 0 and abs(self.delta) &gt; 0.005:
+return &quot;blocker&quot;
+if self.lo &gt; 0:
+return &quot;pass&quot;
+return &quot;no signal&quot;
+def slice_report(per_example_delta: np.ndarray, slice_ids: np.ndarray) -&gt; list[SliceResult]:
+out = []
+for s in np.unique(slice_ids):
+d = per_example_delta[slice_ids== s]
+se = d.std(ddof=1) / np.sqrt(len(d))
+out.append(SliceResult(str(s), len(d), d.mean(), d.mean() - 1.96 * se, d.mean() + 1.96 * se))
+return sorted(out, key=lambda r: r.delta)
+</p><h3 id="error-analysis-as-a-discipline-544">Error analysis as a discipline</h3><p>
+Sample 200 errors uniformly from the evaluation set, read them, and assign each a cause from a taxonomy
+you build as you go. Then count. The output is a table of error categories with a mass fraction attached, and
+the mass fraction is what directs the next month of work.
+This is not folklore, it is an argument about where the gradient of your effort is largest. Suppose 46 percent of
+errors trace to a single cause — say, product titles that are truncated at 64 characters in the feature pipeline.
+Fixing that has a ceiling of 46 percent of the error mass, and the fix is a config change. An architecture search
+that improves the model class by a relative 3 percent touches all categories weakly and costs a week of GPU
+time. An hour of reading 200 errors beats it because it converts an unknown distribution over causes into a
+known one, and almost every real error distribution is heavy-headed: two or three causes carry the majority.
+The sampling maths is friendly too — with 200 samples, a category at true rate 0.20 is estimated with
+standard error , so you can rank categories reliably without labelling thousands.
+Practical rules: sample stratified by slice as well as uniformly, because the uniform sample will be dominated
+by head traffic and tell you nothing about the tail regression you just found; keep a persistent error taxonomy
+across releases so you can see a category shrink; and separate label errors from model errors — on mature
+datasets 5 to 10 percent of apparent errors are annotation mistakes, and counting them as model failures
+sends you chasing noise.
+Interview probe. You have a week before the review and a model that is 2 points behind the baseline. What do
+you do first? Strong answer. Error analysis on a stratified sample of 200 failures, before touching the model. I
+want the error mass split by cause and by slice, because the answer determines whether the next step is a feature
+fix, a data fix, a loss change or an architecture change — and those have wildly different costs. In parallel I
+confirm the baseline number is computed on the identical evaluation set with the identical metric implementation,
+because a nontrivial fraction of &quot;we are behind&quot; turns out to be an evaluation harness discrepancy. Red flag. Can‐
+didate proposes a hyperparameter sweep or a bigger model as the first action.
+</p><h3 id="baselines-that-must-be-beaten-545">Baselines that must be beaten</h3><p>
+The most common flaw in a candidate&#x27;s proposed evaluation is not a wrong metric — it is a missing baseline.
+Without one, a number is uninterpretable: 0.87 AUC is excellent for one problem and worse than a constant
+predictor for another. Every evaluation should carry at least these:
+•
+Trivial predictor. Majority class for classification, the global mean for regression, most-popular item for
+recommendation, &quot;return the query terms&quot; for search. On a 98 percent negative class, majority gets 98
+percent accuracy; if your model reports 96 percent, you have learnt nothing.
+446</p></section><section id="page-447"><small>Page 447</small><p>•
+•
+•
+Chapter 18. Evaluation and Experimentation
+The current production model, scored on exactly the same set with the same harness. This is the only
+baseline that maps to a decision. Beating a paper&#x27;s reported number is not beating production.
+A simple heuristic encoding domain knowledge: recency ordering, rules the ops team already uses, a
+hand-tuned score. These are often surprisingly strong and they are what you fall back to when the model is
+down.
+A linear or gradient-boosted model on the same features. This separates &quot;the features carry signal&quot; from
+&quot;the architecture extracts it&quot;. If a logistic regression on your features is within noise of your transformer, the
+transformer is not the contribution — the feature pipeline is, and you should ship the cheap model.
+The linear baseline is also the honest test of an ablation claim, and it is the one candidates omit most often.
+</p><h3 id="ablations-and-changing-one-thing-at-a-time-546">Ablations and changing one thing at a time</h3><p>
+An ablation attributes the improvement to a component: retrain with the component removed or replaced by
+its predecessor, everything else fixed, and measure the delta. The discipline is that &quot;everything else fixed&quot;
+includes the data snapshot, the preprocessing, the tokeniser, the learning-rate schedule, the number of steps,
+the seeds and the evaluation set. A change bundle of five things that yields plus 1.1 points tells you nothing
+about which of the five to keep, and in practice one of them is usually negative and being masked.
+Run ablations with the same multi-seed protocol as the main comparison; a single-seed ablation on a 0.3-point
+effect is a coin flip. When compute forbids a full factorial, use a leave-one-out design over components
+( runs) to find components that are individually necessary, and accept that it misses interactions. State
+that limitation rather than hiding it.
+</p><h3 id="backtesting-simulation-and-off-policy-evaluation-547">Backtesting, simulation and off-policy evaluation</h3><p>
+For systems with feedback — ranking, recommendation, bidding, routing — logged data was generated by the
+current policy, so a naive replay is biased. You only observe outcomes for items the old policy chose to show,
+and a new policy that would have shown something else has no label for it.
+Backtesting replays historical traffic through the candidate and compares metrics on the overlap: for ranking,
+restrict to sessions where the candidate&#x27;s top item was also shown by the logging policy, and compare click
+rates. This works and is cheap, but it silently conditions on agreement, which biases toward policies that
+resemble the incumbent — exactly the policies least likely to be worth launching.
+Off-policy evaluation attacks this head-on. The intent: reweight each logged outcome by how much more or
+less likely the new policy was to take the action that was actually taken. With logged action corded probability — the propensity — and target policy probability taken with re‐
+, the inverse propensity
+scoring estimator of the target policy&#x27;s expected reward is
+where is the logged reward. It is unbiased provided two conditions hold: the propensities were logged (or
+are exactly recoverable), and wherever — the positivity or overlap condition. A determin‐
+istic logging policy violates positivity outright, which is why teams that want off-policy evaluation deliberately
+inject randomisation into serving and write the propensity into the log at request time. Reconstructing
+propensities after the fact from a model of the old policy is a well-known way to get a confident wrong answer.
+447</p></section><section id="page-448"><small>Page 448</small><p>Chapter 18. Evaluation and Experimentation
+The limit is variance. The weight can be enormous when the logging policy rarely took an action the new
+policy loves; with a large action space the effective sample size collapses to the handful of examples carrying
+the biggest weights, and the estimator&#x27;s variance grows roughly with the second moment of the weights.
+Mitigations are all bias-variance trades: clip weights at some cap (bias down, variance down), self-normal‐
+ise by dividing by the mean weight rather than by (small bias, much lower variance), or use a doubly robust
+estimator that adds a learned reward model and applies IPS only to the residual, which stays consistent if
+either the reward model or the propensities are right. Report the effective sample size alongside
+the estimate; if it is 300 out of 3 million logged events, your point estimate is decoration.
+Interview probe. Your recommender&#x27;s logging policy is deterministic top-k. Can you run off-policy evaluation, and
+if not, what do you do instead? Strong answer. Not validly — propensities are zero or one, so any target policy
+that would rank a different item has no support and IPS is undefined there. Three options. Change serving to log
+propensities: epsilon-greedy or a softmax over scores with a temperature, applied to a small traffic slice, which
+costs a little relevance and buys a permanently reusable logged exploration set. Restrict the estimand to the
+overlap region and report it as such — an estimate of the policy conditional on agreement, not of the policy. Or
+skip off-policy evaluation and go to an interleaving or small-allocation online test, accepting the queue cost. I
+would push for the logged-propensity slice, because it pays off across every future candidate. Red flag. Candid‐
+ate fits a propensity model to the deterministic logs and proceeds as if positivity held.
+</p><h3 id="the-offline-online-gap-and-how-to-shrink-it-548">The offline-online gap and how to shrink it</h3><p>
+Five causes cover nearly everything.
+•
+•
+•
+•
+•
+Distribution shift between the evaluation window and the experiment window: seasonality, a marketing
+push, a UI change. Reduce it by evaluating on the most recent complete window and re-running the
+evaluation immediately before the experiment starts.
+Feedback loops: the model changes what is logged, so the improvement erodes or amplifies. Reduce it by
+including a backtest over multiple rolling origins and by watching the experiment over more than one
+refresh cycle of the training data.
+Position and selection bias: offline labels are conditioned on what the old system showed and where.
+Reduce it with position-debiased training targets and randomised-exposure logging.
+Metric mismatch: the offline proxy is not monotone in the online objective. Reduce it by regressing
+historical offline deltas against realised online deltas across past experiments; the correlation you find is
+the empirical value of your offline gate, and it is usually far below one.
+Unmodelled system constraints: latency budgets, candidate-set truncation, caching, fallbacks and feature
+staleness in serving. Reduce it with a shadow deployment that scores live traffic through the real serving
+path and diffs against the offline scores — a nonzero diff rate is a training-serving skew bug, and finding it
+before the experiment saves a week.
+448</p></section><section id="page-449"><small>Page 449</small><p>Chapter 18. Evaluation and Experimentation
+Candidate model trained
+Offline eval on held out
+window
+Slice report and gates
+Error analysis and
+ablations
+Shadow scoring on live
+traffic
+slice blocker
+Skew diff below
+threshold
+skew detected
+Online experiment queue
+Back to modelling
+Ship decision
+Figure 18.1 — The offline-online gap and how to shrink it
+Each stage in that funnel discards candidates more cheaply than the stage after it, and the discipline of the
+whole chapter is to keep it that way: never let something reach the experiment queue that a slice report or a
+shadow diff could have killed for free.
+</p><h3 id="the-randomisation-unit-is-the-design-549">The randomisation unit is the design</h3><p>
+An online experiment estimates a causal quantity: the difference in a metric between the world where every
+eligible entity receives the new model and the world where every entity receives the old one. Randomisation
+buys you that causal claim, but only at the level of the unit you randomise.
+449</p></section><section id="page-450"><small>Page 450</small><p>Chapter 18. Evaluation and Experimentation
+Three properties must hold for the assignment function.
+•
+•
+•
+Deterministic. The same unit must map to the same arm on every request, in every service, for the life of
+the experiment. In practice this means hashing, not sampling: bucket = hash(unit_id + &quot;:&quot; + experi‐
+ment_salt) mod 10000. A coin flip per request would leak treatment across arms and destroy the contrast.
+Independent of the outcome. The hash must not depend on anything downstream of exposure. Assigning
+on &quot;users who clicked yesterday&quot; or re-randomising users who churn creates selection on a post-treatment
+variable and biases the estimate in an unrecoverable direction.
+Salted per experiment. Reusing one salt across experiments makes concurrent tests perfectly correlated:
+the same users always land in treatment, and any carryover from experiment A shows up as an effect in
+experiment B.
+The unit choice is a trade-off between statistical power and the validity of the independence assumption.
+Unit Variance per unit Consistency of user ex‐
+perience
+Fails when
+Request Lowest, so highest
+power
+None; a user sees both
+models
+Any metric aggregated per user or per
+session; any UI change
+Session Low Within a session only Metrics spanning sessions such as day-2 re‐
+tention
+User Higher Full Users share accounts or devices; cross-user
+spillover
+Cluster such as city or社
+supply pool
+Highest Full Rarely; used precisely when spillover exists
+The failure mode interviewers look for is a unit mismatch: randomising at request level while analysing a per-
+user metric. If a user issues 40 requests split roughly evenly across arms, the per-user metric is contaminated
+by both models, the measured effect is attenuated towards zero, and the variance estimate is wrong because
+observations within a user are correlated but treated as independent. The rule is simple: the analysis unit must
+be at or above the randomisation unit, and if you must analyse below it, use a cluster-robust variance
+estimator or the delta method.
+Interview probe. You randomise at request level to get more power, and the primary metric is sessions with at
+least one purchase. What breaks? Strong answer. Both the point estimate and the variance. Each session con‐
+tains requests from both arms, so the treatment contrast is diluted roughly in proportion to the fraction of a
+session&#x27;s requests that got treatment, biasing the effect towards zero. Separately, requests within a session are
+positively correlated, so the naive standard error understates the true variance and the p-value is anti-conservat‐
+ive. Randomise on session or user, or keep request randomisation only for metrics defined per request such as
+latency or per-request click rate. Red flag. Candidate says request-level randomisation is always better because n
+is larger, without mentioning correlation or dilution.
+</p><h3 id="designing-the-test-before-you-see-data-550">Designing the test before you see data</h3><p>
+Fix four things in writing before traffic starts.
+Primary metric. One metric, chosen for its causal link to the product goal, sensitive enough to move within
+the run length. Declaring it afterwards is how teams launch noise.
+450</p></section><section id="page-451"><small>Page 451</small><p>Chapter 18. Evaluation and Experimentation
+Guardrail metrics. Metrics that must not degrade even if the primary improves: p99 latency, error rate, crash
+rate, ad revenue, unsubscribe rate, cost per thousand requests. These are tested for non-inferiority against a
+tolerance, not for improvement.
+Minimum detectable effect (MDE). The smallest true effect worth shipping, decided from the cost side:
+engineering maintenance, serving cost, latency. If a 0.1 percent lift does not pay for a model that doubles
+inference cost, do not power the test for 0.1 percent.
+Duration and sample size. For a two-arm test on the difference of means with equal allocation, let per-unit variance of the metric, the true absolute difference in means, the type I error rate and be the
+the
+power. The estimator is with
+where when the truth is is the number of units per arm. You reject when , the true mean must sit at least . To reject with probability
+standard errors beyond the rejection threshold:
+Solving for gives the formula you should be able to write from memory:
+At and 80 percent power, , so and per
+arm.
+Worked example. Revenue per user per week has mean 2.00 and standard deviation 8.00 in your currency —
+heavy-tailed, as revenue always is. You want to detect a 1 percent relative lift, so . Then
+per arm, five million users in total. If 500,000 new eligible users enter the experiment per day, that is ten days
+of ramp before you even reach the required exposure, and you should run at least one full weekly cycle on top.
+Now note the scaling: dropping the MDE from 1 percent to 0.5 percent quadruples the requirement to 20
+million users. This is the practical fact behind mature experimentation programmes. Model improvements that
+survive offline evaluation typically move online metrics by fractions of a percent, so either you have enormous
+traffic, or you run for months, or you reduce . The third option is the only one you control.
+For a binary metric, . At a 10 percent click rate and a 2 percent relative lift, per arm — far cheaper than revenue, which is why proxy metrics are attract‐
+and
+ive.
+</p><h3 id="the-statistical-machinery-stated-correctly-551">The statistical machinery, stated correctly</h3><p>
+The null hypothesis is that the true difference is zero. The p-value is the probability, computed under the
+null, of observing a test statistic at least as extreme as the one you got. It is not the probability that the null is
+true, not the probability the effect is real, and not one minus the probability that a ship is correct. Say any of
+those in an interview and the loop is over.
+Report a confidence interval instead. &quot;Revenue per user changed by +0.4 percent, 95 percent CI from -0.1
+percent to +0.9 percent&quot; tells the decision maker three things a p-value hides: the sign, the plausible
+451</p></section><section id="page-452"><small>Page 452</small><p>Chapter 18. Evaluation and Experimentation
+magnitude, and whether the test could have detected the MDE at all. An interval from -3 percent to +3
+percent is not a negative result, it is an underpowered one.
+Type I error is rejecting a true null, controlled at . Type II error is failing to reject a false null, with rate ;
+power is at a stated effect size. Power is meaningless without that effect size attached.
+The peeking problem. A fixed-horizon test controls for a single look at a predetermined . If you check
+daily and stop the first time , you have run a multiple test whose family-wise error is far above 0.05,
+and under indefinite monitoring the probability of eventually crossing the threshold under the null tends to
+one. Simulate it rather than trusting the claim:
+import numpy as np
+def peeking_false_positive_rate(n_looks: int, n_per_look: int,
+n_sims: int = 20_000, seed: int = 0) -&gt; float:
+&quot;&quot;&quot;Fraction of A/A experiments that cross p &lt; 0.05 at any interim look.&quot;&quot;&quot;
+rng = np.random.default_rng(seed)
+hits = 0
+for
+_
+in range(n_sims):
+a = rng.normal(size=n_looks * n_per_look)
+b = rng.normal(size=n_looks * n_per_look)
+for k in range(1, n_looks + 1):
+m = k * n_per_look
+diff = a[:m].mean() - b[:m].mean()
+se = np.sqrt(a[:m].var(ddof=1) / m + b[:m].var(ddof=1) / m)
+if abs(diff / se) &gt; 1.96:
+hits += 1
+break
+return hits / n_sims
+for looks in (1, 5, 20):
+print(looks, round(peeking_false_positive_rate(looks, 500), 3))
+One look reproduces the nominal 0.05; five looks and twenty looks climb well above it. There are exactly two
+legitimate fixes. Fix the horizon in advance from the power calculation and read the result once. Or use a se‐
+quential method built for continuous monitoring: group-sequential boundaries with an alpha-spending
+function, which allocates the total across a preset number of interim analyses, or always-valid inference such
+as a mixture sequential probability ratio test that yields confidence sequences valid at every sample size. Both
+trade some power at the final horizon for the right to stop early. Dashboards that show a live p-value with no
+sequential correction are the single most common source of false launches.
+Interview probe. Your dashboard shows p equals 0.03 on day three of a fourteen-day test. Do you ship? Strong
+answer. No. The design fixed the horizon at fourteen days; reading it on day three is an unplanned interim
+analysis and the nominal p-value is not calibrated. Day-three data is also the worst window for novelty effects and
+for weekday composition. If we need early stopping, we should have declared a group-sequential design up front
+with O&#x27;Brien-Fleming style boundaries, which at day three would demand a far more extreme statistic than 1.96
+standard errors. What I would do now is check the guardrails for harm, since stopping early for harm is asymmet‐
+ric and acceptable, and otherwise wait. Red flag. Candidate ships, or proposes to &quot;keep running until it stabil‐
+ises&quot;.
+452</p></section><section id="page-453"><small>Page 453</small><p>Chapter 18. Evaluation and Experimentation
+</p><h3 id="multiple-comparisons-552">Multiple comparisons</h3><p>
+Every experiment scorecard shows dozens of metrics, and each independent test at contributes its
+own false-positive chance: with 40 independent null metrics you expect two significant results by chance. A
+workable policy separates the families.
+•
+•
+•
+Primary metric: one test, , no correction. This is what the experiment was powered for.
+Guardrails: a small fixed family, each tested one-sided for harm. Use Bonferroni, for guardrails, be‐
+cause a false alarm here costs a re-run while a missed regression costs users.
+Secondary and exploratory metrics, and segment slices: control the false discovery rate with Benjamini-
+Hochberg at and treat survivors as hypotheses for a follow-up experiment, never as launch justifica‐
+tion.
+Across concurrent experiments the issue is different. Independent salts make assignments orthogonal, so
+experiments do not bias one another in expectation, but the portfolio still produces false positives at rate
+times the number of tests. Organisations that run thousands of experiments per quarter either accept a known
+false-discovery rate and require replication for surprising wins, or tighten the launch threshold for the primary
+metric.
+</p><h3 id="variance-reduction-553">Variance reduction</h3><p>
+Since to see otherwise.
+, halving variance halves the required sample. This is how mature teams detect effects too small
+Stratification. Partition units into strata (country, platform, heavy versus light user), randomise within each,
+and combine stratum-level estimates weighted by stratum size. Removes the between-stratum component of
+variance. Post-stratification at analysis time achieves nearly the same effect and does not require changing the
+assignment service.
+CUPED. Use a pre-experiment covariate — most often the same metric measured over the two weeks before
+the test — that cannot have been affected by treatment. Define the adjusted outcome
+where is the pooled mean of over both arms. Because across arms, so subtracting it leaves the treatment effect unbiased. The variance is
+is pre-treatment, its mean is equal in expectation
+Differentiating with respect to ordinary least squares slope of on :
+and setting the derivative to zero gives the optimum, which is exactly the
+Substituting back:
+with the correlation between and . The intuition: a user who spent heavily last month will spend heavily
+this month regardless of your model, and that predictable part of the outcome is pure noise for the treatment
+453</p></section><section id="page-454"><small>Page 454</small><p>Chapter 18. Evaluation and Experimentation
+you remove 49 percent of the variance, which is
+contrast. CUPED subtracts the predictable part. At equivalent to nearly doubling traffic for free.
+import numpy as np
+def cuped_effect(y: np.ndarray, x: np.ndarray, treat: np.ndarray) -&gt; tuple[float, float]:
+&quot;&quot;&quot;Return the CUPED-adjusted lift and its standard error.
+y: outcome, x: pre-experiment covariate, treat: 0/1 assignment.&quot;&quot;&quot;
+theta = np.cov(x, y, ddof=1)[0, 1] / np.var(x, ddof=1)
+y_adj= y- theta * (x- x.mean())
+t, c = y_adj[treat == 1], y_adj[treat == 0]
+lift = t.mean() - c.mean()
+se = np.sqrt(t.var(ddof=1) / t.size + c.var(ddof=1) / c.size)
+return lift, se
+Estimate on the pooled data, not per arm, or you reintroduce bias. The covariate must be strictly pre-
+exposure; using an in-experiment covariate conditions on a post-treatment variable and can invert the sign of
+the estimate.
+Less noisy proxies. Trimming or winsorising the top 0.1 percent of a revenue metric cuts dramatically at the
+cost of defining a slightly different estimand — state the trimming rule in advance. Similarly, a bounded proxy
+such as &quot;sessions with a purchase&quot; is far cheaper to power than &quot;revenue per session&quot;; the price is that the
+proxy may move without revenue following.
+Interview probe. CUPED gave you a 40 percent variance reduction on engagement but almost none on revenue.
+Why? Strong answer. Variance reduction is , and is the correlation between the pre-period and in-period
+metric at the user level. Engagement is highly autocorrelated per user, so is large. Revenue is dominated by rare
+large purchases that are close to independent across periods, so is small and the adjustment buys little. Op‐
+tions are a better covariate — a model prediction of spend built from many pre-period features rather than pre-
+period spend alone — plus trimming the tail, and accepting a larger MDE on revenue while treating it as a
+guardrail rather than the primary. Red flag. Candidate proposes using in-experiment data as the covariate to raise
+the correlation.
+454</p></section><section id="page-455"><small>Page 455</small><p>Chapter 18. Evaluation and Experimentation
+</p><h3 id="validity-checks-before-you-read-the-result-554">Validity checks before you read the result</h3><p>
+Hypothesis and primary
+metric
+Power calculation and
+fixed horizon
+A/A run or offline
+replay
+Ramp one percent then
+ten percent
+Automated SRM and
+guardrail monitors
+alarm
+clean
+Halt and debug
+assignment
+Full allocation until
+horizon
+Single scheduled
+analysis
+Ship or iterate or hold
+back
+Figure 18.2 — Validity checks before you read the result
+Sample ratio mismatch (SRM) is the highest-value automated check in the whole system. You planned a
+50/50 split; you observed and units. Under the plan the expected counts are , and
+is compared to a chi-square distribution with one degree of freedom. Alarm at run this check on every experiment every day.
+, not 0.05, because you
+455</p></section><section id="page-456"><small>Page 456</small><p>Chapter 18. Evaluation and Experimentation
+import numpy as np
+from scipy.stats import chi2
+def srm_p_value(observed: np.ndarray, planned_ratio: np.ndarray) -&gt; float:
+expected= planned_ratio / planned_ratio.sum() * observed.sum()
+stat = float(np.sum((observed- expected) ** 2 / expected))
+return float(chi2.sf(stat, df=observed.size- 1))
+print(srm_p_value(np.array([1_000_000, 998_000]), np.array([0.5, 0.5]))) # ~0.16, fine
+print(srm_p_value(np.array([1_000_000, 990_000]), np.array([0.5, 0.5]))) # ~1e-12, broken
+A 1 percent count imbalance across two million users is essentially impossible by chance, and it means
+something in the pipeline is arm-dependent: the treatment model times out and its requests are dropped from
+logging, a redirect loses users, a bot filter is applied after assignment, or the treatment crashes on a subset of
+devices. An SRM invalidates the result outright — do not &quot;adjust for it&quot;, find the cause, because whatever
+removed those units almost certainly removed a non-random subset.
+Check How it is computed Fires when Action
+Sample ratio
+mismatch
+Chi-square on arm counts against planned
+split, alarm at p below 0.001
+Assignment, logging or filtering is arm-
+dependent
+Invalidate and
+debug
+A/A test Two identical arms; effect distribution and p-
+value uniformity over many A/A runs
+Variance estimator or logging join is
+wrong
+Fix the analysis
+pipeline
+Pre-experiment
+balance
+Compare pre-period metrics and covariates
+across arms
+Hashing is correlated with an earlier
+experiment or with user tenure
+Re-salt and re‐
+start
+Exposure con‐
+sistency
+Fraction of units seeing both arms; per-unit arm
+entropy
+Assignment is non-deterministic across
+services
+Fix the assign‐
+ment client
+Guardrail monit‐
+ors
+One-sided non-inferiority on latency, errors,
+Treatment is harmful Auto-halt
+cost
+Metric coverage Null and missing rates per arm Instrumentation differs across arms Invalidate
+An A/A test — same code in both arms — should produce p-values uniform on the unit interval across many
+repetitions. If they are not uniform, your variance estimator is wrong, usually because of clustered
+observations or a join that duplicates rows. Pre-experiment balance compares the arms on metrics from be‐
+fore exposure: a significant difference there means randomisation is compromised, since no treatment existed
+yet.
+</p><h3 id="interference-and-network-effects-555">Interference and network effects</h3><p>
+The estimator above assumes the stable unit treatment value assumption: one unit&#x27;s outcome depends only on
+its own assignment. That fails in three common systems.
+•
+•
+•
+Marketplaces. A better ranking in treatment wins scarce inventory — drivers, listings, ad impressions —
+away from control. The measured lift includes the amount cannibalised from control, so it overstates the
+effect of a full launch, sometimes to the point where a &quot;20 percent lift&quot; is a zero-sum reallocation.
+Social products. Treatment users post more, and their control-arm friends see those posts and engage
+more. Control is contaminated, so the contrast understates the effect.
+Shared resources. A heavier treatment model saturates GPUs or evicts the shared cache, degrading control
+latency. The measured latency delta is understated because the baseline moved.
+456</p></section><section id="page-457"><small>Page 457</small><p>Chapter 18. Evaluation and Experimentation
+Design Randomisation unit Handles Cost
+Cluster ran‐
+domisation
+City, market, social com‐
+munity
+Marketplace and social
+spillover
+Effective n is the number of clusters, so power
+collapses
+Switchback Time slice within a region Marketplace equilibrium,
+shared resources
+Carryover between slices; needs slices longer
+than the system&#x27;s relaxation time
+Budget split Split supply or budget pool
+alongside users
+Ad auctions, inventory
+competition
+Halves each pool, so pacing behaves unlike full
+scale
+Ego-cluster User plus their immediate
+neighbours
+Social interference Approximate; overlapping neighbourhoods
+Cluster randomisation is the honest default when spillover is first-order. The cost is brutal: with 40 cities your
+effective sample size is roughly 40, not 40 million, and between-city variance is large. Pair it with variance
+reduction — stratify clusters by size and pre-period metric level, and always apply CUPED on cluster-level pre-
+period data.
+Switchback tests alternate the whole region between treatment and control on a fixed cadence, say 30-minute
+slices randomised independently. They handle equilibrium effects because the entire market experiences one
+policy at a time. The design assumption is that carryover decays within a slice; discard a burn-in window at
+the start of each slice, and analyse with slice as the unit and a region-by-time-of-day adjustment.
+</p><h3 id="interleaving-for-ranking-556">Interleaving for ranking</h3><p>
+For comparing two rankers, interleaving is dramatically more sensitive than A/B — teams routinely report
+needing one to two orders of magnitude fewer sessions for the same confidence — because it removes
+between-user variance entirely. Each user sees a single merged result list containing documents from both
+rankers and acts as their own control.
+Team-draft interleaving builds the merged list like a schoolyard draft: flip a coin to decide which ranker picks
+first at each round, then that ranker contributes its highest-ranked document not already in the list, and the
+other ranker does the same. Each document is credited to the team that drafted it. The winner of the session is
+the team whose documents received more clicks; aggregate over sessions with a sign test or a paired
+proportion test.
+import random
+from typing import Sequence
+def team_draft(rank_a: Sequence[str], rank_b: Sequence[str], k: int,
+rng: random.Random) -&gt; tuple[list[str], list[str]]:
+&quot;&quot;&quot;Return the interleaved list and the per-position team credit.&quot;&quot;&quot;
+merged: list[str] = []
+credit: list[str] = []
+ia = ib = 0
+while len(merged) &lt; k and (ia &lt; len(rank_a) or ib &lt; len(rank_b)):
+a_first= rng.random() &lt; 0.5
+for team, ranking in (((&quot;A&quot;, rank_a), (&quot;B&quot;, rank_b)) if a_first
+else ((&quot;B&quot;, rank_b), (&quot;A&quot;, rank_a))):
+idx = ia if team == &quot;A&quot; else ib
+while idx &lt; len(ranking) and ranking[idx] in merged:
+idx += 1
+if idx &lt; len(ranking) and len(merged) &lt; k:
+merged.append(ranking[idx])
+credit.append(team)
+idx += 1
+if team == &quot;A&quot;:
+457</p></section><section id="page-458"><small>Page 458</small><p>Chapter 18. Evaluation and Experimentation
+ia = idx
+else:
+ib = idx
+return merged, credit
+The coin flip per round is what keeps position bias balanced: over many sessions each team occupies the top
+slot equally often, so a click advantage cannot be explained by placement.
+The limitation is decisive and interviewers press on it. Interleaving measures relative preference between two
+ranked lists under clicks. It cannot measure absolute engagement, revenue, session length, retention, or
+anything that depends on the user seeing a coherent single-ranker experience — and a merged list is an
+experience neither ranker would ever produce. Ads load, diversity policies and result-page layout effects are
+invisible to it. The standard workflow is therefore two-stage: interleave to screen many ranker candidates
+cheaply, then run a conventional A/B test on the one or two survivors to measure the outcomes the business
+actually pays for.
+</p><h3 id="bandits-instead-of-a-test-557">Bandits instead of a test</h3><p>
+A multi-armed bandit — epsilon-greedy, upper confidence bound, or Thompson sampling — shifts traffic
+towards the arm that looks best as evidence accumulates. It optimises cumulative reward during the learning
+period, which is what you want when the decision is disposable and repeated: which of eight headlines, which
+of twenty creatives, which of a hundred thumbnails. Regret, not inference, is the objective.
+A bandit is the wrong tool when you need an unbiased measurement. Adaptive allocation correlates the
+sample size of an arm with its observed performance, so the naive arm mean is biased — an arm that got
+unlucky early is sampled less and stays unlucky in the estimate. Recovering valid inference requires inverse-
+propensity weighting or adaptively-weighted estimators, which is more machinery than a fixed A/B test.
+Bandits also assume fast, low-noise, per-decision reward; they cannot optimise day-7 retention. And they do
+not enforce guardrails: a bandit will happily route all traffic to an arm that maximises clicks while degrading
+latency or revenue. Use a bandit for allocation among near-equivalent variants with immediate reward, and an
+experiment when the answer must be defensible, when the effect must be quantified for a business case, or
+when guardrails matter.
+</p><h3 id="long-term-effects-558">Long-term effects</h3><p>
+Two transient biases distort the first days of an experiment. A novelty effect is users engaging with a change
+because it is new — the metric spikes and then decays towards baseline over one to three weeks. A primacy
+effect is the reverse: users trained on the old behaviour do worse initially and recover as they learn, so an
+early read understates a genuine win.
+Detection is straightforward. Plot the daily treatment effect, not the cumulative one, and fit a slope against
+days-since-exposure. A cumulative curve hides a decaying effect because it averages over the spike. Separately
+compare the effect among users first exposed on day 1 against users first exposed on day 10 at the same
+tenure: if the day-10 cohort shows a smaller effect at exposure-day 1, the change is at least partly novelty.
+New-user segments, which have no old behaviour to unlearn, isolate primacy.
+For anything cumulative — retention, subscription, ecosystem health, model-induced feedback loops where
+today&#x27;s ranking shapes tomorrow&#x27;s training data — run a holdback. Keep 1 to 5 percent of users on the pre-
+launch stack for a quarter after the ship, and measure the divergence. Holdbacks are also the only clean way to
+458</p></section><section id="page-459"><small>Page 459</small><p>Chapter 18. Evaluation and Experimentation
+measure the aggregate effect of a year of small launches, each of which was individually within noise on
+retention: launch everything, hold back a slice, and read the accumulated gap.
+</p><h3 id="reading-the-result-and-deciding-559">Reading the result and deciding</h3><p>
+Start with validity: SRM clean, guardrails within tolerance, no instrumentation gaps. Only then read the inter‐
+val.
+Compare the confidence interval to the MDE, not to zero. If the interval is entirely above the ship threshold,
+ship. If it straddles zero but excludes the MDE on the upside, you have a confident negative — the effect, if
+any, is too small to pay for the change. If it straddles both, the test was underpowered and the honest report is
+&quot;no information&quot;, followed by a decision about whether more traffic is worth it.
+Weigh effect size against cost explicitly: a 0.3 percent engagement lift that adds 15 milliseconds of p99 latency
+and doubles GPU spend is often a decline. Segment breakdowns are for understanding, not for rescuing a flat
+result — slicing twenty segments at manufactures one significant segment by construction, so apply
+FDR control and treat any interesting slice as a hypothesis for a targeted follow-up. A genuine heterogeneous
+effect that reverses sign in a large segment is a reason to ship with a targeting rule, and also a reason to check
+for Simpson&#x27;s paradox in the pooled number.
+Finally, shipping a neutral result is legitimate and common. A rewrite that matches the baseline while
+removing a legacy feature pipeline, halving serving cost, or cutting tail latency is a win the primary metric was
+never designed to see. State it that way: &quot;neutral on the primary within plus or minus 0.2 percent, guardrails
+clean, ships for a 40 percent reduction in inference cost.&quot;
+Interview probe. Your treatment shows plus 5 percent bookings in a marketplace A/B test with users randomised.
+Leadership wants to launch. What do you say? Strong answer. With user randomisation in a marketplace, part of
+that 5 percent is supply taken from control rather than created. The treatment arm&#x27;s better ranking captures
+scarce inventory, and at full launch there is no control arm to take it from, so the launch effect will be smaller and
+possibly zero. I would validate with a design that respects interference — switchback on time slices within a
+market, or city-level cluster randomisation stratified by market size with CUPED on pre-period bookings — and
+check for the signature of cannibalisation, namely a control-arm booking rate that fell below the pre-period
+baseline. Red flag. Candidate treats the 5 percent as the launch impact because &quot;the randomisation was cor‐
+rect&quot;.
+</p><h3 id="what-changes-when-the-output-is-free-text-560">What changes when the output is free text</h3><p>
+Every metric in classical offline evaluation assumes a comparison operator. Accuracy needs equality, AUC
+needs a ranking, RMSE needs subtraction. Free text supplies none of them, and four properties break simul‐
+taneously.
+There is no single correct answer. For a given prompt there is an equivalence class of acceptable outputs,
+and your reference is one sample from it. Any metric that compares against one reference has a ceiling well
+below 1 even for a system that is perfect, and — worse — the gap between the ceiling and 1 is not constant
+across examples, so the metric is biased in a way that correlates with question type.
+Quality is multi-dimensional and the dimensions trade off. A support answer must be factually correct,
+grounded in the retrieved documents, complete, concise, in the product&#x27;s voice, safe, and in the requested
+format. A prompt change that shortens answers improves conciseness and hurts completeness. Collapse those
+to one scalar and you cannot see that you moved along a Pareto front rather than up.
+459</p></section><section id="page-460"><small>Page 460</small><p>Chapter 18. Evaluation and Experimentation
+The output distribution is stochastic. At any temperature above zero the same input yields different outputs.
+A single generation per example is one draw; the difference you measure between two prompts is a difference
+of two noisy means, and at typical evaluation-set sizes the sampling noise is larger than the effect people ship
+on.
+The ground truth lives in an expert&#x27;s head. For a fraud model the label exists in a database. For a clinical
+summariser, &quot;good&quot; is a policy that a specific clinician holds and has never written down. Before you can
+measure anything you have to elicit that policy as a rubric, which is a knowledge-engineering task, not a
+metrics task.
+The consequence is that evaluation stops being an afterthought and becomes the control loop of the product.
+The model is a commodity you can swap; the prompt is a text file anyone can edit. What determines whether a
+team ships weekly or ships fear is whether a change can be measured in minutes. Teams without an evaluation
+set do not ship slowly, they ship blind and discover regressions from customers.
+</p><h3 id="the-evaluation-hierarchy-561">The evaluation hierarchy</h3><p>
+Layer these cheapest-first, and route each quality dimension to the cheapest layer that can see it.
+Layer Unit cost Coverage Catches Blind to
+Deterministic assertions Microseconds, free Everything, every
+request
+Invalid JSON, missing citation mark‐
+ers, PII patterns, forbidden phrases,
+length bounds, latency
+Anything semantic
+Exact or fuzzy match to
+references
+Milliseconds, free Only closed-form
+tasks
+Classification, extraction, SQL, nu‐
+meric answers, tool-argument cor‐
+rectness
+Open-ended prose
+Similarity metrics such
+as BLEU, ROUGE, em‐
+bedding cosine
+Milliseconds, near
+free
+Any text, but
+weakly informat‐
+ive
+Gross topic drift, empty or truncated
+outputs
+Correctness,
+groundedness,
+tone
+Model-graded rubric One judge call per
+example
+Any text, scales
+to thousands
+Correctness against a rubric, help‐
+fulness, adherence, groundedness
+Anything absent
+from the rubric; its
+own biases
+Human review Minutes of expert
+time
+Tens to low hun‐
+dreds
+Everything, including what the rubric
+missed
+Cannot run per
+commit
+Online outcome metrics Free per event, ex‐
+pensive in traffic
+and time
+All real users Whether any of it mattered Attribution, low-fre‐
+quency failures
+BLEU and ROUGE deserve a specific warning because candidates still reach for them. BLEU is a modified n-
+gram precision against references with a brevity penalty; ROUGE is recall of reference n-grams. Both were
+designed for tasks with tight reference sets — machine translation and extractive summarisation — where
+surface form is genuinely constrained. For open-ended generation they fail in both directions: a correct answer
+phrased differently from the reference scores near zero (false negative), and a fluent answer that reuses the
+reference&#x27;s vocabulary while inverting a fact scores high (false positive). The second failure is the dangerous
+one, because the errors you care about in an LLM product are exactly the ones that change one token — a
+negation, a number, a name — while leaving n-gram overlap intact. Embedding cosine similarity fixes the
+paraphrase problem and keeps the fact-inversion problem, since &quot;the drug is safe for children&quot; and &quot;the drug is
+not safe for children&quot; sit close in embedding space. Use these metrics as smoke detectors for degenerate
+output, never as quality scores.
+460</p></section><section id="page-461"><small>Page 461</small><p>Chapter 18. Evaluation and Experimentation
+</p><h3 id="building-a-task-specific-evaluation-set-562">Building a task-specific evaluation set</h3><p>
+The evaluation set is the asset. It is worth more engineering than the prompt.
+Source from production, not from imagination. Hand-written cases encode what you think users do.
+Sample from real traffic instead, but do not sample uniformly: the head is easy and the failures are in the tail.
+Stratify explicitly — by intent, by customer segment, by language, by input length, by whether retrieval
+returned anything, and by a difficulty proxy. Allocate cells so that a stratum you care about has enough
+examples to move a metric on its own, which means roughly 30 or more per cell, not proportional allocation
+that leaves you five enterprise queries.
+Write the rubric with the domain expert, in the same room. The rubric is a decision procedure: observable
+criteria, an ordinal scale with anchored descriptions of each level, and worked examples at each level. &quot;Rate
+helpfulness 1 to 5&quot; is not a rubric. &quot;3 means the answer is correct but omits one of the required steps; 2 means
+it is correct only for the default configuration&quot; is.
+Measure inter-annotator agreement before you trust any label. Have two annotators label an overlapping
+50 to 100 examples and compute Cohen&#x27;s kappa, which corrects raw agreement for chance:
+Here is the observed proportion of items on which the two annotators agree and is the proportion expec‐
+ted if each annotator drew labels independently from their own marginal distribution. For an ordinal rubric
+use quadratic weights so that a 4-versus-5 disagreement costs less than a 1-versus-5. Below about the
+labels are not a measurement.
+Treat disagreement as a rubric defect. For every disagreement, ask each annotator to point at the rubric line
+that justifies their grade. If neither can, the rubric is underspecified: add a clause and a calibration example,
+then relabel. If both can and the lines conflict, the rubric is inconsistent. Only after those two are exhausted is
+it an annotator problem. This inversion matters because the rubric is the artefact you will hand to the judge
+model, and every ambiguity you leave in it becomes judge variance later.
+Grow from production failures. Every escalation, thumbs-down, and support ticket gets triaged, and the
+reproducible ones become cases with an expert grade attached. Deduplicate by embedding similarity before
+adding, or the set collapses onto whichever failure mode was loudest last month. Keep a fixed, never-removed
+easy stratum: a set made only of hard cases loses the ability to detect a catastrophic regression, because it was
+already scoring low.
+Interview probe. Your evaluation set is 300 examples grown entirely from customer complaints. Scores are flat
+while customers say quality improved. What is wrong? Strong answer. The set is conditioned on failure, so it is a
+biased sample of the input distribution and its difficulty is far above production&#x27;s. It has low power to detect
+improvement on the 95 percent of traffic that already worked, and its per-stratum composition drifts every time
+complaints change, so the metric is not comparable across months. Fix by freezing a stratified random production
+sample as the primary set, keeping the complaint-derived cases as a separate regression suite reported alongside
+it, and reporting both per stratum. Red flag. Candidate proposes adding more complaint cases to increase sensit‐
+ivity.
+461</p></section><section id="page-462"><small>Page 462</small><p>Chapter 18. Evaluation and Experimentation
+</p><h3 id="llm-as-judge-563">LLM-as-judge</h3><p>
+A judge is a language model given a rubric and asked to grade an output. It is the only layer that scales
+semantic judgement to thousands of examples per run, and it is the layer most often deployed without valida‐
+tion.
+Constructing the judge prompt:
+•
+•
+•
+•
+•
+A specific rubric, not a virtue word. Paste the same anchored rubric the humans used. Judges asked to
+rate &quot;quality&quot; regress to a fluency detector.
+A small ordinal scale. Three to five anchored levels. On a 1-to-10 scale the score distribution collapses
+onto 7 and 8; the model cannot discriminate ten levels and neither can your humans, so the extra levels
+are pure noise.
+Justification before the score. Ask for two sentences of evidence citing the specific text, then the score, in
+that order. Ordering matters mechanically: the score token is conditioned on the justification tokens.
+Reverse the order and the justification becomes post-hoc rationalisation of a score already emitted.
+Calibration examples. Two to four graded examples spanning the scale, drawn from your labelled set, in
+the prompt.
+Deterministic parsing and versioning. Structured output, temperature zero, and a judge-prompt version
+identifier logged with every score. A judge prompt edit invalidates historical comparisons exactly like a
+schema migration.
+</p><h3 id="the-bias-catalogue-564">The bias catalogue</h3><p>
+Bias Mechanism How to detect Mitigation
+Position In pairwise grading the candid‐
+ate shown first is favoured
+Run both orders and measure
+the disagreement rate
+Swap positions and average; discard or flag
+order-inconsistent pairs
+Length Longer answers read as more
+thorough
+Regress score on token count
+within a fixed quality band
+Rubric clause penalising unrequested con‐
+tent; report score against length strata
+Self-prefer‐
+ence
+A judge prefers text from its
+own model family or its own
+generations
+Grade a fixed set with judges
+from two families and
+compare rankings
+Use a judge from a different family than the
+system under test; never let a model grade its
+own output in a gate
+Leniency
+drift
+Scores creep up as the rubric,
+prompt or judge model version
+changes
+Re-score a frozen anchor set
+every run and chart it
+Freeze anchor examples; treat anchor move‐
+ment as a judge incident, not a product
+change
+Verbosity of
+reasoning
+Judge talks itself into a higher
+grade
+Compare scores with and
+without justification on the
+same items
+Cap justification length; require it to quote the
+output
+Format halo Markdown headings and bul‐
+lets read as rigour
+Compare plain-text and
+formatted renderings of
+identical content
+Normalise formatting before grading when
+format is not the thing being graded
+</p><h3 id="the-validation-step-most-teams-skip-565">The validation step most teams skip</h3><p>
+A judge is a measurement instrument and must be calibrated against the instrument it replaces. The proced‐
+ure: take 100 to 150 examples with human labels on the same rubric, score them with the judge, and compute
+judge-human agreement with the same statistic you used for human-human agreement. The bar is not &quot;high
+agreement&quot; in the abstract — it is that judge-human agreement falls inside the human-human band. If two
+experts reach and the judge reaches $0.68$, the judge is as good as hiring another expert. If the judge
+462</p></section><section id="page-463"><small>Page 463</small><p>Chapter 18. Evaluation and Experimentation
+reaches $0.31$, iterate: read the disagreements, find the rubric clause that was ambiguous, rewrite it, add a
+calibration example, re-run. Two or three iterations usually move a judge from useless to usable.
+Also inspect the confusion structure, not just the summary statistic. A judge that never assigns the bottom
+grade has zero power to detect the failures you built the evaluation for, even if its correlation looks acceptable.
+Re-validate whenever you change the judge model, the rubric, or the task distribution.
+Interview probe. How do you know your LLM judge is measuring anything? Strong answer. By treating it as an
+instrument with a reference standard. I hold out a human-labelled slice, measure judge-human agreement against
+the human-human ceiling, check per-grade recall so the judge can actually fire on the bad tail, and re-validate on
+judge or rubric changes. Until that number exists, the judge output is a number generator, not a measurement,
+and any decision based on it is unfalsifiable. Red flag. Candidate says a frontier model is strong enough that
+validation is unnecessary.
+</p><h3 id="pairwise-versus-absolute-scoring-566">Pairwise versus absolute scoring</h3><p>
+Pairwise asks which of two outputs is better; absolute asks for a grade on a fixed scale.
+Pairwise has higher inter-rater agreement — relative judgements are easier for humans and models — and
+much higher sensitivity, because it is a paired design in which shared example difficulty cancels. It is right for
+&quot;is this candidate prompt better than production&quot;, for preference data collection, and for model selection. Its
+limitation is that it produces no level: a system can win 60 percent of comparisons against last month&#x27;s system
+while both are unacceptable, and there is no threshold to gate on.
+Absolute scoring produces a level you can track over months, publish as a quality target, and gate on. It costs
+sensitivity and is exposed to leniency drift, which is why the frozen anchor set matters.
+Aggregate pairwise as a win rate with ties counted as half. With more than two systems, fit a Bradley-Terry
+model: give each system a latent strength and model the probability that system is preferred to system
+as
+Fit by maximum likelihood on the comparison counts. This turns a sparse, unbalanced comparison graph
+into a single ranking with standard errors, and it is what leaderboards built from human preference votes are
+doing underneath.
+import numpy as np
+def swap_robust_pairwise(judge, prompts, out_a, out_b) -&gt; dict[str, float]:
+&quot;&quot;&quot;Grade each pair in both orders. Returns win rate for A and the
+position-bias rate. `judge` returns &#x27;first&#x27;, &#x27;second&#x27; or &#x27;tie&#x27;.&quot;&quot;&quot;
+wins_a= ties = inconsistent = 0
+for p, a, b in zip(prompts, out_a, out_b):
+fwd = judge(p, first=a, second=b) # A shown first
+rev = judge(p, first=b, second=a) # B shown first
+pick_fwd= {&quot;first&quot;: &quot;A&quot;, &quot;second&quot;: &quot;B&quot;, &quot;tie&quot;: &quot;T&quot;}[fwd]
+pick_rev= {&quot;first&quot;: &quot;B&quot;, &quot;second&quot;: &quot;A&quot;, &quot;tie&quot;: &quot;T&quot;}[rev]
+if pick_fwd != pick_rev:
+inconsistent += 1
+ties += 1 # order-dependent means no signal
+elif pick_fwd== &quot;A&quot;:
+wins_a += 1
+elif pick_fwd== &quot;T&quot;:
+ties += 1
+n = len(prompts)
+463</p></section><section id="page-464"><small>Page 464</small><p>Chapter 18. Evaluation and Experimentation
+return {&quot;win_rate_a&quot;: (wins_a + 0.5 * ties) / n,
+&quot;position_bias_rate&quot;: inconsistent / n}
+A position-bias rate above roughly 0.2 on pairs you believe are genuinely different means the judge prompt is
+weak, not that the systems are tied.
+</p><h3 id="reference-free-checks-that-matter-in-production-567">Reference-free checks that matter in production</h3><p>
+These run without any reference answer, which is why they can run on live traffic.
+Groundedness, claim by claim. Decompose the answer into atomic claims, then ask an entailment judge, for
+each claim independently, whether the provided context supports it. Score is supported claims over total
+claims. Claim-level decomposition is the whole trick: a whole-answer groundedness grade is dominated by the
+majority of supported text and reliably misses the single fabricated figure, which is the failure that costs you
+the customer.
+Citation validity. Two separate checks: does the cited span exist in the retrieved set (deterministic, free), and
+does that span actually support the sentence it is attached to (entailment call). Systems commonly pass the
+first and fail the second.
+Instruction adherence. Derive a checklist of constraints from the request — format, length, language,
+forbidden actions, required sections — and evaluate one boolean per constraint. Report adherence per
+constraint type; a single aggregate hides that you always fail the length constraint.
+Schema validity. Parse rate and validation rate against the JSON Schema, deterministic and free. Track repair
+rate separately: a system that only passes after a retry is a system with a latency problem.
+Safety classification. A classifier over inputs and outputs, tracked as a rate with an absolute ceiling rather
+than a relative one, because &quot;no worse than last release&quot; is not a safety posture.
+</p><h3 id="statistical-care-with-small-evaluation-sets-568">Statistical care with small evaluation sets</h3><p>
+This is where most LLM evaluation dies, and it is the part interviewers probe hardest.
+Take a pass rate of on examples with one generation each. The standard error is
+which is , so the 95 percent interval is roughly . Comparing two systems meas‐
+ured independently on the same set, the standard error of the difference is , and to detect
+a difference at 80 percent power you need it to exceed . Eleven points. That is the
+number to say out loud: on 200 examples, an unpaired comparison cannot see anything smaller than about
+eleven points, and almost every prompt change people celebrate is three.
+Two levers recover the sensitivity. First, pair the comparison — both systems see the same examples, so ana‐
+lyse only the examples where they disagree. With 200 examples and 20 flips, McNemar&#x27;s standard error on the
+difference is , halving the detectable effect. Second, run each example several times to sep‐
+arate sampling variance from a real change. Let be the between-example variance of true quality and the
+within-example variance from sampling. With generations per example and examples,
+464</p></section><section id="page-465"><small>Page 465</small><p>Increasing out quickly; Chapter 18. Evaluation and Experimentation
+only attacks the second term, so repeats help exactly when generation is high-variance and cap
+to $5$ captures most of the benefit, and beyond that spend the budget on more examples.
+import numpy as np
+def variance_decomposition(scores: np.ndarray) -&gt; dict[str, float]:
+&quot;&quot;&quot;scores: shape (n_examples, k_repeats), values in [0, 1].&quot;&quot;&quot;
+n, k = scores.shape
+per_example= scores.mean(axis=1)
+within = float(scores.var(axis=1, ddof=1).mean()) if k &gt; 1 else 0.0
+total = float(per_example.var(ddof=1))
+between = max(total- within / k, 0.0)
+se = np.sqrt((between + within / k) / n)
+return {&quot;between&quot;: between, &quot;within&quot;: within,
+&quot;mean&quot;: float(per_example.mean()), &quot;se&quot;: float(se),
+&quot;mde_80pct&quot;: float(2.80 * np.sqrt(2) * se)}
+def paired_bootstrap(a: np.ndarray, b: np.ndarray, iters: int = 10_000,
+seed: int = 0) -&gt; tuple[float, float, float]:
+&quot;&quot;&quot;a, b: per-example mean scores for two systems on the SAME examples.&quot;&quot;&quot;
+rng = np.random.default_rng(seed)
+d = a- b
+idx = rng.integers(0, d.size, size=(iters, d.size))
+boot = d[idx].mean(axis=1)
+lo, hi = np.quantile(boot, [0.025, 0.975])
+return float(d.mean()), float(lo), float(hi)
+rng = np.random.default_rng(0)
+base = rng.beta(6, 2, size=200) # latent per-example quality
+sc_a = rng.binomial(1, base[:, None], size=(200, 5)).astype(float)
+sc_b= rng.binomial(1, np.clip(base + 0.03, 0, 1)[:, None], size=(200, 5)).astype(float)
+print(variance_decomposition(sc_a))
+print(paired_bootstrap(sc_a.mean(1), sc_b.mean(1)))
+The operating rule that falls out: compute the minimum detectable effect for your set before running the
+comparison, and refuse to act on any difference smaller than it. If the effect you care about is below the MDE,
+the answer is a bigger set or a paired design, never a louder claim.
+Interview probe. Your judge score went from 3.91 to 4.06 on a 150-example set after a prompt change. Do you
+ship? Strong answer. Not on that evidence. I would compute the paired difference with a bootstrap interval over
+examples, using several generations per example so within-example sampling variance is separated out. On 150
+examples an unpaired difference of 0.15 on a five-point scale is almost certainly inside the noise band. If the
+paired interval excludes zero I would then check that the gain is not concentrated in one stratum and that no
+safety or schema metric regressed, and only then promote it to a canary. Red flag. Candidate ships because the
+number went up, or reruns until it goes up.
+</p><h3 id="regression-suites-in-continuous-integration-569">Regression suites in continuous integration</h3><p>
+Split by cost and latency.
+•
+•
+Per change, under ten minutes. All deterministic assertions on every case, plus a frozen 100 to 150
+example golden set with one generation each and the judge applied only to the strata where judgement is
+required. Hard-fail on schema validity, safety, and any forbidden-content assertion. These are cheap enough
+to run on every commit to a prompt file.
+Nightly, hours and real money. The full stratified set of 500 to 2000 examples, three to five generations
+each, full judge, groundedness claim decomposition, per-stratum reporting, and the frozen anchor set for
+judge drift.
+465</p></section><section id="page-466"><small>Page 466</small><p>Chapter 18. Evaluation and Experimentation
+•
+Pre-release, human in the loop. Fifty examples reviewed by an expert on the same rubric, including
+everything that flipped since the last release.
+Gating criteria must respect the noise floor. Hard gates belong on deterministic and safety metrics, where the
+false-positive rate is near zero. Judge-based metrics get soft gates: block when the paired confidence interval
+on the difference excludes zero and the drop exceeds the pre-computed MDE. A gate that fires on noise is
+muted within a week, and a muted gate is worse than none because it manufactures confidence.
+Report a per-stratum table rather than a headline number, plus the flip list — which specific examples changed
+grade in each direction. Engineers read the flip list; nobody reads the mean.
+Prompt or model or
+retriever change
+Tier 0 deterministic
+assertions
+Tier 1 golden set per
+pull request
+Tier 2 nightly full
+suite with repeats
+Gate on noise aware
+thresholds
+Expert review of flipped
+cases
+Canary on small traffic
+slice
+Online experiment
+Live groundedness
+sampling
+Failure triage queue
+Figure 18.3 — Regression suites in continuous integration
+466</p></section><section id="page-467"><small>Page 467</small><p>Chapter 18. Evaluation and Experimentation
+</p><h3 id="online-evaluation-for-llm-products-570">Online evaluation for LLM products</h3><p>
+Offline sets are a stale sample of a moving distribution, so keep three live channels running.
+Automated sampling on live traffic. Sample a small percentage of production conversations, run grounded‐
+ness, citation validity, adherence and safety checks asynchronously, and alert on the rate rather than on
+individual cases. This is the only mechanism that catches distribution shift — a new customer segment, a
+changed upstream document set — before users complain.
+Implicit signals. Copy, save and accept are positive. Edit is ambiguous: it may mean the answer was nearly
+right, which is good, or that the format was wrong, which is not, so log the edit distance and the direction.
+Retry, rephrase, escalate to a human, and abandon mid-stream are negative and are the highest-volume quality
+signal you will ever have. Instrument them from day one; they cannot be backfilled.
+Explicit feedback. Thumbs are heavily selected — a small, motivated, non-representative slice, skewed
+toward complaints in some products and toward polite positives in others. Use the rate as a change detector
+over time, never as an absolute quality level, and never compare thumbs rates across surfaces with different
+affordances.
+Downstream business outcome. Ticket deflection, resolution without escalation, task completion, conver‐
+sion, retention. This is the only unambiguous signal, and it is slow and noisy. The practical structure is a
+validated proxy chain: show once, with a properly powered experiment, that your offline judge metric moves
+the implicit signals and that the implicit signals move the business outcome; then run day to day on the fast
+proxies and re-validate the chain periodically. The randomisation, power and sequential-testing machinery for
+that experiment is covered earlier in Chapter 18.
+Interview probe. Thumbs-up rate rose four points after a release but escalation rate is unchanged. What do you
+conclude? Strong answer. Most likely the change improved perceived quality — tone, formatting, confidence —
+without improving task resolution, which is exactly the pattern a length-and-format-biased judge also rewards. I
+would segment the thumbs by whether the session resolved, check whether the rating-submission rate itself
+moved since that changes the selection, and look at claim-level groundedness on sampled traffic. If grounded‐
+ness is flat and escalations are flat, I treat it as a presentation win and do not credit it with a quality improvement.
+Red flag. Candidate treats the thumbs movement as proof the model got better.
+</p><h3 id="twelve-interview-questions-571">Twelve interview questions</h3><p>
+Q. Why is BLEU a poor metric for a customer-support answer?
+BLEU is modified n-gram precision against references with a brevity penalty. Open-ended answers have a large
+equivalence class of correct phrasings, so a correct paraphrase scores near zero, while an answer that reuses
+reference vocabulary but negates a fact scores high. It is blind in precisely the direction that matters — single-
+token factual inversions.
+Q. How do you decide between an LLM judge and human review?
+By required volume and by whether the rubric is stable. Judges for per-commit and nightly volume once judge-
+human agreement is inside the human-human band; humans for rubric development, for pre-release samples,
+and for any dimension where judge agreement failed validation. Humans also periodically re-audit the judge.
+Q. How do you validate a judge?
+Human-label 100 to 150 stratified examples on the same rubric, measure judge-human agreement with
+weighted kappa or correlation, compare it to the human-human ceiling on the overlap slice, inspect per-grade
+467</p></section><section id="page-468"><small>Page 468</small><p>Chapter 18. Evaluation and Experimentation
+recall, and iterate the rubric on the disagreements. Re-validate on any judge model, rubric, or task-distribution
+change.
+Q. Your judge shows a strong preference for longer answers. What do you do?
+Confirm it by regressing score on output length within a band of human-equal quality. Then add an explicit
+rubric clause that unrequested content is penalised, report scores stratified by length, and where conciseness is
+the goal, hold length approximately constant between the two systems being compared so the bias cancels in
+the paired difference.
+Q. Pairwise or absolute for a weekly quality dashboard?
+Absolute, because a dashboard needs a level that is comparable across weeks and gateable. Use pairwise for
+the decision of whether a candidate beats production, since it is far more sensitive. Many teams run both:
+absolute for the trend line, pairwise against a frozen reference system for release decisions.
+Q. Two annotators agree on 55 percent of items. First move?
+Read the disagreements and classify each as rubric-ambiguous, rubric-conflicting, or annotator error. Almost
+all will be the first. Rewrite the ambiguous clauses, add calibration examples at the contested boundaries, and
+relabel. Only after agreement is above the target do the labels become usable, and only then does the judge
+get that rubric.
+Q. How do you measure hallucination without reference answers?
+Claim-level groundedness: decompose the answer into atomic claims and check entailment of each against the
+provided context, scoring supported over total. Add citation-support checking. Whole-answer grading under‐
+states the problem because one fabricated claim in ten supported ones barely moves an aggregate judgement.
+Q. How many generations per example, and why more than one?
+Three to five for a stochastic system. One generation conflates sampling variance with the effect of your
+change. Repeats shrink only the within-example term in the variance of the mean, so the return dimin‐
+ishes fast; past five, buy more examples instead.
+Q. What do you hard-gate in CI?
+Schema and parse validity, safety classification rate, forbidden-content assertions, latency budget, and cost per
+request — all metrics whose false-positive rate is near zero. Judge scores get a soft gate keyed to the minimum
+detectable effect, plus a required human look at flipped cases.
+Q. How large must a judge-score difference be before you act?
+Compute it rather than guess. On a 200-example set at a pass rate near 0.8 with an unpaired comparison, the
+80-percent-power minimum detectable effect is about eleven points. Pairing and repeats cut that materially.
+The rule is that the difference must exceed the MDE computed for that specific set and design.
+Q. Your evaluation set scores improved but production complaints rose. Diagnose.
+Either the set no longer matches the traffic distribution — new segment, new document corpus, new client
+surface — or the metric no longer matches user value, typically because the judge rewards a dimension users
+do not care about. Check per-stratum coverage against a fresh production sample, and check the judge against
+fresh human labels drawn from the complaining segment.
+Q. Cheapest way to catch a catastrophic prompt regression before deploy?
+Twenty deterministic assertions on a 30-example smoke set: schema parses, required sections present, no
+empty output, no leaked system prompt, no forbidden phrase, output language correct, latency within budget.
+468</p></section><section id="page-469"><small>Page 469</small><p>Chapter 18. Evaluation and Experimentation
+It costs seconds, needs no judge, and catches the majority of the changes that would have been visible to every
+user.
+</p><h3 id="chapter-18-checklist-572">Chapter 18 checklist</h3><p>
+•
+•
+•
+•
+•
+Free text breaks equality, has multi-dimensional quality, is stochastic, and has no written-down ground
+truth; that is why evaluation is the product&#x27;s control loop.
+Route each quality dimension to the cheapest layer that can see it: assertions, then matching, then judge,
+then humans, then online outcomes.
+BLEU, ROUGE and embedding similarity miss single-token factual inversions; use them only as degenerate-
+output detectors.
+Build the evaluation set from stratified production traffic, not imagination, and keep a frozen easy stratum
+alongside the hard cases.
+Write the rubric with the domain expert, measure inter-annotator agreement, and treat disagreement as a
+rubric defect first.
+•
+•
+•
+•
+•
+•
+•
+Judge prompts need a specific rubric, three to five anchored levels, justification before score, calibration
+examples, temperature zero, and a version identifier.
+Know the bias catalogue — position, length, self-preference, leniency drift — and mitigate position bias by
+swapping and averaging.
+An unvalidated judge is a number generator: measure judge-human agreement against the human-human
+ceiling and iterate the rubric until it clears.
+Pairwise for sensitivity and release decisions, absolute for levels and gates; aggregate multi-system pairwise
+with Bradley-Terry.
+Reference-free production checks are claim-level groundedness, citation support, per-constraint adherence,
+schema validity, and safety rate.
+On 200 examples an unpaired comparison cannot detect less than about eleven points; pair the
+comparison, repeat generations, and compute the MDE before deciding.
+Hard-gate deterministic and safety metrics, soft-gate judge metrics at the noise floor, and report per
+stratum plus the flip list.
+469</p></section><footer><a href="../chapter-17-search-ranking-and-computational-advertising/">← Previous chapter</a><a href="../chapter-19-the-ml-system-design-framework/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

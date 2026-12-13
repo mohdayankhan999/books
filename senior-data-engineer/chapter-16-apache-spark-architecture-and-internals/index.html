@@ -1,0 +1,1304 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 16. Apache Spark: Architecture and Internals</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 16. Apache Spark: Architecture and Internals</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=450">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-lineage-that-explains-the-design-592">The lineage that explains the design</a><a href="#the-in-memory-myth-corrected-593">The in-memory myth, corrected</a><a href="#cluster-anatomy-594">Cluster anatomy</a><a href="#the-execution-hierarchy-595">The execution hierarchy</a><a href="#transformations-actions-lazy-evaluation-596">Transformations, actions, lazy evaluation</a><a href="#counting-stages-from-the-code-597">Counting stages from the code</a><a href="#lineage-and-fault-tolerance-598">Lineage and fault tolerance</a><a href="#rdds-dataframes-and-datasets-599">RDDs, DataFrames and Datasets</a><a href="#sparksession-the-catalog-and-one-plan-from-two-front-ends-600">SparkSession, the catalog, and one plan from two front ends</a><a href="#catalyst-from-parsed-text-to-generated-java-601">Catalyst: from parsed text to generated Java</a><a href="#parsing-and-analysis-602">Parsing and analysis</a><a href="#logical-optimisation-603">Logical optimisation</a><a href="#physical-planning-and-preparation-604">Physical planning and preparation</a><a href="#cost-based-optimisation-and-the-statistics-problem-605">Cost-based optimisation and the statistics problem</a><a href="#reading-a-physical-plan-606">Reading a physical plan</a><a href="#tungsten-binary-rows-and-generated-loops-607">Tungsten: binary rows and generated loops</a><a href="#vectorised-readers-columnar-processing-and-native-engines-608">Vectorised readers, columnar processing and native engines</a><a href="#adaptive-query-execution-609">Adaptive Query Execution</a><a href="#dynamic-partition-pruning-610">Dynamic partition pruning</a><a href="#the-shuffle-is-where-spark-performance-is-decided-611">The shuffle is where Spark performance is decided</a><a href="#the-map-side-step-by-step-612">The map side, step by step</a><a href="#the-reduce-side-613">The reduce side</a><a href="#external-shuffle-service-and-push-based-shuffle-614">External shuffle service and push-based shuffle</a><a href="#configuration-that-governs-the-shuffle-615">Configuration that governs the shuffle</a><a href="#partitioning-as-a-first-class-concept-616">Partitioning as a first-class concept</a><a href="#join-strategies-and-how-spark-chooses-617">Join strategies and how Spark chooses</a><a href="#bucketing-and-pre-partitioned-joins-618">Bucketing and pre-partitioned joins</a><a href="#aggregation-execution-619">Aggregation execution</a><a href="#where-executor-memory-actually-goes-620">Where executor memory actually goes</a><a href="#off-heap-and-container-overhead-621">Off-heap and container overhead</a><a href="#sizing-executors-the-exercise-they-actually-ask-622">Sizing executors: the exercise they actually ask</a><a href="#caching-and-persistence-623">Caching and persistence</a><a href="#serialization-624">Serialization</a><a href="#dynamic-allocation-625">Dynamic allocation</a><a href="#speculative-execution-626">Speculative execution</a><a href="#deployment-targets-627">Deployment targets</a><a href="#chapter-16-checklist-628">Chapter 16 checklist</a></nav></details></aside><article><section id="page-450"><small>Page 450</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Chapter 16. Apache Spark: Architecture and
+Internals
+Spark is the default distributed compute engine in most large data platforms, so an interviewer will assume
+you can explain it from the driver JVM down to a single task reading a single partition, without notes. This
+chapter works top-down: execution model first, then the optimizer, then the shuffle, then memory — the order
+in which real failures cascade. This part covers where Spark came from, what it genuinely made faster, how a
+cluster is arranged, and how your code becomes jobs, stages and tasks. It is graded hard because nearly every
+Spark tuning or debugging question in a senior loop reduces to whether you can locate the problem precisely
+in that hierarchy.
+</p><h3 id="the-lineage-that-explains-the-design-592">The lineage that explains the design</h3><p>
+Google&#x27;s 2003 GFS paper made one bet: disks and machines fail constantly, so replicate large immutable
+blocks across commodity nodes and move computation to the data. HDFS is the open reimplementation — a
+NameNode holding the file-to-block map in memory, DataNodes holding 128 MB blocks with a replication
+factor of 3.
+MapReduce, the 2004 companion, gave you two user functions and a framework-owned shuffle between them.
+Its contract was brutally simple and that is why it was reliable: every map task writes its output to local disk,
+every reduce task fetches and merges those spills, and the reduce output is written to HDFS with full
+replication. Recovery is trivial because every intermediate result is durable. The cost is that materialisation
+between stages is mandatory. A five-step pipeline is five MapReduce jobs, and the data crosses the disk and
+the network four times whether you need it to or not. Worse, each task is a fresh JVM: on a job with 50,000
+tasks you pay JVM startup tens of thousands of times.
+Two things were bolted on. Hadoop 2 split resource management out of MapReduce into YARN — a Resource‐
+Manager negotiating containers, a per-application ApplicationMaster, per-node NodeManagers — which meant
+the cluster was no longer a MapReduce cluster and other engines could run on it. Spark exists in its current
+shape partly because YARN made room for it. And Hive gave you SQL, compiling SELECT ... JOIN ... GROUP
+BY into a chain of MapReduce jobs. It made the platform usable by analysts and simultaneously made the ma‐
+terialisation tax obvious: a three-join query became three or four jobs, each writing its intermediate result to
+HDFS with 3x replication so the next job could read it back.
+Three workloads broke under that model:
+•
+•
+•
+Iterative algorithms. Logistic regression or PageRank over 20 iterations reads the same input 20 times
+from HDFS, because nothing may live across job boundaries.
+Interactive queries. An analyst filtering the same fact table ten different ways pays a full scan every time.
+Multi-stage ETL. The pipeline that is genuinely five steps pays four durable checkpoints it did not ask for.
+Spark&#x27;s answer was a single long-lived application with reusable executor JVMs, a lazily built DAG covering
+the whole pipeline rather than one step, and an explicit choice — cache() — about what to keep in memory
+between passes.
+450</p></section><section id="page-451"><small>Page 451</small><p>Chapter 16. Apache Spark: Architecture and Internals
+</p><h3 id="the-in-memory-myth-corrected-593">The in-memory myth, corrected</h3><p>
+Say &quot;Spark is faster because it is in memory&quot; in an interview and you lose the question. Spark writes shuffle
+map output to local disk exactly as MapReduce does. Sorts spill to disk when they exceed their execution
+memory budget. Aggregation hash maps spill. A cached DataFrame with MEMORY_AND_DISK (the default for
+cache() on a DataFrame) falls back to disk when it does not fit.
+What Spark actually removed is narrower and more defensible:
+•
+•
+•
+•
+Mandatory materialisation between every stage. Narrow transformations are pipelined into one task
+with no serialisation between them, and only shuffle boundaries force a write.
+HDFS round-trips with replication between jobs. Shuffle files are written once to local disk, unreplic‐
+ated, and read over the network by the next stage.
+JVM start per task. Executors are long-lived; a task is a thread on an existing thread pool, so task launch
+overhead is milliseconds, not seconds. This is what makes 200-millisecond tasks viable and therefore makes
+fine-grained partitioning practical.
+Optional reuse of intermediate data. Caching is available, not the default.
+Interview probe. A colleague claims Spark is ten times faster than MapReduce because it keeps data in memory.
+What is actually different, and when would Spark not be faster? Strong answer. The wins are eliminated inter-
+stage materialisation to a replicated filesystem, pipelined narrow operators inside a stage, reusable JVMs, and a
+whole-pipeline optimiser. Spark still writes shuffle data to local disk and still spills. For a single map-only job over
+a large scan, Spark and MapReduce are within noise of each other; the advantage grows with the number of
+stages and with reuse of the same dataset. Red flag. Candidate says Spark never touches disk, or cannot name a
+workload where the gap is small.
+</p><h3 id="cluster-anatomy-594">Cluster anatomy</h3><p>
+A Spark application is one driver process plus N executor processes, brokered by a cluster manager.
+451</p></section><section id="page-452"><small>Page 452</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Driver JVM -
+SparkSession, Catalyst,
+DAG scheduler, task
+scheduler,
+BlockManagerMaster
+Cluster manager - YARN
+ResourceManager or
+Kubernetes API server or
+Standalone master
+Executor 2 - task slots,
+unified memory,
+BlockManager
+Executor 1 - task slots,
+unified memory,
+BlockManager
+Executor N - task slots,
+unified memory,
+BlockManager
+External shuffle service
+- one per node, outlives
+executors
+Object storage or HDFS -
+source and sink
+Figure 16.1 — Cluster anatomy
+The driver runs your main, holds the SparkSession, converts the logical plan into a physical plan, and owns
+two schedulers. The DAG scheduler splits the plan into stages at shuffle boundaries, tracks which stages are
+complete, and resubmits stages on failure. The task scheduler hands individual tasks to executors with local‐
+ity preferences and handles speculation. The BlockManagerMaster tracks where every cached block and every
+shuffle output block lives. The driver also serves the Spark UI and accumulator state, and it is the process that
+receives everything you collect().
+That inventory explains why the driver is a single point of failure: the shuffle map output locations and the
+cached block registry exist only there. Lose the driver and no executor knows what to do next, so the
+application dies. It also explains the two classic driver OOMs — collect() on a large result, and a broadcast
+variable or broadcast join build side that must be materialised in the driver&#x27;s heap before being sent out.
+Each executor is a JVM with a fixed number of task slots ( spark.executor.cores, one task per core by de‐
+fault), a unified memory region shared between execution and storage, and a BlockManager that serves
+cached partitions and shuffle blocks. Executors also report heartbeats; miss spark.network.timeout (120s)
+and the driver declares the executor lost.
+452</p></section><section id="page-453"><small>Page 453</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Failure What is lost Automatically recovered Cost
+Task fails or
+throws
+One partition&#x27;s work Yes, retried up to spark.task.maxFailures (4)
+on another executor
+Seconds
+Executor JVM
+crashes
+Its running tasks, its cached
+blocks, its shuffle files unless an
+external shuffle service holds
+them
+Yes, tasks rescheduled, cached blocks
+recomputed from lineage
+Minutes if a shuffle
+must be regenerated
+Node lost, no
+external shuffle
+service
+All shuffle map output produced
+on that node
+Yes, but the producing stage is partially re-run
+after FetchFailedException
+Expensive, often the
+cause of &quot;the job took
+3x longer today&quot;
+Whole stage
+fails 4 times
+The job No, job aborted Application-level retry
+only
+Driver crashes
+or driver OOM
+Everything No, except cluster-managed restart in YARN
+cluster mode or a Structured Streaming restart
+from checkpoint
+Full re-run
+Cluster man‐
+ager master re‐
+starts
+Nothing immediately; already-
+running executors keep going
+Usually, on reconnect Low
+Deployment mode matters for the driver row: in YARN or Kubernetes cluster mode the driver runs inside the
+cluster as the ApplicationMaster and can be restarted by the resource manager; in client mode it runs where
+you typed spark-submit, so closing your laptop kills the application.
+</p><h3 id="the-execution-hierarchy-595">The execution hierarchy</h3><p>
+Five terms with exact meanings. Interviewers use them as a shibboleth.
+•
+•
+•
+•
+•
+Application — one driver plus its executors, one SparkSession, from spark-submit to exit. Runs zero or
+more jobs.
+Job — the work triggered by exactly one action. count(), collect(), write.save(), show(), toPan‐
+das(), foreach() are actions. One action, one job. Some conveniences fire hidden jobs: reading a CSV
+with inferSchema=true scans the data first, and listing thousands of partition directories launches a
+parallel listing job.
+Stage — a maximal set of pipelined operators with no shuffle inside. Stage boundaries are shuffle
+boundaries, full stop.
+Task — the unit sent to an executor: one stage&#x27;s code applied to one partition. Tasks within a stage are
+identical code over different data.
+Partition — the atomic slice of a dataset. Task count equals partition count; parallelism is min(total task
+slots, partitions).
+</p><h3 id="transformations-actions-lazy-evaluation-596">Transformations, actions, lazy evaluation</h3><p>
+Transformations return a new DataFrame or RDD and execute nothing. Spark accumulates them into a logical
+plan and only compiles and runs when an action demands a result. Laziness is what buys whole-pipeline op‐
+timisation: the engine can push a filter into the Parquet scan or prune columns because it sees the filter before
+it reads a byte.
+Dependencies come in two shapes.
+453</p></section><section id="page-454"><small>Page 454</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Narrow — each child partition depends on a bounded number of parent partitions, so no data crosses the net‐
+work: map, mapPartitions, flatMap, filter, select, withColumn, union, sample, coalesce (fewer parti‐
+tions, by merging locally), and a join between two datasets already co-partitioned on the join key by a
+previous shuffle.
+Wide — child partitions depend on all parents, requiring a repartition of records by key: groupBy with agg,
+reduceByKey, groupByKey, distinct, join (unless broadcast or co-partitioned), cogroup, intersect, ex‐
+cept, orderBy and sortBy, repartition, repartitionByRange, and window functions with a partitionBy
+that does not match the current partitioning.
+A wide dependency forces a stage boundary because the consumer cannot start until every producer has
+finished. A record for key US-WEST may come from any input partition, so the reduce side must wait for all
+map-side outputs to exist before it can safely fetch. That barrier is the stage boundary; the write-then-fetch of
+the intermediate data is the shuffle.
+Inside a stage, operators are pipelined: one task runs scan → filter → project → partial aggregate re‐
+cord by record, with no intermediate collection materialised. This is why adding five withColumn calls to a job
+costs almost nothing structurally.
+</p><h3 id="counting-stages-from-the-code-597">Counting stages from the code</h3><p>
+from pyspark.sql import SparkSession, functions as F
+spark= SparkSession.builder.appName(&quot;revenue_by_region&quot;).getOrCreate()
+orders = spark.read.parquet(&quot;s3a://retail-lake/bronze/orders/dt=2026-08-31&quot;)
+customers = spark.read.parquet(&quot;s3a://retail-lake/dim/customers&quot;)
+net = (orders
+.filter(F.col(&quot;status&quot;) != &quot;CANCELLED&quot;)
+.withColumn(&quot;net_amount&quot;, F.col(&quot;gross_amount&quot;) - F.col(&quot;discount&quot;)))
+rollup= (net.join(customers, on=&quot;customer_id&quot;, how=&quot;inner&quot;)
+.groupBy(&quot;region&quot;, &quot;channel&quot;)
+.agg(F.sum(&quot;net_amount&quot;).alias(&quot;revenue&quot;),
+F.countDistinct(&quot;order_id&quot;).alias(&quot;orders&quot;)))
+(rollup.write.mode(&quot;overwrite&quot;)
+.parquet(&quot;s3a://retail-lake/silver/revenue_by_region/dt=2026-08-31&quot;))
+One action ( write), so one job. Now count the shuffles, assuming customers is larger than
+spark.sql.autoBroadcastJoinThreshold (default 10 MB) so the join is a sort-merge join.
+Stage Work Ends with
+0 Scan orders, push down the status filter, project, compute net_amount, partition by customer_id Shuffle write
+1 Scan customers, project, partition by customer_id Shuffle write
+2 Sort-merge join, partial aggregate on region, channel, order_id Shuffle write
+3 Merge the distinct keys, then partition by region, channel Shuffle write
+4 Final aggregate, write Parquet files Job output
+454</p></section><section id="page-455"><small>Page 455</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Five stages, and the fourth surprises people. A countDistinct alongside a plain sum triggers Catalyst&#x27;s dis‐
+tinct-aggregate rewrite: Spark first aggregates on the grouping keys plus the distinct column, then aggregates
+again on the grouping keys alone. That is a second shuffle you did not write.
+The counting rule for code inspection: stages per job = number of shuffle-producing operators on the
+critical path + 1, counting each side of a non-broadcast join separately, remembering that a distinct
+aggregation adds one, and that broadcast joins and coalesce add none. If customers were 6 MB, stages 0
+and 1 collapse into one broadcast-side scan and the job drops to three stages.
+Interview probe. Your job shows 5 stages but you expected 3. How do you find out why? Strong answer. Open
+the SQL tab in the Spark UI and read the physical plan for Exchange nodes — each one is a stage boundary, and
+the plan names the partitioning it introduced, such as hashpartitioning(region, channel, 200). Cross-check
+with df.explain(&quot;formatted&quot;) before running. Common surprises are distinct aggregations, a window parti‐
+tionBy that disagrees with the group-by keys, an orderBy on the final write, and a join that fell back from
+broadcast because statistics were missing. Red flag. Candidate counts stages by counting actions, or thinks re‐
+partition and coalesce behave the same.
+</p><h3 id="lineage-and-fault-tolerance-598">Lineage and fault tolerance</h3><p>
+Spark does not replicate intermediate data. It records lineage: the deterministic sequence of transformations
+that produced each partition from its inputs. Lose a partition and Spark recomputes it by replaying that se‐
+quence.
+The cost of recomputation depends entirely on dependency type. For a narrow chain, recomputing one lost
+partition means re-reading one input partition and re-running the pipelined operators — cheap and local.
+Across a shuffle it is different: a lost shuffle output partition cannot be regenerated from one parent, because it
+was assembled from all of them. When a reduce task hits FetchFailedException, the DAG scheduler marks
+the map stage&#x27;s output on that host as unavailable and resubmits the missing map tasks, then retries the
+reduce stage. On a node loss with 200 map tasks that ran there, you re-run 200 tasks. This is the mechanism
+behind jobs that mysteriously double in runtime after a spot instance is reclaimed, and the reason an external
+shuffle service (or Kubernetes shuffle tracking) matters: it lets shuffle files survive executor death.
+Long lineages are a second hazard. Iterative code — a loop that unions or joins a DataFrame with itself 200
+times — builds a plan so deep that Catalyst analysis alone becomes slow, and any recomputation replays the
+entire history. checkpoint() truncates it: the RDD or DataFrame is written to reliable storage
+( spark.sparkContext.setCheckpointDir on HDFS or object storage) and its lineage is discarded, so future
+recovery reads the checkpoint instead of replaying. cache() does not truncate lineage — it is a hint that can
+be evicted, so the lineage must be retained as the fallback. localCheckpoint() is faster but writes to executor
+local disk, so it is not fault tolerant. Structured Streaming checkpoints are a different mechanism entirely and
+Chapter 18 covers them.
+Interview probe. An executor dies halfway through a 4-stage job. Walk me through what Spark does. Strong an‐
+swer. Running tasks on that executor are rescheduled elsewhere immediately. Cached partitions it held are
+dropped and recomputed from lineage on first use. If it had already produced shuffle output for a completed stage
+and there is no external shuffle service, consumers fail with FetchFailedException; the DAG scheduler then re‐
+submits only the missing map tasks of the parent stage and retries the child. Stage retries are capped, and
+repeated fetch failures against the same host trigger blacklisting. Red flag. Candidate says the job restarts from
+the beginning, or that caching makes the job fault tolerant.
+455</p></section><section id="page-456"><small>Page 456</small><p>Chapter 16. Apache Spark: Architecture and Internals
+</p><h3 id="rdds-dataframes-and-datasets-599">RDDs, DataFrames and Datasets</h3><p>
+The RDD is the original abstraction: an immutable partitioned collection of JVM objects with a compute
+function, a partitioner, and preferred locations. It gives you total control and total opacity — Spark cannot see
+inside your lambda, so it cannot reorder, prune columns, or push predicates.
+DataFrames trade that control for visibility. A DataFrame is Dataset[Row] with a schema, and the operations
+you apply are expression trees the optimiser can rewrite, plus a columnar in-memory format that avoids per-
+object overhead.
+RDD DataFrame Dataset
+Element type Typed JVM objects Untyped Row with schema Typed case class
+Compile-time type
+safety
+Yes No, column names checked at
+analysis
+Yes
+Catalyst optimisation None Full Full for relational operators, opaque for
+lambdas
+Storage Java objects on heap Tungsten binary, off-heap cap‐
+able
+Tungsten plus encoder round-trip
+Available in Python Yes Yes No
+PySpark perform‐
+ance
+Poor, data serialised to
+Python
+Native JVM speed N/A
+The Python point is the one interviewers press on. With the DataFrame API, PySpark sends only the plan
+across the Py4J bridge — a small serialised description — and all execution happens in the JVM on JVM-native
+binary rows. Python is a client. With RDDs or Python UDFs, every record is pickled, piped to a Python worker
+process, processed, and piped back, which costs serialisation plus a process hop per row. That is why df.fil‐
+ter(col(&quot;amount&quot;) &gt; 100) in PySpark matches Scala, while rdd.filter(lambda r: r.amount &gt; 100) can
+be several times slower. Arrow-based pandas UDFs narrow the gap by batching, but they do not remove the
+boundary.
+RDDs remain the right answer when you need partition-level control the DataFrame API does not expose:
+custom partitioners, zipPartitions, mapPartitions over a non-tabular payload, arbitrary binary formats, or
+a graph algorithm expressed over adjacency structures. In Scala, the Dataset API is stable and widely used for
+typed pipelines, but be honest about its cost: any map or filter taking a lambda is a black box to Catalyst
+and forces a deserialise-into-object, apply, re-serialise cycle. Teams that care about performance write
+relational operations on DataFrames and reserve typed lambdas for the edges.
+</p><h3 id="sparksession-the-catalog-and-one-plan-from-two-front-ends-600">SparkSession, the catalog, and one plan from two front ends</h3><p>
+SparkSession replaced the old pairing of SparkContext and SQLContext as the single entry point, though
+spark.sparkContext is still there for RDDs, accumulators and broadcast variables. The session owns the
+configuration, the Catalog interface ( spark.catalog.listTables(), listColumns, getFunction) and the
+plumbing to the metastore — Hive Metastore, AWS Glue, Unity Catalog, or an Iceberg or Delta Lake catalog
+registered under spark.sql.catalog.&lt;name&gt;.
+Both front ends converge. A SQL string is parsed into an unresolved logical plan; a DataFrame chain builds the
+same unresolved plan directly through the API. The analyzer then resolves table names and column references
+against the catalog, and from that point they are indistinguishable.
+456</p></section><section id="page-457"><small>Page 457</small><p>Chapter 16. Apache Spark: Architecture and Internals
+sql_plan= spark.sql(&quot;&quot;&quot;
+SELECT region, SUM(net_amount) AS revenue
+FROM silver.orders_enriched
+WHERE dt = DATE &#x27;2026-08-31&#x27;
+GROUP BY region
+&quot;&quot;&quot;)
+api_plan= (spark.table(&quot;silver.orders_enriched&quot;)
+.filter(F.col(&quot;dt&quot;) == &quot;2026-08-31&quot;)
+.groupBy(&quot;region&quot;)
+.agg(F.sum(&quot;net_amount&quot;).alias(&quot;revenue&quot;)))
+assert sql_plan._jdf.queryExecution().optimizedPlan().toString() == \
+api_plan._jdf.queryExecution().optimizedPlan().toString()
+That assertion passes, and it is the cleanest way to make the point in an interview: choosing SQL or the
+DataFrame API is a readability and testability decision, not a performance one. Mixing them freely — cre‐
+ateOrReplaceTempView on a DataFrame, then SQL over it — costs nothing at execution time.
+Interview probe. Team A writes everything in spark.sql, Team B writes DataFrame chains. Which pipeline runs
+faster? Strong answer. Neither. Both produce the same analysed and optimised logical plan and the same phys‐
+ical plan. Choose SQL for set-based logic that reviewers and analysts read, and the DataFrame API when you
+need parameterisation, composition into reusable functions, or unit testing of individual steps. The real
+performance divergence comes from Python UDFs and from RDD escapes, not from the front end. Red flag. Can‐
+didate claims SQL is optimised but the DataFrame API is not, or the reverse.
+</p><h3 id="catalyst-from-parsed-text-to-generated-java-601">Catalyst: from parsed text to generated Java</h3><p>
+Everything above the scheduler is Catalyst. It is a tree-rewriting library plus a set of rule batches, and the
+whole DataFrame/SQL/Dataset surface funnels into it. Being able to narrate the pipeline without notes is one
+of the cheapest strong signals you can give in a Spark interview.
+457</p></section><section id="page-458"><small>Page 458</small><p>Chapter 16. Apache Spark: Architecture and Internals
+SQL text or DataFrame
+API
+Unresolved logical plan
+Analyzer plus session
+catalog
+Resolved logical plan
+Rule-based logical
+optimiser
+Optimised logical plan
+Strategies plus cost
+model
+Physical plan
+Preparation rules and
+Exchange insertion
+Whole-stage codegen to
+Java
+RDD of InternalRow
+AQE re-optimises at
+stage boundary
+Figure 16.2 — Catalyst: from parsed text to generated Java
+</p><h3 id="parsing-and-analysis-602">Parsing and analysis</h3><p>
+spark.sql(&quot;...&quot;) goes through an ANTLR grammar into an unresolved logical plan: a tree of Unresolve‐
+dRelation, UnresolvedAttribute, UnresolvedFunction. The DataFrame API skips the parser and builds the
+same tree directly, which is why the two paths optimise identically — there is no &quot;SQL is faster than
+DataFrames&quot; effect in Spark.
+The Analyzer resolves that tree against the session catalog: relations become concrete LogicalRelation or
+DataSourceV2Relation nodes with schemas, attribute names become AttributeReference objects carrying
+an ExprId, functions resolve to expressions, and implicit casts are inserted ( ResolveReferences, Resolve‐
+458</p></section><section id="page-459"><small>Page 459</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Functions, WidenSetOperationTypes, ImplicitTypeCasts). This is where AnalysisException: Column
+&#x27;custmer_id&#x27; cannot be resolved comes from — before any optimisation, before any job. Views are expan‐
+ded here too, which is why a view over a view over a view produces a plan tree hundreds of nodes deep and
+slow analysis times.
+</p><h3 id="logical-optimisation-603">Logical optimisation</h3><p>
+The Optimizer runs fixed-point rule batches over the resolved plan. The ones you should be able to name:
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Predicate pushdown ( PushDownPredicates) moves filters below projections, joins and aggregates, and
+eventually into the scan as PushedFilters.
+Projection pruning ( ColumnPruning) drops unreferenced columns so a Parquet/ORC scan reads only the
+needed column chunks. This is the single largest win on wide lake tables.
+Constant folding ( ConstantFolding) evaluates date_sub(current_date(), 7) once at plan time, not per
+row.
+Boolean simplification ( BooleanSimplification) reduces (a AND b) OR (a AND c) to a AND (b OR c)
+and eliminates tautologies, which matters because it exposes more pushable conjuncts.
+Null propagation ( NullPropagation) rewrites IsNull(Literal(null)) to true and Count(null) to 0,
+and folds expressions that are provably null.
+Filter and limit pushdown through joins ( PushPredicateThroughJoin, LimitPushDown, Elimin‐
+ateOuterJoin): a WHERE d.region = &#x27;EU&#x27; on the null-producing side of a left join both pushes down and
+downgrades the outer join to an inner join.
+Constraint inference ( InferFiltersFromConstraints) derives f.dt IS NOT NULL and transitive equality
+filters from join conditions, so both sides of f.dt = d.dt get a not-null filter pushed into the scan.
+Subquery decorrelation ( PullupCorrelatedPredicates, RewriteCorrelatedScalarSubquery) turns a
+correlated EXISTS/ IN/scalar subquery into a semi-join, anti-join or aggregate-plus-join. Spark cannot
+execute a correlated subquery row by row; if it cannot decorrelate, you get Correlated column is not
+allowed in ....
+Join reordering ( ReorderJoin for star-schema heuristics, CostBasedJoinReorder when CBO is on).
+Partition pruning: static pruning folds partition predicates into the file index so only matching directories
+are listed; dynamic pruning is covered below.
+</p><h3 id="physical-planning-and-preparation-604">Physical planning and preparation</h3><p>
+SparkPlanner applies strategies ( FileSourceStrategy, JoinSelection, Aggregation, BasicOperators) to
+convert logical operators into physical ones. JoinSelection is where broadcast-versus-sort-merge is decided
+(Chapter 16 part c covers the join algorithms themselves). Spark generates candidate plans but, unlike a
+classic optimiser, picks the first valid one per strategy in most cases — real cost comparison only happens in
+the CBO paths and in JoinSelection&#x27;s size thresholds.
+Then come preparation rules, which are the ones people forget: EnsureRequirements inspects each operat‐
+or&#x27;s requiredChildDistribution and requiredChildOrdering and inserts Exchange and Sort nodes where
+they are missing; ReuseExchange and ReuseSubquery deduplicate identical subtrees;
+CollapseCodegenStages fuses operators into whole-stage codegen units; ApplyColumnarRulesAndIn‐
+sertTransitions inserts ColumnarToRow. Shuffles are not chosen by you — they are a consequence of a distri‐
+bution requirement not being satisfied by the child.
+459</p></section><section id="page-460"><small>Page 460</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Interview probe. A colleague says &quot;rewriting this query in the DataFrame API will make it faster than the SQL
+version.&quot; Is that true? Strong answer. No. Both produce the same unresolved logical plan and go through the
+same Analyzer and Optimizer, so the physical plans are identical. Real differences come from typed Dataset
+operations — a filter taking a Scala lambda is an opaque MapPartitions-style expression that Catalyst cannot
+push into the scan, so ds.filter(_.status == &quot;PAID&quot;) reads every column and every row while df.fil‐
+ter($&quot;status&quot; === &quot;PAID&quot;) pushes down. Python UDFs are worse still: they break whole-stage codegen and
+add a serialisation boundary to a Python worker. Red flag. Candidate claims SQL and DataFrames use different
+engines, or that Datasets are always faster because they are typed.
+</p><h3 id="cost-based-optimisation-and-the-statistics-problem-605">Cost-based optimisation and the statistics problem</h3><p>
+By default Catalyst is almost entirely rule-based with one size-driven decision: broadcast join selection using
+sizeInBytes, an estimate propagated up the tree from the scan. For a file source, sizeInBytes starts as the
+sum of on-disk file sizes — which for Parquet with heavy compression can understate in-memory size by 3–
+10x, and which is not reduced at all by a selective filter unless statistics exist.
+The CBO ( spark.sql.cbo.enabled, default false) adds real cardinality estimation. It needs statistics in the
+metastore:
+-- Table-level: row count and total size. NOSCAN reads only file metadata.
+ANALYZE TABLE sales.orders COMPUTE STATISTICS NOSCAN;
+-- Column-level: distinct count, min, max, null count, avg and max length.
+-- This is a full scan of the listed columns. Do not run it on all 300 columns.
+ANALYZE TABLE sales.orders COMPUTE STATISTICS
+FOR COLUMNS customer_id, status, order_ts;
+DESC EXTENDED sales.orders customer_id;
+With spark.sql.statistics.histogram.enabled=true Spark also builds equi-height histograms (254 bins by
+default), which lets it estimate range predicates on skewed columns instead of assuming uniformity. CBO
+changes a plan in three practical situations: it re-estimates filter and join selectivity so a joined intermediate is
+now small enough to broadcast; it enables CostBasedJoinReorder ( spark.sql.cbo.joinReorder.enabled,
+dynamic programming up to spark.sql.cbo.joinReorder.dp.threshold=12 relations) for star and snowflake
+schemas; and it picks build sides for shuffled hash joins more sensibly.
+The honest senior answer is that CBO rarely earns its keep on a lakehouse. Statistics go stale the moment a
+partition is appended, ANALYZE on a multi-terabyte table is itself an expensive job, and many teams never run
+it. Iceberg and Delta Lake carry their own metadata — Delta keeps per-file min/max for the first 32 columns
+( delta.dataSkippingNumIndexedCols), Iceberg keeps column bounds in manifests and NDV sketches in
+Puffin files — which drives file skipping well but does not automatically populate the Spark CBO&#x27;s cardinality
+model. In practice AQE has displaced CBO for most tuning, because runtime statistics are always correct and
+never stale.
+</p><h3 id="reading-a-physical-plan-606">Reading a physical plan</h3><p>
+df.explain(mode) takes five modes. Learn what each is for:
+460</p></section><section id="page-461"><small>Page 461</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Mode Shows Use it when
+simple Physical plan only Quick check of joins and exchanges
+extended Parsed, analysed, optimised logical plans plus physical Proving a rewrite happened at the logical level
+cost Optimised logical plan annotated with sizeInBytes and
+rowCount
+Debugging why a broadcast did or did not happen
+codegen Generated Java source per codegen stage Investigating 64 KB method failures or codegen
+fallback
+formatted Terse tree plus a numbered per-operator detail section Wide plans; the only readable mode past ~15 oper‐
+ators
+An annotated plan for a fact-to-dimension join, read bottom-up:
+AdaptiveSparkPlan isFinalPlan=true -- AQE wrapper; false means not yet ex‐
+ecuted
++- == Final Plan ==
+*(4) HashAggregate(keys=[region#31], functions=[finalmerge_sum(...)])
++- AQEShuffleRead coalesced -- AQE merged 200 shuffle partitions down
++- ShuffleQueryStage 2
++- Exchange hashpartitioning(region#31, 200) -- shuffle; partitioning + target count
++- *(3) HashAggregate(keys=[region#31],
+functions=[partial_sum(amount#12)]) -- map-side partial aggregation
++- *(3) Project [region#31, amount#12]
++- *(3) BroadcastHashJoin [store_id#9],
+[store_id#30], Inner, BuildRight -- SMJ converted to BHJ by AQE
+:- *(3) ColumnarToRow -- vectorised Parquet batches -&gt; UnsafeRow
+: +- FileScan parquet sales.orders[store_id#9,amount#12,dt#15]
+: PartitionFilters: [isnotnull(dt#15), (dt#15 &gt;= 2026-08-01)]
+: PushedFilters: [IsNotNull(store_id)]
+: DataFilters: [isnotnull(store_id#9)]
+: ReadSchema: struct&lt;store_id:bigint,amount:decimal(18,2)&gt;
++- BroadcastQueryStage 1
++- BroadcastExchange HashedRelationBroadcastMode(...)
++- *(1) Filter (isnotnull(store_id#30) AND (country#33 = DE))
++- FileScan parquet dim.stores[store_id#30,region#31,country#33]
+What to actually verify, rather than assume:
+•
+Projection pruning happened if ReadSchema lists only the columns you need. A 300-column ReadSchema
+on a 4-column query means something upstream (a SELECT * view, a Dataset lambda, a UDF over the
+whole row) blocked pruning.
+•
+Predicate pushdown happened if the predicate appears in PushedFilters. DataFilters alone means
+Spark evaluated it after the scan. Note that PushedFilters for Parquet only enables row-group skipping
+via footer statistics — it is not an index, and a non-sorted column gives near-zero skipping.
+•
+Partition pruning happened if PartitionFilters is non-empty. Also check the number of files read
+and filesystem read data size metrics in the SQL tab; a pruned scan touching 12,000 files did not
+prune.
+•
+*(n) prefixes mark whole-stage codegen stages. Operators without a star are not fused.
+•
+Each Exchange is a stage boundary and a shuffle write plus read. Count them; that number times your
+data volume is most of your runtime.
+•
+ColumnarToRow right above a scan is normal. ColumnarToRow and RowToColumnar alternating in the
+middle of a plan means an engine boundary (Photon, Comet, Gluten) is bouncing in and out of native exe‐
+cution.
+461</p></section><section id="page-462"><small>Page 462</small><p>Chapter 16. Apache Spark: Architecture and Internals
+</p><h3 id="tungsten-binary-rows-and-generated-loops-607">Tungsten: binary rows and generated loops</h3><p>
+Tungsten is the execution-layer answer to the fact that the JVM is a bad host for a query engine. A
+java.lang.Long costs 16 bytes of header plus 8 of payload plus a pointer; a Row of 10 columns is 11 objects
+the garbage collector must trace.
+UnsafeRow is a fixed layout in a single contiguous byte array: a null bit set, then an 8-byte slot per field
+(primitives inline, variable-length types as a packed offset-and-length pointing into a trailing region).
+Consequences: one object per row instead of N, no GC tracing of field objects, equality and hashing computed
+directly over bytes, and rows can be moved between memory and disk with a memcpy rather than serialisation.
+Spark can hold this memory off-heap ( spark.memory.offHeap.enabled with spark.memory.offHeap.size),
+taking those bytes out of the GC&#x27;s reach entirely. Tungsten&#x27;s hash map for aggregation and its sorter are cache-
+aware: the sorter keeps a pointer array with an inlined prefix of the sort key so most comparisons are resolved
+without dereferencing into the record, which turns a random-access-heavy sort into a mostly sequential scan.
+Whole-stage code generation is the other half. Instead of the classic Volcano model — one virtual next()
+call per operator per row — Catalyst fuses a chain of operators into a single generated Java method containing
+one loop, with the filters and projections inlined into the loop body. This collapses millions of virtual calls,
+keeps intermediate values in CPU registers, and lets the JIT vectorise. That is the *(3) in the plan.
+Whole-stage codegen turns off, silently, when:
+•
+•
+•
+•
+An operator does not implement CodegenSupport — many data sources, Generate (explode), Python
+UDFs, and some window functions.
+The output has more than spark.sql.codegen.maxFields=100 fields. Wide tables lose codegen entirely.
+The generated method exceeds spark.sql.codegen.hugeMethodLimit=65536 bytes, in which case Spark
+falls back that stage to the interpreted path — and even below that, HotSpot refuses to JIT-compile
+methods over 8 KB of bytecode, so a huge generated method runs interpreted and can be slower than no
+codegen at all.
+Janino compilation fails; with spark.sql.codegen.fallback=true (default) Spark logs the failure and
+falls back rather than erroring, so you only find out from a WARN WholeStageCodegenExec line and a miss‐
+ing star in the plan.
+Interview probe. A query on a 400-column table is far slower per row than the same logic on a narrow table, even
+after column pruning brings the scan down to 6 columns. Why? Strong answer. Check ex‐
+plain(mode=&quot;formatted&quot;) for missing *(n) markers. If an intermediate operator still carries all 400 attributes —
+commonly because of a SELECT * inside a view or a join that projects everything — the operator exceeds
+spark.sql.codegen.maxFields=100 and whole-stage codegen is disabled for that stage, dropping it back to per-
+row virtual dispatch. Also check for a generated method over hugeMethodLimit. The fix is to project explicitly
+before the wide operator, or raise maxFields deliberately after measuring. Red flag. Candidate blames &quot;shuffle&quot;
+without looking at the plan, or proposes more executors.
+</p><h3 id="vectorised-readers-columnar-processing-and-native-engines-608">Vectorised readers, columnar processing and native engines</h3><p>
+The Parquet and ORC readers are vectorised by default
+( spark.sql.parquet.enableVectorizedReader=true): they decode into ColumnarBatch objects of
+spark.sql.parquet.columnarReaderBatchSize=4096 rows held in column vectors, apply dictionary decoding
+lazily, and hand batches to ColumnarToRow which iterates them into UnsafeRows without copying variable-
+length data more than once. The vectorised path is disabled for nested types in older versions and for tables
+462</p></section><section id="page-463"><small>Page 463</small><p>Chapter 16. Apache Spark: Architecture and Internals
+with more than 100 columns in some configurations, and disabling it is a common accidental regression —
+check for FileScan without a preceding ColumnarToRow.
+Beyond the reader, the JVM still executes row-at-a-time. Native engines close that gap by executing the whole
+plan columnar in C++: Photon on Databricks, Apache Gluten with Velox, and Apache DataFusion Comet.
+All three work the same way — they intercept the physical plan, replace supported operators with native ones,
+and fall back to JVM Spark for anything unsupported. Two engineering consequences: the speedup is real for
+scan, filter, hash aggregate and hash join heavy SQL (commonly 2–4x on such workloads) and near zero for
+Python UDF, RDD or ML-heavy pipelines; and partial coverage is a trap, because each fallback inserts a RowTo‐
+Columnar/ ColumnarToRow transition whose cost can erase the gain. Read the plan and count transitions before
+claiming a win.
+</p><h3 id="adaptive-query-execution-609">Adaptive Query Execution</h3><p>
+AQE ( spark.sql.adaptive.enabled=true, default on since Spark 3.2) removes the core weakness of static
+planning: the optimiser guesses cardinalities before it has seen any data. AQE splits the physical plan at every
+Exchange into query stages, runs one stage, reads the map output statistics — the exact compressed byte size
+of every shuffle partition — and re-optimises the remaining plan with those true numbers before submitting
+the next stage. That loop is the arrow back into the optimiser in the diagram above.
+Fea‐
+ture
+Key configs Default What it fixes
+Co‐
+alesce
+shuffle
+parti‐
+tions
+spark.sql.adaptive.coalescePartitions.enabled,
+advisoryPartitionSizeInBytes, coalesceParti‐
+tions.minPartitionSize, parallelismFirst
+on, 64 MB, 1 MB, true Thousands of tiny tasks and tiny
+output files after an over-provi‐
+sioned
+spark.sql.shuffle.partitions
+Con‐
+vert
+sort-
+merge
+join to
+broad‐
+cast
+spark.sql.adaptive.autoBroadcastJoinThreshold inherits
+= 10 MB
+spark.sql.autoBroadcastJoinThreshold
+A side that static estimates
+thought was large but is small
+after filtering
+Split
+skewed
+parti‐
+tions
+spark.sql.adaptive.skewJoin.enabled, skewed‐
+PartitionFactor, skewedPartitionThresholdIn‐
+Bytes
+on, 5.0, 256 MB One or two straggler tasks in a
+shuffled join
+Local
+shuffle
+reader
+spark.sql.adaptive.localShuffleReader.enabled on Removes the network read after
+an SMJ becomes a BHJ
+Coalescing works by starting from initialPartitionNum (or spark.sql.shuffle.partitions) and greedily
+merging contiguous shuffle partitions until each reader&#x27;s input approaches the advisory size. The trap: with
+parallelismFirst=true (the default) Spark ignores advisoryPartitionSizeInBytes and instead merges
+only up to minPartitionSize=1MB, aiming to keep all cores busy. If you set the advisory size to 128 MB and
+nothing changes, that is why — set spark.sql.adaptive.coalescePartitions.parallelismFirst=false.
+Skew splitting fires when a partition is both larger than skewedPartitionThresholdInBytes and larger than
+skewedPartitionFactor times the median partition size. The oversized partition is split into sub-partitions of
+463</p></section><section id="page-464"><small>Page 464</small><p>Chapter 16. Apache Spark: Architecture and Internals
+roughly the advisory size, and the matching partition on the other side is replicated once per split. You see this
+in the plan as AQEShuffleRead skewed and in the SQL tab as a widened task-duration distribution.
+from pyspark.sql import SparkSession
+spark: SparkSession= (
+SparkSession.builder.appName(&quot;orders_daily&quot;)
+# Runtime stats beat guessed stats; leave AQE on and let it choose the count.
+.config(&quot;spark.sql.adaptive.enabled&quot;, &quot;true&quot;)
+.config(&quot;spark.sql.shuffle.partitions&quot;, &quot;2000&quot;) # upper bound, AQE coalesces down
+.config(&quot;spark.sql.adaptive.advisoryPartitionSizeInBytes&quot;, &quot;128m&quot;)
+# Without this, the advisory size above is ignored in favour of 1 MB partitions.
+.config(&quot;spark.sql.adaptive.coalescePartitions.parallelismFirst&quot;, &quot;false&quot;)
+.config(&quot;spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes&quot;, &quot;128m&quot;)
+.config(&quot;spark.sql.adaptive.logLevel&quot;, &quot;INFO&quot;) # logs each re-optimisation decision
+.getOrCreate()
+)
+What AQE cannot fix. It only re-plans at shuffle boundaries, so a stage with no shuffle gets nothing. It cannot
+repair skew present in the input files themselves — 4 GB in one Parquet file and 8 MB in the next is a layout
+problem, not a shuffle problem. It cannot reduce the number of shuffles your query logically requires, change
+your join order (join reordering remains a logical, pre-execution decision), or make a slow Python UDF faster.
+It will not split skew on the streaming side or in joins where splitting is unsound, and forceOptimizeSkewed‐
+Join is off by default because inserting an extra shuffle to enable skew handling is not always a win. Finally,
+AQE cannot help a cached plan reuse or a df.persist() boundary you inserted for the wrong reason.
+Interview probe. AQE is enabled, yet a job still has one task running 40 minutes while 1,999 finish in 30 seconds.
+Where do you look? Strong answer. Confirm whether the straggler is in a shuffle-read stage or a scan stage. If it
+is a scan, AQE is irrelevant — it is input file skew or a single unsplittable file such as gzip CSV; fix the layout or use
+a splittable codec. If it is a shuffle-read stage, check whether the partition exceeded both thresholds: a 200 MB
+partition against a 100 MB median never trips skewedPartitionFactor=5.0, and a single hot key cannot be split
+at all because all its rows hash to one partition, so you need salting or a separate broadcast path for that key.
+Chapter 17 covers those remedies. Red flag. Candidate raises spark.sql.shuffle.partitions and stops there.
+</p><h3 id="dynamic-partition-pruning-610">Dynamic partition pruning</h3><p>
+Static partition pruning only works when the predicate names the partition column literally. The common star-
+schema query does not do that: it filters the dimension and joins on the partition key.
+SELECT d.region, SUM(f.amount)
+FROM sales.orders f JOIN dim.calendar d ON f.order_date= d.cal_date
+WHERE d.fiscal_quarter= &#x27;2026Q3&#x27; GROUP BY d.region;
+-- partitioned by order_date, 3 years of data
+-- no literal predicate on f.order_date
+Dynamic partition pruning ( spark.sql.optimizer.dynamicPartitionPruning.enabled=true) inserts a sub‐
+query into the fact scan&#x27;s PartitionFilters that is evaluated at runtime from the build side of the join, so
+only the ~90 matching date partitions are ever listed and read. The conditions: the pruned side must be a
+partitioned file source, the join key must be the partition column, the join must be an equi-join, and by default
+reuseBroadcastOnly=true means the filter is only injected when the dimension side is already being broad‐
+cast — so a query planned as sort-merge gets no DPP unless you allow a separate subquery run. Spark decides
+whether to bother using useStats and fallbackFilterRatio=0.5.
+464</p></section><section id="page-465"><small>Page 465</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Confirm it fired by looking for dynamicpruningexpression inside PartitionFilters on the FileScan, a
+SubqueryBroadcast or ReusedExchange node in the plan, and — the real proof — a number of files read
+metric far below the table&#x27;s file count in the SQL tab. An explain showing the expression but a scan reading
+every partition means the subquery was not reused and the pruning degraded to a no-op.
+</p><h3 id="the-shuffle-is-where-spark-performance-is-decided-611">The shuffle is where Spark performance is decided</h3><p>
+Every expensive thing Spark does converges on one mechanism. The shuffle is the only point in a job where
+data crosses the network between executors, the only point where intermediate data is written to local disk
+and read back, and the only point where the partitioning of a dataset is redefined. Narrow transformations
+pipeline into a single stage and are essentially free per byte. Everything with a cost boundary is a shuffle: joins
+that are not broadcast, aggregations, distinct, window functions, repartition, and sorts.
+That single mechanism is also where the three chronic failure modes originate. Skew is a shuffle problem: one
+reduce partition receives a hundred times the bytes of its peers because the partitioner hashes a key with a
+heavy value. Spill is a shuffle problem: the map-side buffer or the reduce-side aggregation map exceeds its
+memory budget and writes sorted runs to disk. Small files are a shuffle problem: the last shuffle before a write
+leaves 2,000 partitions, and the writer emits 2,000 objects of 4 MB each.
+</p><h3 id="the-map-side-step-by-step-612">The map side, step by step</h3><p>
+A shuffle map task processes its input partition and, for each output record, computes a partition id from the
+partitioner — HashPartitioner for hash-partitioned exchanges, RangePartitioner for sorts and reparti‐
+tionByRange. The record is serialised into a page of an in-memory buffer that is indexed by partition id. In the
+sort-based shuffle writer (the only writer for wide shuffles since Spark 2.0), records are held in an Extern‐
+alSorter that sorts by partition id — and by key as well when the operator needs sorted output, as sort-merge
+join does.
+When the buffer exceeds its share of execution memory, the sorter spills: it sorts what it holds, serialises it,
+compresses it, and writes a sorted run to local disk. A map task may spill many times. At the end of the task,
+all spilled runs plus whatever remains in memory are merged in a streaming k-way merge and written as ex‐
+actly two files per map task: one shuffle data file containing the partitions laid out contiguously in partition-
+id order, and one index file holding the byte offset where each reduce partition begins. Two files per map task,
+not one per reduce partition — that is the whole point of the sort-based design. The older hash-based writer
+created M × R files and died at scale on file-descriptor limits.
+Two fast paths exist. BypassMergeSortShuffleWriter skips the sort when there is no map-side combine and
+the reduce partition count is at or below spark.shuffle.sort.bypassMergeThreshold (200).
+UnsafeShuffleWriter sorts compressed record pointers rather than records, so merging happens at the byte
+level without deserialising.
+</p><h3 id="the-reduce-side-613">The reduce side</h3><p>
+A reduce task in the next stage needs partition p from every map task in the previous stage. It asks the driver&#x27;s
+MapOutputTracker for the locations and sizes of those blocks, then issues fetch requests to each executor or
+shuffle service, reading the byte range that the index file identifies. Fetches are concurrent and bounded:
+spark.reducer.maxSizeInFlight (default 48 MB) caps outstanding fetched bytes per reduce task, spread
+across up to five concurrent connections; spark.reducer.maxBlocksInFlightPerAddress caps requests to a
+single host so one node is not stampeded. Blocks larger than spark.maxRemoteBlockSizeFetchToMem are
+465</p></section><section id="page-466"><small>Page 466</small><p>Chapter 16. Apache Spark: Architecture and Internals
+streamed to disk instead of being held in memory, which is what saves you from an OOM on a badly skewed
+partition.
+Fetched blocks are decompressed and fed to the consuming operator, which merges them into a hash
+aggregation map, a sort, or the merge phase of a sort-merge join. This is where a FetchFailedException ap‐
+pears: if the remote executor is gone and no external shuffle service holds its files, the reduce task fails, the
+driver marks the map stage&#x27;s output as lost, and the map stage is recomputed. Recomputing a 40-minute map
+stage because one executor was preempted is the most expensive event in a Spark job.
+</p><h3 id="external-shuffle-service-and-push-based-shuffle-614">External shuffle service and push-based shuffle</h3><p>
+The external shuffle service is a long-lived process on each node (a YARN auxiliary service, a DaemonSet on
+Kubernetes) that serves shuffle files from local disk on behalf of executors. With it enabled, shuffle output
+survives the death of the executor that produced it: dynamic allocation can release idle executors, spot
+instances can be reclaimed, and reducers still fetch successfully. Without it, dynamic allocation cannot safely
+scale down after a shuffle write, and every executor loss triggers stage recomputation.
+Push-based shuffle (Magnet, Spark 3.2+, spark.shuffle.push.enabled) attacks the read pattern. In classic
+shuffle a reduce task issues one small random read per map task, and average block size shrinks as parallelism
+grows; at 10,000 map tasks and 10,000 reducers, blocks are kilobytes and the disks do nothing but seek. With
+push-based shuffle, map tasks additionally push blocks to shuffle services chosen per reduce partition, which
+merge them into one large per-reducer file, so reducers do a few large sequential reads. Merged output also
+gives the scheduler locality hints, and if merging fails the reducer falls back to the original unmerged blocks —
+a performance optimisation, not a correctness dependency.
+466</p></section><section id="page-467"><small>Page 467</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Map task record stream
+Partitioner assigns
+partition id
+In-memory buffer sorted
+by partition id
+buffer full
+Spill sorted run to
+local disk
+Streaming k-way merge
+One shuffle data file
+per map task
+Index file of per-
+partition byte offsets
+External shuffle service
+on the node
+Reduce task fetches its
+byte range from every
+map output
+Merge into aggregation
+map or sort buffer
+Figure 16.3 — External shuffle service and push-based shuffle
+Interview probe. A stage fails with FetchFailedException: Failed to connect to executor-17. What
+happened and what do you change? Strong answer. A reduce task could not read shuffle blocks from a node.
+Either the executor died — OOM kill, spot reclaim, node drain — and no external shuffle service is serving its files,
+or the shuffle service is alive but overloaded and connections timed out. Diagnose by checking whether the
+executor is listed as lost in the UI and whether the map stage was retried. Fixes differ: enable
+spark.shuffle.service.enabled so executor loss does not lose shuffle data; if the service is saturated, raise
+spark.shuffle.io.maxRetries and spark.shuffle.io.retryWait to ride out GC pauses, and lower
+spark.reducer.maxReqsInFlight to reduce the stampede. Fewer, larger executors also reduce the fan-out. Red
+flag. Candidate immediately raises spark.executor.memory without establishing whether the remote executor
+died or the fetch merely timed out.
+467</p></section><section id="page-468"><small>Page 468</small><p>Chapter 16. Apache Spark: Architecture and Internals
+</p><h3 id="configuration-that-governs-the-shuffle-615">Configuration that governs the shuffle</h3><p>
+Config De‐
+fault
+What it controls When to change it
+spark.sql.shuffle.partitions 200 Reduce partitions for every SQL ex‐
+change
+Always, for non-trivial
+data; with AQE it be‐
+comes an upper bound
+spark.shuffle.file.buffer 32
+KB
+Per-file in-memory write buffer on
+the map side
+Raise to 512 KB–1 MB
+on large shuffles to cut
+syscalls and disk seeks
+spark.reducer.maxSizeInFlight 48
+MB
+Outstanding fetched bytes per
+reduce task
+Raise to 96–192 MB on
+fast networks; lower if
+reducers OOM during
+fetch
+spark.shuffle.io.maxRetries 3 Fetch retries before failing the task Raise to 10 with retry‐
+Wait 10s on preempt‐
+ible clusters
+spark.sql.adaptive.advisoryPartitionSizeInBytes 64
+MB
+Target post-shuffle partition size for
+AQE coalescing
+Raise to 128–256 MB
+for write-heavy stages
+spark.shuffle.compress true Compress shuffle blocks with
+spark.io.compression.codec
+Leave on; only disable
+when CPU-bound on
+already-compressed
+binary payloads
+Choosing a partition count is arithmetic, not folklore. Estimate the shuffled data volume — not the input file
+size, but the size after projection and filtering, in Spark&#x27;s in-memory/serialised form. Divide by a target
+partition size of 128–200 MB, then round up to a multiple of total cores so the last wave is not one straggler:
+def shuffle_partitions(shuffle_bytes: int, total_cores: int, target_mb: int = 160) -&gt; int:
+&quot;&quot;&quot;Partition count for a shuffle, rounded up to a whole wave of tasks.&quot;&quot;&quot;
+raw = max(1, shuffle_bytes // (target_mb * 1024 * 1024))
+waves = max(1,
+-(-raw // total_cores)) # ceiling division
+return waves * total_cores
+# 2.4 TB shuffled across 400 cores -&gt; 16000 raw -&gt; 40 waves -&gt; 16000 partitions
+shuffle_partitions(2_400 * 1024**3, total_cores=400)
+Too few partitions means each task handles more than it can hold, so it spills and may OOM. Too many means
+per-task scheduling overhead and, worse, an M × R explosion of tiny blocks: at 20,000 × 20,000 you have
+400 million blocks and the fetch metadata alone becomes a problem. AQE coalesces down after the fact, so the
+modern practice is to set a generous partition count and let advisoryPartitionSizeInBytes decide the final
+shape.
+</p><h3 id="partitioning-as-a-first-class-concept-616">Partitioning as a first-class concept</h3><p>
+Partitions on read come from file splits. Spark packs files into partitions targeting
+spark.sql.files.maxPartitionBytes (128 MB), adding spark.sql.files.openCostInBytes (4 MB) to each
+file&#x27;s measured size to model the cost of opening it. That padding is why 10,000 files of 1 MB do not become
+80 partitions: each is charged 5 MB, giving roughly 400 partitions. Splittable formats — Parquet row groups,
+468</p></section><section id="page-469"><small>Page 469</small><p>Chapter 16. Apache Spark: Architecture and Internals
+ORC stripes, uncompressed text — can be divided within a file; gzip text cannot, so one 8 GB gzip file is one
+partition and one core.
+repartition(n) performs a full shuffle to exactly n partitions using round-robin distribution, or hash
+distribution when given columns. coalesce(n) merges existing partitions without a shuffle by assigning
+several upstream partitions to one task. The distinction that interviews probe: coalesce propagates its paral‐
+lelism upstream through the narrow chain. df.map(expensive).coalesce(10) runs the expensive map with
+10 tasks, not with the original parallelism. Use coalesce only to reduce partition count immediately before a
+write when the upstream stage is already cheap or is itself a shuffle boundary; use repartition when you
+need balanced partitions, need to increase the count, or must not throttle upstream work.
+repartitionByRange(n, col) uses a RangePartitioner, which samples the data to compute boundaries,
+then assigns rows to contiguous ranges. It produces ordered partitions — essential before writing sorted files
+for min/max data skipping — and tolerates skew better than hashing for continuous keys, at the cost of a
+sampling job. Hash partitioning gives uniform distribution only if the key has uniform cardinality; a key with
+12 distinct values hashed into 200 partitions leaves 188 empty, and hash(key) % n collisions can co-locate
+two heavy keys.
+Partitioning for a write is a separate decision. df.reparti‐
+tion(&quot;event_date&quot;).write.partitionBy(&quot;event_date&quot;) gives one file per date rather than one per date per
+task, the standard cure for small-file explosions. For high-cardinality partition columns, df.repartition(200,
+&quot;event_date&quot;, &quot;tenant_id&quot;) or write.option(&quot;maxRecordsPerFile&quot;, 2_000_000) keeps file sizes bounded.
+</p><h3 id="join-strategies-and-how-spark-chooses-617">Join strategies and how Spark chooses</h3><p>
+Spark&#x27;s JoinSelection strategy walks a fixed priority order. Hints first; then broadcast if either side&#x27;s
+estimated size is below spark.sql.autoBroadcastJoinThreshold (10 MB default) and the join type allows it;
+then shuffle hash join if spark.sql.join.preferSortMergeJoin is false or one side is small enough to build a
+local hash map; then sort-merge join if the keys are orderable; then broadcast nested loop or cartesian product
+as the fallback for non-equi joins.
+Broadcast hash join collects the small side to the driver, builds a hash relation, and ships it to every executor,
+which then probes it while streaming the large side. No shuffle of the large table at all. The failure mode is
+precise: the driver must materialise the whole small side in its heap, so broadcasting a table whose estimated
+size was 8 MB but whose actual size is 3 GB gives you Total size of serialized results exceeds
+spark.driver.maxResultSize or a driver OOM, and the entire application dies rather than one task. Stale
+statistics on a partitioned Hive table are the usual cause. spark.sql.broadcastTimeout (300s) is the other
+symptom.
+Shuffle hash join shuffles both sides on the join keys, then builds an in-memory hash map from the smaller
+side of each partition pair and probes with the other. It skips sorting, so it beats sort-merge when the build side
+per partition fits in execution memory — roughly when the build side is smaller than autoBroadcastJoin‐
+Threshold × shuffle partitions and at least three times smaller than the stream side. AQE converts sort-
+merge joins to shuffle hash joins at runtime when actual partition statistics justify it.
+Sort-merge join is the default for large-to-large. Both sides are shuffled on the key, each partition is sorted,
+and the two sorted streams are merged in one pass. It is robust — sorting is external, so it spills gracefully —
+but it pays an O(n log n) sort on both sides and handles skew badly: one key with 200 million rows lands in
+one reduce partition and one task does all the work. Chapter 17 covers skew detection and remedies.
+469</p></section><section id="page-470"><small>Page 470</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Broadcast nested loop join and cartesian product appear when there is no equi-join condition; both are O(n
+× m). Seeing CartesianProduct over two large tables almost always means a join condition was dropped or
+an inequality join was written where a range-bucketed equi-join was intended.
+Strategy Chosen when Shuffle Memory risk Hint
+Broadcast hash
+join
+One side under the broadcast threshold
+and the join type permits it
+Small side only,
+via driver
+Driver heap, executor
+heap per copy
+BROADCAST
+Shuffle hash
+join
+Build side fits per-partition memory and
+is much smaller than the stream side
+Both sides Executor hash map,
+spills poorly
+SHUFFLE_HASH
+Sort-merge join Both sides large, keys orderable Both sides Low, sorts spill to
+disk
+MERGE
+Broadcast nes‐
+ted loop
+Non-equi condition, one side small Small side Quadratic time none
+Cartesian
+product
+Inner join with no usable condition Replicate both Catastrophic SHUFFLE_REPLICATE_NL
+SELECT /*+ BROADCAST(d) */
+f.order_id, f.amount, d.region_name
+FROM fact_orders f
+JOIN dim_region d ON f.region_id= d.region_id;
+Interview probe. Your job worked for months, then the driver started OOMing on a join. Nothing in the code
+changed. Why? Strong answer. A dimension table crossed the broadcast threshold, or its statistics went stale so
+the optimiser still estimated it as small. Check the physical plan for BroadcastHashJoin and compare sizeIn‐
+Bytes in the plan against the real table size. Fix by refreshing statistics with
+ANALYZE TABLE ... COMPUTE STATISTICS FOR COLUMNS, lowering spark.sql.autoBroadcastJoinThreshold, or
+forcing MERGE. Set the threshold to -1 to prove the diagnosis. Red flag. Candidate raises spark.driver.memory
+and treats the incident as closed.
+</p><h3 id="bucketing-and-pre-partitioned-joins-618">Bucketing and pre-partitioned joins</h3><p>
+A bucketed table is physically pre-shuffled at write time: rows are hashed on the bucket columns into N buck‐
+ets, and each bucket is one file per partition. When two tables bucketed on the join key are joined, Spark can
+read bucket i of each side into the same task and join without an exchange. If the buckets are also sorted on
+the join key, the sort disappears too and you get a sort-merge join with neither shuffle nor sort.
+CREATE TABLE orders_bucketed (
+order_id BIGINT,
+customer_id BIGINT,
+amount DECIMAL(18,2)
+)
+USING PARQUET
+CLUSTERED BY (customer_id) SORTED BY (customer_id) INTO 512 BUCKETS;
+The conditions are strict and unforgiving. Both tables need the same bucket count (or exact multiples, with
+spark.sql.bucketing.coalesceBucketsInJoin.enabled), the same bucket columns serving as the join keys,
+and the same sort columns for the sort to be elided. Operationally it is fragile: bucketing is metastore metadata
+that Spark trusts without verifying, so a backfill written with a different bucket count silently corrupts results;
+470</p></section><section id="page-471"><small>Page 471</small><p>Chapter 16. Apache Spark: Architecture and Internals
+each write task emits up to N files, so a 512-bucket table written by 1,000 tasks produces 512,000 files unless
+you repartition first; and changing the bucket count means rewriting the table.
+Iceberg and Delta Lake both sidestep the metastore-trust problem. Iceberg exposes its bucket(N, col) parti‐
+tion transform through the DataSource V2 KeyGroupedPartitioning API, so with
+spark.sql.sources.v2.bucketing.enabled Spark performs a storage-partitioned join — shuffle-free, de‐
+rived from the table&#x27;s real partition spec rather than a metastore promise, and tolerant of partition evolution.
+Delta Lake declines the problem: it has no bucketing and instead optimises the scan through liquid clustering,
+OPTIMIZE ZORDER BY, and file-level min/max skipping, on the argument that shuffle removal is too brittle to
+maintain.
+</p><h3 id="aggregation-execution-619">Aggregation execution</h3><p>
+A SQL aggregate compiles into two HashAggregate operators around an exchange: a partial aggregation on
+the map side that reduces each input partition to one row per key, then a shuffle on the grouping keys, then a
+final aggregation that merges the partial buffers. Partial aggregation is why GROUP BY country over a trillion
+rows shuffles almost nothing — 200 keys per map task — and why GROUP BY user_id over the same data
+shuffles nearly everything.
+Three physical operators exist. HashAggregateExec is the fast path: it requires every aggregate buffer field to
+be a fixed-width mutable type, which lets it use an off-heap UnsafeFixedWidthAggregationMap with whole-
+stage code generation, and it falls back to sort-based aggregation when the map spills. ObjectHashAggreg‐
+ateExec handles imperative aggregates with arbitrary Java-object buffers — collect_list, percent‐
+ile_approx, HLL sketches — and reverts to sort-based aggregation once distinct keys exceed
+spark.sql.objectHashAggregate.sortBased.fallbackThreshold (128), because those buffers cannot spill
+incrementally. SortAggregateExec is the last resort: sort by grouping key, aggregate a run at a time, no
+memory ceiling but a full sort.
+COUNT(DISTINCT x) is expensive for a structural reason. Distinct aggregates cannot be merged from partial
+buffers, so Catalyst rewrites them: an Expand operator duplicates each input row once per distinct expression
+with a grouping id, the first aggregation deduplicates on (group keys, x), and a second aggregation counts.
+Two shuffles, and with k distinct expressions the row count is multiplied by roughly k + 1 before the first
+shuffle. Rewrite by aggregating to the distinct grain once, or accept an approximation:
+-- Exact: one shuffle to the distinct grain, one to the reporting grain.
+SELECT country, COUNT(*) AS distinct_users
+FROM (SELECT DISTINCT country, user_id FROM events WHERE dt = DATE &#x27;2026-08-31&#x27;)
+GROUP BY country;
+-- Approximate: single shuffle, mergeable sketches, ~2 percent relative error.
+SELECT country, APPROX_COUNT_DISTINCT(user_id, 0.02) AS distinct_users
+FROM events WHERE dt = DATE &#x27;2026-08-31&#x27;
+GROUP BY country;
+For rollups across many grains, store HLL_SKETCH_AGG(user_id) per day and combine with HLL_UNION_AGG —
+one scan, and week and month figures cost nothing extra.
+471</p></section><section id="page-472"><small>Page 472</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Interview probe. A dashboard query with five COUNT(DISTINCT ...) columns takes 40 minutes over 2 TB. What
+is happening and what do you do? Strong answer. The Expand rewrite duplicates every input row six times be‐
+fore the first shuffle, so 2 TB becomes roughly 12 TB shuffled, and partial aggregation cannot reduce it because
+distinct counting is not mergeable. Confirm by looking for Expand in the plan and comparing shuffle write bytes
+with input bytes. Replace with HLL sketches persisted at the daily grain and unioned at query time, or compute
+each distinct in a separate pre-aggregated subquery and join the five results. Red flag. Candidate only proposes
+more executors, or claims AQE will fix it — AQE reshapes partitions, it does not remove the Expand.
+</p><h3 id="where-executor-memory-actually-goes-620">Where executor memory actually goes</h3><p>
+An executor is one JVM. Reading Parquet, building hash tables, holding cached blocks and writing shuffle files
+all compete for that one heap plus a slice of native memory outside it. The unified memory manager (the
+only one since Spark 2.0) divides the heap in three cuts, starting from spark.executor.memory, which be‐
+comes -Xmx:
+•
+•
+•
+•
+Reserved memory: a hard-coded 300 MB Spark refuses to hand out. Spark will not start an executor with
+less than 1.5 × 300 MB of heap.
+Usable memory = heap − 300 MB.
+Unified region = usable × spark.memory.fraction (default 0.6). The only part Spark accounts for.
+User memory = usable × 0.4. Unaccounted: the contents of a mapPartitions closure, a HashMap you
+built per partition, UDF state, JVM metadata for generated classes. Spark cannot track or spill it, and most
+mystery OOMs live here.
+Inside the unified region, spark.memory.storageFraction (default 0.5) splits it into a storage pool (cached
+blocks, broadcast variables) and an execution pool (shuffle write buffers, sort buffers, aggregation and join
+hash tables). That 0.5 is not a wall but a floor for storage, and borrowing is asymmetric:
+•
+Execution can borrow unused storage memory, and can evict cached blocks to reclaim space down to that
+floor.
+•
+Storage can borrow unused execution memory but can never evict execution. When execution asks for it
+back, storage drops or spills blocks.
+The asymmetry is deliberate: evicting a cached block costs a recomputation, evicting an in-flight aggregation
+buffer costs the task. Execution memory is not recoverable, only re-runnable.
+</p><h3 id="off-heap-and-container-overhead-621">Off-heap and container overhead</h3><p>
+spark.memory.offHeap.enabled=true with spark.memory.offHeap.size adds a second unified region in nat‐
+ive memory, split by the same storageFraction. Tungsten&#x27;s binary rows live there, out of reach of the garbage
+collector, which is why off-heap pays off for large aggregations on heaps where G1 pause times dominate.
+Separately, spark.executor.memoryOverhead (default max(384 MB, 0.10 × executor memory), the factor be‐
+ing spark.executor.memoryOverheadFactor, which defaults to 0.4 for non-JVM applications) reserves native
+memory outside both the heap and the off-heap pool. What lives there: netty&#x27;s direct byte buffers for shuffle
+transfer and block fetch; shuffle write and spill buffers; one thread stack per task; JVM metaspace and code
+cache, which grow with Catalyst plan complexity; Python worker processes in PySpark, one per concurrent
+task, each holding Arrow batches and capped only by spark.executor.pyspark.memory; and native libraries
+— Snappy and Zstd JNI, OpenBLAS under MLlib, S3A client buffers.
+The container the scheduler must allocate is the sum:
+472</p></section><section id="page-473"><small>Page 473</small><p>Chapter 16. Apache Spark: Architecture and Internals
+container = spark.executor.memory
++ spark.executor.memoryOverhead
++ spark.memory.offHeap.size
++ spark.executor.pyspark.memory
+Exceed it and nothing in the JVM notices. The kernel OOM-killer takes the process, the pod exits 137, and the
+driver reports ExecutorLostFailure ... Container killed by YARN for exceeding memory limits or a
+Kubernetes OOMKilled. Chapter 17 covers diagnosis; the point here is that the heap setting alone never
+explains container size.
+Interview probe. You set spark.executor.memory=32g and the pod is killed with exit code 137, but the Spark UI
+shows peak heap under 20 GB. What happened? Strong answer. The kill is off-heap. The container limit was
+breached by native memory — netty direct buffers, Python workers, Zstd JNI, or metaspace from a huge
+generated plan. Check spark.executor.memoryOverhead against the pod limit and raise the overhead factor
+before the heap. Raising spark.executor.memory makes it worse, since the limit is heap plus overhead. Red flag.
+Candidate reaches for a bigger heap, or claims the JVM would have thrown OutOfMemoryError. A container
+OOM-kill is a SIGKILL; the JVM gets no chance to throw.
+</p><h3 id="sizing-executors-the-exercise-they-actually-ask-622">Sizing executors: the exercise they actually ask</h3><p>
+Usually posed as &quot;you have 2 TB of Parquet in object storage and a 30-minute SLA — give me a configuration.&quot;
+Work it in the same order every time.
+Step 1: cores per executor. Five is the practical ceiling. Past roughly five concurrent tasks in one JVM,
+throughput against HDFS or an object store stops scaling: the HDFS client serialises on few connections, and
+the S3A client shares a bounded connection and thread pool per JVM. You also multiply GC pressure across
+tasks sharing one heap. Four or five is standard; three when tasks are memory-hungry.
+Step 2: task count. spark.sql.files.maxPartitionBytes defaults to 128 MB, so 2 TB reads as roughly
+16,000 input partitions. At roughly 30 seconds per task for a scan plus one shuffle, that is about 133 core-
+hours.
+Step 3: total cores from the SLA. 133 core-hours in 30 minutes needs about 270 cores; round to 300 for
+stragglers and ramp-up. At five cores each, 60 executors.
+Step 4: memory per core. Budget 4–8 GB of heap per core for shuffle-and-join work, less for scan-and-write.
+Pick 34 GB for five cores, roughly 6.8 GB per core. The unified region is 0.6 × (34816 − 300) ≈ 20.2 GiB,
+with an execution floor near 10.1 GiB shared by five tasks — about 2 GB per task before spilling. A 128 MB
+compressed partition expands to several hundred MB of rows, so that leaves room for the join hash table.
+Step 5: fit to the node. On a 16 vCPU / 128 GiB instance, three executors of five cores use 15 cores and leave
+one for the kubelet. Overhead is 0.1 × 34816 ≈ 3.4 GiB, so each container is ~38 GiB and three fit in 114
+GiB. Sixty executors is 20 nodes — roughly ten dollars on demand for the half hour, a few on spot. Say the
+cost out loud; sizing is a cost question.
+473</p></section><section id="page-474"><small>Page 474</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Container 38 GiB - pod
+limit
+JVM heap 34 GiB -
+spark.executor.memory
+Overhead 3.4 GiB - netty
+and Python and JNI
+Off-heap region - spark.
+memory.offHeap.size
+Reserved 300 MB - fixed User memory 13.5 GiB -
+40 percent
+Unified 20.2 GiB -
+spark.memory.fraction
+0.6
+Storage pool - floor
+10.1 GiB
+borrows but never
+evicts
+evicts down to the
+storage floor
+Execution pool - floor
+10.1 GiB
+Figure 16.4 — Sizing executors: the exercise they actually ask
+Why not one enormous executor per node? A 110 GiB heap with 15 cores loses four ways. G1 pause times
+scale with live-set size, and a full GC stalls every task on the node. Blast radius: losing that JVM loses all its
+cached blocks and shuffle output. I/O contention: fifteen tasks share one S3A connection pool. Granularity:
+huge executors bin-pack badly and dynamic allocation can only step in large increments.
+Why not one core per executor? Broadcast variables materialise once per executor, so thin executors multiply
+the copies of a 500 MB broadcast. You lose the shared unified pool, so a task needing a transient 4 GB hash
+table cannot borrow from an idle sibling. Shuffle fan-out, open files and connections all grow, and each JVM
+pays metaspace and JIT warm-up separately.
+Interview probe. With 300 cores available, would you run 60 executors of 5 cores or 15 of 20? Strong answer.
+Sixty of five. Past five cores per JVM, HDFS and object-store throughput flattens, and a 20-core executor needs a
+heap large enough for G1 pauses to show. The only argument for the fat shape is broadcast duplication and
+cross-task memory borrowing, and neither outweighs GC and failure blast radius. Red flag. Answering purely
+from total core count, as if executor shape were arithmetic. Shape decides GC behaviour, I/O concurrency and
+recovery cost.
+</p><h3 id="caching-and-persistence-623">Caching and persistence</h3><p>
+cache() is persist(MEMORY_AND_DISK) for a DataFrame and persist(MEMORY_ONLY) for an RDD — worth
+knowing, because the RDD default silently drops blocks that do not fit. DataFrame caching stores a
+compressed columnar InMemoryRelation, not Java objects.
+474</p></section><section id="page-475"><small>Page 475</small><p>Chapter 16. Apache Spark: Architecture and Internals
+Storage level Footprint CPU on read Loses data under
+pressure
+Use when
+MEMORY_ONLY Largest, JVM ob‐
+jects
+None Yes Small RDD reused in a tight
+loop
+MEMORY_AND_DISK Same, spills to local
+disk
+Deserialize on spill
+read
+No Default for DataFrames
+MEMORY_ONLY_SER 2–4x smaller Deserialize every
+read
+Yes Heap-constrained RDD work
+MEMORY_AND_DISK_SER Small, spills Deserialize No Large reused RDD
+DISK_ONLY Local disk only Deserialize plus I/O No Recompute far costlier than a
+disk read
+OFF_HEAP Off-heap, serialized Deserialize No Large caches on GC-bound
+heaps
+*_2 variants Doubled Same No Recompute very expensive,
+nodes flaky
+Caching pays only when both conditions hold: the dataset is consumed more than once, and recomputation
+costs more than the memory pressure you create. A cached DataFrame occupies storage memory execution
+will otherwise evict, so a cache read once is pure loss.
+The right anchor is a branch in the DAG: cache where one dataset feeds two or more downstream actions,
+never a linear chain. Caching a raw Parquet scan is usually wrong — it freezes the plan, so later filters and
+column pruning no longer push into the file reader, and re-reading columnar files with pushdown is often
+cheaper.
+enriched = (
+orders
+.join(F.broadcast(currency_rates), &quot;currency_code&quot;)
+.withColumn(&quot;amount_usd&quot;, F.col(&quot;amount&quot;) * F.col(&quot;rate&quot;))
+)
+enriched.persist(StorageLevel.MEMORY_AND_DISK)
+enriched.count() # materialise once, so both branches hit the cache
+daily_revenue.write.mode(&quot;overwrite&quot;).saveAsTable(&quot;finance.daily_revenue&quot;)
+fraud_features.write.mode(&quot;overwrite&quot;).saveAsTable(&quot;risk.order_features&quot;)
+enriched.unpersist(blocking=True)
+Cached blocks stay pinned until you release them or the ContextCleaner collects an unreachable reference. In
+a long-lived session — a notebook, a Spark Connect server, a streaming driver — stale caches quietly shrink
+the execution pool for every later query. Unpersist as soon as the last consumer runs;
+spark.catalog.clearCache() is the blunt instrument.
+Checkpoint is not caching. df.checkpoint() writes to setCheckpointDir on reliable storage and truncates
+lineage: the plan afterwards is a read from that path. Caching keeps lineage, because a dropped block must be
+recomputable. That matters in two places. In long iterative jobs — a loop that unions or self-joins hundreds of
+times — the plan grows until analysis turns quadratic and driver serialization throws StackOverflowError;
+checkpoint every ten iterations to reset it. In Structured Streaming, a stateful query&#x27;s plan would otherwise
+grow across batches. Cache before checkpointing, since checkpointing recomputes its input. Do not conflate
+any of this with the streaming checkpointLocation, which stores offsets, commit logs and state.
+475</p></section><section id="page-476"><small>Page 476</small><p>Chapter 16. Apache Spark: Architecture and Internals
+</p><h3 id="serialization-624">Serialization</h3><p>
+spark.serializer still defaults to JavaSerializer, which is slow and verbose. Kryo is typically 2–5x smaller
+and faster; the only reasons it is not the default are compatibility and class registration. Register your classes,
+or Kryo writes the fully qualified class name with every record:
+val conf = new SparkConf()
+.set(&quot;spark.serializer&quot;, &quot;org.apache.spark.serializer.KryoSerializer&quot;)
+.set(&quot;spark.kryo.registrationRequired&quot;, &quot;true&quot;) // fail loudly on an unregistered class
+.registerKryoClasses(Array(classOf[OrderEvent], classOf[CustomerProfile]))
+Serialization is a hidden tax in three places: the shuffle, broadcasts (serialized once at the driver, deserialized
+per executor), and cached data at any _SER or off-heap level. spark.kryoserializer.buffer.max defaults to
+64 MB, and one oversized object gives Kryo serialization failed: Buffer overflow. Available: 0, re‐
+quired: ....
+The caveat: on DataFrames and Spark SQL none of this matters much, because Tungsten encoders serialize
+UnsafeRow in a schema-aware binary format that bypasses both. Serializer choice matters for RDD code,
+Dataset[T] with Encoders.kryo, and broadcast variables holding arbitrary objects.
+PySpark&#x27;s equivalent lever is Arrow. With spark.sql.execution.arrow.pyspark.enabled=true, toPandas(),
+createDataFrame from pandas, and all pandas UDFs move columnar Arrow batches between the JVM and the
+Python worker instead of pickling row by row — commonly an order of magnitude faster. Lower
+spark.sql.execution.arrow.maxRecordsPerBatch (default 10,000) when wide rows blow the Python work‐
+er&#x27;s memory. Row-at-a-time Python UDFs get none of this.
+</p><h3 id="dynamic-allocation-625">Dynamic allocation</h3><p>
+With spark.dynamicAllocation.enabled=true, the driver matches executor count to pending work. Requests
+are backlog-driven: after tasks pend for schedulerBacklogTimeout (1s) the driver asks for executors, then
+every sustainedSchedulerBacklogTimeout (1s) asks for an exponentially growing number — 1, 2, 4, 8 — up
+to maxExecutors. Release is idle-driven: no running tasks for executorIdleTimeout (60s) and the executor
+goes back. An executor holding cached blocks is kept forever unless cachedExecutorIdleTimeout is set.
+The constraint is shuffle data: killing an executor destroys shuffle files a later stage still needs. Two solutions.
+The external shuffle service is a node-level daemon serving those files after the executor is gone (standard on
+YARN, absent on Kubernetes). Shuffle tracking
+( spark.dynamicAllocation.shuffleTracking.enabled=true) instead refuses to release executors holding
+referenced shuffle output — the normal Kubernetes path, at the cost of weaker scale-down until the job ends
+or shuffleTracking.timeout fires. A remote shuffle service such as Apache Celeborn restores full elasticity
+and adds a system to operate.
+Dynamic allocation hurts when ramp-up dominates: a two-minute job spends thirty seconds acquiring execut‐
+ors. It hurts cache-heavy pipelines, where scale-down evicts blocks you paid to build. And it fits Structured
+Streaming poorly — micro-batches are short and repetitive, the allocator oscillates, so pin a fixed count.
+476</p></section><section id="page-477"><small>Page 477</small><p>Chapter 16. Apache Spark: Architecture and Internals
+</p><h3 id="speculative-execution-626">Speculative execution</h3><p>
+spark.speculation=true duplicates tasks running much slower than their peers: once specula‐
+tion.quantile (0.75) of a stage finishes, any task exceeding speculation.multiplier (1.5) times the medi‐
+an is relaunched elsewhere; the first attempt to finish wins and the other is killed.
+It fixes environmental stragglers — a failing disk, a throttled NIC, a noisy neighbour, a node about to be
+reclaimed. It does not fix skew. A task slow because it holds 40x the data is slow everywhere, so speculation
+burns a second executor to arrive at the same time while stealing slots from the rest of the stage.
+It is dangerous with non-idempotent writes. Two attempts run concurrently; if a task calls an external API,
+increments a counter, or performs a non-transactional JDBC upsert, both side effects land. File writes are safe
+only under a commit protocol scoping output to a task attempt: the v1 FileOutputCommitter and the S3A
+magic and directory committers stage per attempt and promote on commit, but mapre‐
+duce.fileoutputcommitter.algorithm.version=2 writes straight to the destination, so a killed speculative
+attempt can leave a partial file. Iceberg and Delta Lake are safe because the commit is one atomic metadata
+operation at the driver.
+Interview probe. A nightly job has a few tasks running 20x longer than the rest. Someone enables speculation
+and it gets slower. Why? Strong answer. The stragglers are skewed, not unhealthy. The duplicates take just as
+long, so the stage still waits for the original while paying double and stealing slots. The fix is AQE skew handling
+or a salted key. Red flag. Treating speculation as a general slowness cure, or enabling it on a pipeline writing
+directly to object storage with the v2 committer.
+</p><h3 id="deployment-targets-627">Deployment targets</h3><p>
+YARN Kubernetes Standalone Databricks EMR Serverless
+Resource mod‐
+el
+Containers from a
+shared queue
+Pods on node pools Static worker
+daemons
+Managed
+clusters
+Pre-warmed per
+application
+Isolation cgroups, weak by de‐
+fault
+Namespaces plus
+pod limits
+None between
+apps
+Per-cluster Per-application
+Dynamic alloc‐
+ation
+External shuffle ser‐
+vice, mature
+Shuffle tracking or
+Celeborn
+Supported Managed auto‐
+scaling
+Automatic
+Dependency
+isolation
+Uber JARs, dist cache Image per job Cluster-wide
+classpath
+Cluster libraries Managed or cus‐
+tom image
+Ops burden High if you run Ha‐
+doop
+Medium, needs K8s
+skill
+Low, no multi-
+tenancy
+Low, vendor-
+priced
+Lowest
+Best fit Existing Hadoop es‐
+tates
+Platforms already on
+K8s
+Single-tenant
+clusters
+Teams buying
+velocity
+Bursty batch
+On Kubernetes the driver is a pod that talks to the API server and creates executor pods directly; client mode
+works but leaves the driver outside the cluster lifecycle, so cluster mode is the norm. In production use the
+Spark Operator and its SparkApplication CRD rather than raw spark-submit: declarative specs, retry
+policy, scheduled runs, and pods a platform team can govern with admission control.
+spec:
+executor:
+instances: 60
+cores: 5
+477</p></section><section id="page-478"><small>Page 478</small><p>Chapter 16. Apache Spark: Architecture and Internals
+coreRequest: &quot;4500m&quot; memory: &quot;34g&quot; # heap only
+memoryOverhead: &quot;3400m&quot; nodeSelector:
+karpenter.sh/capacity-type: spot
+driver:
+cores: 4
+memory: &quot;16g&quot;
+nodeSelector:
+karpenter.sh/capacity-type: on-demand # oversubscribe slightly against the Spark core count
+# netty, JNI, Python workers
+# never lose the driver to a reclaim
+Two Kubernetes traps. Pod requests are not Spark settings: spark.kubernetes.executor.request.cores
+controls what the scheduler reserves and may be fractional, while spark.executor.cores controls task con‐
+currency — a request below the Spark core count deliberately oversubscribes CPU, fine for I/O-bound work
+and ruinous for CPU-bound. The pod memory limit, by contrast, must cover heap plus overhead plus off-heap
+plus PySpark memory. Spot instances: executors on spot with tolerations, driver on on-demand, because
+losing a driver kills the application while losing an executor costs a recompute. Pair that with shuffle tracking,
+node decommissioning ( spark.decommission.enabled) so a reclaimed node migrates its shuffle blocks, and
+PVC reuse for shuffle data on long jobs.
+</p><h3 id="chapter-16-checklist-628">Chapter 16 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Heap splits into 300 MB reserved, 40 percent user memory and a 60 percent unified region; user memory
+is untracked and unspillable.
+storageFraction is a floor for storage, not a wall: execution evicts storage down to it, storage never evicts
+execution.
+Container size is heap plus memoryOverhead plus off-heap plus PySpark memory; overhead holds netty
+buffers, Python workers, metaspace and JNI codecs.
+Exit code 137 or &quot;killed for exceeding memory limits&quot; is a native-memory problem; raising the heap makes
+it worse.
+Cap executors near five cores — HDFS and S3 clients stop scaling past that; derive executor count from
+task-hours and the SLA.
+One giant executor loses on GC pauses, blast radius and I/O concurrency; one-core executors lose on
+broadcast duplication and memory sharing.
+Cache only at a DAG branch where data is reused and recomputation costs more than the storage pressure,
+then unpersist explicitly.
+checkpoint truncates lineage to reliable storage; cache preserves it. Cache before checkpointing, and
+never confuse either with a streaming checkpointLocation.
+Kryo with registrationRequired=true matters for RDDs and broadcasts; DataFrames use Tungsten
+encoders and PySpark&#x27;s real lever is Arrow.
+Dynamic allocation needs an external shuffle service on YARN or shuffleTracking on Kubernetes; it hurts
+short jobs, cached pipelines and streaming.
+Speculation fixes sick nodes, not skew, and duplicates side effects for non-idempotent writers.
+On Kubernetes keep drivers on on-demand and executors on spot, and size the pod limit to cover every
+memory region Spark allocates.
+478</p></section><footer><a href="../chapter-15-dataframe-engineering-pandas-polars-and-pyspark-side-by-side/">← Previous chapter</a><a href="../chapter-17-spark-performance-tuning-and-debugging/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

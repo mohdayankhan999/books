@@ -1,0 +1,796 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=638">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#why-kubernetes-literacy-is-now-table-stakes-863">Why Kubernetes literacy is now table stakes</a><a href="#containers-images-layers-and-why-a-fat-image-costs-you-money-864">Containers: images, layers and why a fat image costs you money</a><a href="#kubernetes-primitives-through-a-data-use-case-865">Kubernetes primitives through a data use case</a><a href="#scheduling-and-resources-requests-limits-eviction-866">Scheduling and resources: requests, limits, eviction</a><a href="#autoscaling-in-three-layers-867">Autoscaling in three layers</a><a href="#spot-capacity-without-losing-jobs-868">Spot capacity without losing jobs</a><a href="#the-data-platform-deployments-and-their-signature-failure-869">The data-platform deployments and their signature failure</a><a href="#storage-and-shuffle-the-hard-part-870">Storage and shuffle: the hard part</a><a href="#observability-and-the-commands-that-actually-diagnose-a-job-871">Observability and the commands that actually diagnose a job</a><a href="#infrastructure-as-code-872">Infrastructure as code</a><a href="#terraform-in-the-parts-that-bite-873">Terraform, in the parts that bite</a><a href="#structuring-modules-and-splitting-state-874">Structuring modules and splitting state</a><a href="#what-belongs-in-code-and-what-does-not-875">What belongs in code, and what does not</a><a href="#environments-the-staging-data-problem-876">Environments: the staging data problem</a><a href="#ci-for-data-code-877">CI for data code</a><a href="#cd-for-data-878">CD for data</a><a href="#rollback-for-data-879">Rollback for data</a><a href="#gitops-secrets-and-the-audit-trail-880">GitOps, secrets and the audit trail</a><a href="#interview-questions-and-answers-881">Interview questions and answers</a><a href="#chapter-23-checklist-882">Chapter 23 checklist</a></nav></details></aside><article><section id="page-638"><small>Page 638</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+Chapter 23. Kubernetes, Infrastructure as Code
+and CI/CD for Data
+This chapter covers the operational substrate under a modern data platform: containers and Kubernetes, then
+infrastructure as code, environment promotion and pipeline CI/CD. It is graded because senior data engineers
+are expected to own their runtime, not file a ticket for it — when a Spark executor is OOM-killed at 03:00,
+nobody from the platform team is going to read your DAG for you. Interviews test this indirectly: &quot;your job
+worked in dev and gets evicted in prod, why&quot; separates people who have run things from people who have
+only submitted them. This part covers containers and Kubernetes for data workloads; the rest of the chapter
+covers Terraform, environments and CI/CD.
+</p><h3 id="why-kubernetes-literacy-is-now-table-stakes-863">Why Kubernetes literacy is now table stakes</h3><p>
+Every major data runtime ships a first-class Kubernetes deployment: Spark has a native cluster manager plus
+the Kubeflow Spark Operator, Flink has the official Kubernetes Operator, Airflow 3 runs the
+KubernetesExecutor and the KubernetesPodOperator, Kafka runs under Strimzi in KRaft mode, and Trino
+ships a Helm chart. YARN is in maintenance mode at most large technology companies; new clusters are
+Kubernetes or a vendor abstraction built on it.
+The practical consequence is that the failure modes you debug have moved. On YARN you debugged container
+memory overhead and queue capacity. On Kubernetes you debug image pull latency, CPU throttling from
+cfs_quota, evictions from node pressure, IRSA or Workload Identity token expiry, and shuffle data lost when
+a spot node disappears. Interviewers at large companies increasingly append &quot;and how would you deploy
+this?&quot; to a system design question, and they expect specifics.
+</p><h3 id="containers-images-layers-and-why-a-fat-image-costs-you-money-864">Containers: images, layers and why a fat image costs you money</h3><p>
+A container image is an ordered stack of read-only filesystem layers plus a JSON manifest. Each RUN, COPY or
+ADD in a Dockerfile produces one layer; the runtime unions them and adds a thin writable layer per container.
+The build cache is keyed on the instruction text plus, for COPY, a checksum of the copied files — so a single
+changed byte in a file copied early invalidates every layer after it. That is why dependency installation must
+come before source copy.
+Image size matters more on Kubernetes than on a long-lived VM because pods start constantly. A 6 GB Spark
+image with a full JDK, Hadoop jars, pandas, torch and a cloud CLI has to be pulled onto every new node. At
+a realistic registry throughput of a few hundred megabytes per second, that is tens of seconds of pull plus
+decompression before the container even starts — and with dynamic allocation adding 200 executors across
+30 fresh nodes, you pay it 30 times, in parallel, saturating the node&#x27;s network. Jobs that should take four
+minutes take nine. A trimmed 1.2 GB image (JRE not JDK, only the cloud connector jars you use, no build
+toolchain) is the single cheapest latency win available.
+# Stage 1: resolve Python deps in a fat builder
+FROM python:3.12-slim AS deps
+RUN apt-get update &amp;&amp; apt-get install -y --no-install-recommends gcc g++ \
+&amp;&amp; rm -rf /var/lib/apt/lists/*
+COPY requirements.lock /tmp/requirements.lock
+RUN pip install --no-cache-dir --target=/opt/pydeps -r /tmp/requirements.lock
+638</p></section><section id="page-639"><small>Page 639</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+# Stage 2: runtime, no compiler, no build cache
+FROM apache/spark:4.0.0-scala2.13-java17-python3-ubuntu
+USER root
+COPY --from=deps /opt/pydeps /opt/pydeps
+ENV PYTHONPATH=/opt/pydeps
+# Source last: only this layer rebuilds on a code change
+COPY --chown=185:185 src/ /opt/pipelines/src/
+USER 185
+Three rules an interviewer will look for. First, pin base images by digest, not tag: FROM apache/
+spark@sha256:…. A tag is a mutable pointer; latest in a production manifest means two pods in the same
+Deployment can run different code, and a rollback restores nothing because the tag has moved. Second, tag
+your own images immutably with the Git SHA, and configure the registry to reject overwrites. Third, lock
+dependencies ( uv pip compile, poetry.lock, a Maven BOM) so the same Dockerfile built twice produces
+the same runtime; without a lockfile a transitive PyArrow bump can change Parquet write behaviour between
+builds.
+Interview probe. Your Spark job&#x27;s executor pods take 90 seconds to reach Running on scaled-up nodes but 3
+seconds on warm nodes. Why, and what would you change? Strong answer. Image pull on cold nodes. Verify
+with kubectl describe pod — the Pulling/ Pulled events carry the duration. Fixes in order of leverage: shrink
+the image via multi-stage build and a JRE base; set imagePullPolicy: IfNotPresent with immutable digest tags
+so warm nodes never re-pull; pre-pull the image into the node AMI or via a DaemonSet warmer; use a registry
+pull-through cache in the same region and VPC endpoint so pulls do not egress. Red flag. Candidate blames
+&quot;Kubernetes being slow&quot; or proposes raising the readiness probe timeout, which hides the symptom and does
+nothing for cost.
+</p><h3 id="kubernetes-primitives-through-a-data-use-case-865">Kubernetes primitives through a data use case</h3><p>
+A Pod is the scheduling unit: one or more containers sharing a network namespace and volumes. A Spark
+executor is one pod. Pods are cattle — you almost never create them directly, except that Spark&#x27;s driver does
+exactly that through the API server.
+A Deployment manages a ReplicaSet of interchangeable, stateless pods with rolling updates. Trino workers,
+an Airflow API server, a Kafka Connect worker group: all Deployments, because any replica can be replaced by
+any other.
+A StatefulSet gives each replica a stable ordinal identity ( kafka-0, kafka-1), a stable DNS name via a head‐
+less Service, and its own PersistentVolumeClaim that survives rescheduling. Kafka brokers need this because
+the broker ID maps to a specific log directory holding partition replicas; if kafka-2 came back as a random
+name with an empty disk, the cluster would treat it as a new broker and re-replicate terabytes. Flink
+JobManagers in a high-availability setup need stable identity for leader election and to locate the checkpoint
+metadata pointer.
+A Job runs pods to completion with a retry budget; a CronJob creates Jobs on a schedule. Good for a nightly
+compaction task or an Iceberg expire-snapshots maintenance run. Set backoffLimit, activeDeadlineSeconds
+and concurrencyPolicy: Forbid — the default Allow will happily stack five copies of a slow compaction on
+top of each other and corrupt nothing but your metastore&#x27;s patience.
+Service gives a stable virtual IP and DNS name over a changing pod set. A headless Service ( clusterIP:
+None) returns pod IPs directly, which is what Spark uses so executors can reach the driver, and what
+StatefulSets use for per-pod DNS.
+639</p></section><section id="page-640"><small>Page 640</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+ConfigMap holds non-sensitive config (a spark-defaults.conf, a Trino catalog properties file) mounted as a
+volume or injected as env vars. Secret is the same mechanism with base64 encoding and, at best, encryption
+at rest — it is not a vault. In production, back it with the External Secrets Operator or the Secrets Store CSI
+driver pulling from AWS Secrets Manager or Vault.
+PersistentVolume and StorageClass: the StorageClass describes a provisioner and parameters ( gp3, IOPS,
+throughput, volumeBindingMode: WaitForFirstConsumer so the volume is created in the same zone as the
+pod). A PersistentVolumeClaim requests storage; the provisioner creates the volume. Kafka brokers and Flink
+RocksDB state want provisioned-IOPS block storage, not the default.
+Namespace is the unit of quota, RBAC and network policy — one per team or per environment, with a Re‐
+sourceQuota so a runaway backfill cannot starve streaming.
+ServiceAccount with workload identity is how a pod gets cloud credentials without a long-lived key. On EKS,
+IRSA (or EKS Pod Identity) annotates the ServiceAccount with an IAM role; the kubelet projects a signed OIDC
+token into the pod, and the AWS SDK exchanges it via STS for short-lived credentials. GKE Workload Identity
+and AKS Workload Identity work the same way. This is the correct answer to &quot;how does your Spark job read
+S3&quot; — never an access key in a Secret.
+Primitive Data workload Why not the alternative
+Deployment Trino workers, Airflow API server Replicas are interchangeable; no per-pod
+state
+StatefulSet Kafka brokers, Flink JobManager HA, ZooKeeper-free
+KRaft controllers
+Needs stable DNS, ordinal identity and
+sticky PVC
+Job One-shot backfill, Iceberg snapshot expiry Deployment would restart it forever on suc‐
+cess
+CronJob Nightly compaction, table maintenance Airflow adds a scheduler dependency for a
+trivial task
+Bare pod (driver-cre‐
+ated)
+Spark executors Spark&#x27;s own scheduler owns their lifecycle
+</p><h3 id="scheduling-and-resources-requests-limits-eviction-866">Scheduling and resources: requests, limits, eviction</h3><p>
+Requests are what the scheduler uses to place a pod and what the node reserves. Limits are enforced at
+runtime by cgroups. The two behave asymmetrically and this asymmetry is the most-asked resource question
+in the loop.
+Exceeding a memory limit gets the container OOM-killed by the kernel — exit code 137, pod status
+OOMKilled, no graceful shutdown, no stack trace in the driver beyond &quot;Executor lost&quot;. Exceeding a CPU limit
+does not kill anything; the kernel throttles the cgroup at every 100 ms CFS period. A container with lim‐
+its.cpu: 2 that wants 3 cores runs for 200 ms of CPU time then sleeps for the rest of the period. For a JVM
+this is brutal: GC threads and the Netty shuffle client get throttled together, tail latency explodes, and the
+symptom looks like a network problem. Check container_cpu_cfs_throttled_seconds_total.
+QoS classes follow from the two: Guaranteed when requests equal limits for every resource, Burstable when
+requests are set and lower than limits, BestEffort when nothing is set. Under node memory pressure the
+kubelet evicts BestEffort first, then Burstable pods exceeding their requests, and Guaranteed last. That
+ordering is the lever for protecting long-running executors.
+640</p></section><section id="page-641"><small>Page 641</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+The practical prescription for data workloads: set memory requests equal to memory limits, and set a CPU
+request but no CPU limit. Memory is incompressible, so a limit below actual usage kills you and a request
+below the limit invites eviction — make them equal and be honest about the number. CPU is compressible, so
+a limit only buys throttling; the request already guarantees a floor under contention. Many platform teams
+enforce this with a LimitRange.
+Workload CPU re‐
+quest
+CPU
+limit
+Memory
+request
+Memory
+limit
+QoS Notes
+Spark executor,
+batch ETL
+4 none 24Gi 24Gi Burstable spark.executor.memory=16g, memoryOver‐
+head=4g, ~4Gi headroom for PySpark
+Spark driver 2 none 8Gi 8Gi Burstable Broadcast and collected results live here
+Flink TaskMan‐
+ager, RocksDB
+state
+4 none 16Gi 16Gi Burstable Off-heap managed memory dominates; never
+underset the limit
+Kafka broker 4 none 32Gi 32Gi Burstable Heap 6Gi, rest is page cache
+Trino worker 8 none 64Gi 64Gi Burstable query.max-memory-per-node well under the
+limit
+Airflow scheduler 1 2 4Gi 4Gi Burstable Low and bursty; a CPU limit is acceptable
+here
+Node selectors pin pods to a label. Affinity is the expressive version: requiredDuringSchedulingIgnored‐
+DuringExecution is hard, preferred… is a weighted soft preference. Anti-affinity keeps replicas apart —
+mandatory for Kafka brokers, which must not co-locate two replicas of the same partition on one node. Taints
+and tolerations are the inverse: a taint on a node repels pods that do not tolerate it, which is how you reserve
+a GPU or memory-optimised pool. Topology spread constraints express &quot;spread these across zones with a
+skew of at most one&quot;, which is the modern replacement for hand-rolled anti-affinity. PriorityClass lets a high-
+priority pod preempt lower-priority ones when capacity is short; give streaming jobs a higher class than ad-hoc
+backfills. PodDisruptionBudget caps how many pods of a set can be voluntarily disrupted at once — it con‐
+strains node drains, cluster upgrades and the Cluster Autoscaler, but not a kernel OOM kill or a spot reclaim.
+Concretely, to stop a two-hour Spark executor being evicted: run it on a dedicated on-demand node pool with
+a taint the executors tolerate; set memory request equal to limit so it is not the first eviction candidate; set
+karpenter.sh/do-not-disrupt: &quot;true&quot; (or cluster-autoscaler.kubernetes.io/safe-to-evict:
+&quot;false&quot;) on the executor pods so the autoscaler will not consolidate the node out from under them; give the
+job a PriorityClass above interactive workloads; and add a PodDisruptionBudget so a cluster upgrade drains
+gracefully rather than all at once.
+Interview probe. An executor pod dies with exit code 137 while another job on the same node runs fine. Walk
+through the diagnosis. Strong answer. 137 is SIGKILL, almost always the kernel OOM killer or the kubelet.
+Distinguish the two: kubectl describe pod shows Reason: OOMKilled with the container&#x27;s last state for a
+cgroup limit breach, whereas node-pressure eviction shows a pod-level Evicted status and a node event. If it is
+the cgroup, the container exceeded limits.memory, which for Spark means spark.executor.memory plus
+spark.executor.memoryOverhead plus PySpark worker memory plus off-heap exceeded the pod limit — Python
+workers live outside the JVM heap and are the usual culprit, so spark.executor.pyspark.memory needs to be ac‐
+counted for. Fix by raising overhead, reducing per-executor task slots, or attacking the underlying skew rather
+than by inflating memory forever. Red flag. Candidate says &quot;increase the memory limit&quot; without separating JVM
+heap from overhead, or thinks a CPU limit can cause an OOM kill.
+641</p></section><section id="page-642"><small>Page 642</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+</p><h3 id="autoscaling-in-three-layers-867">Autoscaling in three layers</h3><p>
+spark-submit or Spark
+Operator
+Kubernetes API server
+creates executor
+pods
+Driver pod in namespace
+data-batch Scheduler
+Executor pods on on-
+demand pool
+Executor pods on spot
+pool
+no capacity
+Object storage for input
+and output
+Shuffle files on local
+NVMe emptyDir
+Karpenter provisions
+node
+Figure 23.1 — Autoscaling in three layers
+The Horizontal Pod Autoscaler scales replicas of a Deployment on CPU, memory or a custom metric. It suits
+Trino workers (scale on query queue depth via KEDA or Prometheus Adapter) and Kafka Connect. It does not
+suit Spark, whose executor count is owned by the driver, nor a Flink job, whose parallelism change requires a
+restart from savepoint — for Flink, use the operator&#x27;s autoscaler, which rescales the job based on backpressure
+and source lag rather than pod CPU.
+The Cluster Autoscaler watches for unschedulable pods and grows a node group, then scales it back down
+when nodes sit underutilised for ~10 minutes. It is constrained to pre-defined node groups, so a pod needing
+30 GiB may land on a 64 GiB instance and waste half of it.
+Karpenter replaces node groups with a NodePool constraint set (instance families, architectures, capacity
+types, zones) and provisions instances shaped to the pending pods directly from the cloud API, typically in
+under a minute versus several minutes for an ASG round trip. It also consolidates: it will notice three half-
+empty nodes and replace them with one, which is exactly what you must suppress for stateful executors via
+do-not-disrupt.
+Spark dynamic allocation ( spark.dynamicAllocation.enabled=true) interacts with node autoscaling as a
+two-stage feedback loop: the driver requests executors, those pods go Pending, the node autoscaler provisions,
+the pods pull the image, then run. That is the compound latency of pending → provision → pull → start,
+easily 90 seconds, so set spark.dynamicAllocation.schedulerBacklogTimeout generously and keep ini‐
+tialExecutors high enough that the first stage is not waiting on a cold cluster. On Kubernetes, dynamic
+642</p></section><section id="page-643"><small>Page 643</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+allocation requires spark.dynamicAllocation.shuffleTracking.enabled=true unless you have a remote
+shuffle service, and that flag has a serious cost discussed below.
+</p><h3 id="spot-capacity-without-losing-jobs-868">Spot capacity without losing jobs</h3><p>
+Spot and preemptible instances are 60–90 percent cheaper and can be reclaimed with a short warning:
+roughly two minutes on AWS via the EC2 instance rebalance/interruption notice, 30 seconds on GCP preempt‐
+ible, 30 seconds on Azure Spot. A node termination handler (Karpenter&#x27;s native interruption handling, or the
+AWS Node Termination Handler) receives the signal, cordons the node and drains it, which sends SIGTERM to
+pods and honours terminationGracePeriodSeconds.
+Spark 3.5+ handles this with graceful decommissioning: set spark.decommission.enabled=true,
+spark.storage.decommission.enabled=true and
+spark.storage.decommission.shuffleBlocks.enabled=true. On SIGTERM the executor stops accepting new
+tasks and migrates cached RDD blocks and shuffle files to peer executors before dying, which avoids recom‐
+puting the whole stage. It is best-effort: two minutes is not enough to migrate 40 GB of shuffle.
+Flink handles it differently — it does not migrate, it recovers. With checkpointing to object storage every 30–
+60 seconds and a JobManager in HA mode, a lost TaskManager causes a restart from the last checkpoint, so
+the cost of an interruption is bounded by the checkpoint interval plus restart time. Use unaligned checkpoints
+under backpressure and keep the interval short enough that reprocessing is cheap.
+The safe topology is mixed: drivers, JobManagers, Kafka brokers and Airflow schedulers on on-demand;
+Spark executors and Flink TaskManagers on spot, with spot spread across at least three instance families
+and three zones so a single capacity pool draining does not take the whole job. Losing a driver kills the
+application; losing an executor costs a retry.
+Interview probe. You moved Spark executors to spot and job runtime got worse, not better. What happened?
+Strong answer. Repeated interruptions caused shuffle-file loss, and because FetchFailedException triggers re-
+running the map stage, the job re-did work faster than it made progress. Three fixes: enable decommissioning
+with shuffle-block migration; keep the driver on on-demand so an interruption never kills the app; and diversify
+instance types so reclaim events are not correlated. If stages are large, use a remote shuffle service so shuffle
+data does not live on the ephemeral node at all, or cap the spot fraction at 50–70 percent. Red flag. Candidate
+proposes putting the driver on spot too &quot;for savings&quot;, or has no idea why losing an executor causes upstream
+stage recomputation.
+</p><h3 id="the-data-platform-deployments-and-their-signature-failure-869">The data-platform deployments and their signature failure</h3><p>
+•
+•
+Spark Operator ( SparkApplication CRD): declarative submit with pod templates, retries and a mutating
+webhook for volumes and tolerations. The most common failure is RBAC — the driver&#x27;s ServiceAccount
+lacks create/ delete on pods in its namespace, so the driver comes up and then no executors ever appear.
+Second most common: deployMode: client from a laptop behind a NAT, where executors cannot dial
+back to the driver. Use cluster mode, or client mode only from a pod inside the cluster with a headless
+Service and spark.driver.host set.
+Flink Kubernetes Operator ( FlinkDeployment CRD): the signature failure is upgrading a job without a
+savepoint. upgradeMode: stateless silently discards state; you want savepoint (or last-state for crash
+cases), with high-availability.type: kubernetes and the HA metadata directory on object storage so a
+JobManager restart finds the checkpoint pointer.
+643</p></section><section id="page-644"><small>Page 644</small><p>•
+•
+•
+Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+Airflow 3 with KubernetesExecutor / KubernetesPodOperator: each task becomes a pod, which gives
+per-task isolation and images — and per-task pod startup latency of 10–30 seconds, ruinous for DAGs with
+thousands of trivial tasks. Signature failure is orphaned pods and log loss: when the pod is deleted, its logs
+go with it unless remote logging to object storage is configured. Set is_delete_operator_pod deliberately
+and configure remote logs before you need them.
+Strimzi for Kafka: the operator handles KRaft, rolling upgrades and rebalancing via Cruise Control.
+Signature failure is storage — using the default StorageClass with ReclaimPolicy: Delete and non-zonal
+volumes, so a broker rescheduled to another zone cannot mount its PVC and the pod hangs in Pending
+forever.
+Trino: coordinator Deployment plus worker Deployment plus catalog ConfigMaps. Signature failure is
+scale-down killing in-flight queries; enable graceful shutdown so a worker drains its tasks before
+terminating, and set a PodDisruptionBudget.
+</p><h3 id="storage-and-shuffle-the-hard-part-870">Storage and shuffle: the hard part</h3><p>
+Spark executors write shuffle output to local disk. On Kubernetes the default is an emptyDir backed by the
+node&#x27;s root volume — often a modest EBS gp3 shared with the container runtime and logs, which is why a
+shuffle-heavy job that flew on YARN crawls here. Mount emptyDir onto instance-store NVMe ( i4i, c6gd,
+local-ssd) and point spark.local.dir at it, or use an emptyDir with medium: Memory only for small spills.
+The deeper problem is that Kubernetes has no equivalent of the YARN external shuffle service. On YARN, a
+node-level daemon serves shuffle files after the executor exits, so executors can be released freely. On
+Kubernetes, shuffle files die with the pod. Spark&#x27;s workaround,
+spark.dynamicAllocation.shuffleTracking.enabled=true, keeps an executor alive as long as any down‐
+stream stage might read its shuffle blocks — which means dynamic allocation cannot actually release most
+executors until the job is nearly done, and you pay for idle capacity. The real answer for large shuffles is a re‐
+mote shuffle service: Apache Celeborn or Uniffle, which push shuffle data to a separate replicated service so
+executors become genuinely stateless, spot interruptions stop causing FetchFailedException, and dynamic
+allocation works as intended. This, more than anything else, is why Spark on Kubernetes is harder than Spark
+on YARN.
+# Executor pod template fragment: NVMe shuffle, spot tolerance, zone spread
+spec:
+tolerations:
+- key: &quot;workload&quot;
+operator: &quot;Equal&quot;
+value: &quot;spark-executor&quot;
+effect: &quot;NoSchedule&quot;
+topologySpreadConstraints:
+- maxSkew: 1
+topologyKey: &quot;topology.kubernetes.io/zone&quot;
+whenUnsatisfiable: ScheduleAnyway
+labelSelector:
+matchLabels:
+spark-role: executor
+volumes:
+- name: spark-local
+hostPath:
+path: /mnt/nvme/spark
+type: DirectoryOrCreate
+containers:
+- name: spark-kubernetes-executor
+volumeMounts:
+- name: spark-local
+mountPath: /var/data/spark
+644</p></section><section id="page-645"><small>Page 645</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+resources:
+requests: { cpu: &quot;4&quot;, memory: &quot;24Gi&quot; }
+limits: { memory: &quot;24Gi&quot; }
+</p><h3 id="observability-and-the-commands-that-actually-diagnose-a-job-871">Observability and the commands that actually diagnose a job</h3><p>
+Container stdout goes to the node, is rotated by the kubelet, and is lost when the pod is deleted — so ship logs
+with Fluent Bit or Vector to a searchable backend, and configure Spark event logs and Airflow task logs to
+object storage independently. Metrics come from the kubelet and cAdvisor via Prometheus; the ones that
+matter for data jobs are container_memory_working_set_bytes (this, not RSS, is what the kubelet compares
+against the limit), container_cpu_cfs_throttled_seconds_total, and kube_pod_contain‐
+er_status_restarts_total.
+# Why is this pod not running? Events at the bottom answer 90 percent of cases.
+kubectl describe pod spark-etl-orders-exec-17 -n data-batch
+# Logs from the crashed instance, not the one currently starting
+kubectl logs spark-etl-orders-exec-17 -n data-batch --previous --tail=200
+# Exit code and reason without scrolling
+kubectl get pod spark-etl-orders-exec-17 -n data-batch \
+-o jsonpath=&#x27;{.status.containerStatuses[0].lastState.terminated.reason}
+{.status.containerStatuses[0].lastState.terminated.exitCode}{&quot;\n&quot;}&#x27;
+# Cluster-wide: what is failing right now, newest last
+kubectl get events -n data-batch --sort-by=.lastTimestamp | tail -30
+# Is the node the problem?
+kubectl top nodes &amp;&amp; kubectl describe node ip-10-4-2-91 | grep -A5 Conditions
+CrashLoopBackOff is not a cause, it is a state: the container started, exited, and the kubelet is backing off
+restarts with exponential delay up to five minutes. Read it as &quot;look at the previous container&#x27;s logs and exit
+code&quot;. Exit 137 is SIGKILL (OOM or eviction), 143 is SIGTERM (graceful shutdown or a drain), 1 is an applica‐
+tion error, and 126/127 mean the entrypoint is not executable or not found — usually a bad COPY path or a
+shell script without a shebang.
+Interview probe. A KubernetesPodOperator task shows CrashLoopBackOff in the Airflow UI and no task logs.
+How do you find the cause? Strong answer. No logs usually means the container never reached your code, so
+kubectl logs --previous and the exit code come first: 127 points at an entrypoint or PATH problem, 137 at
+OOM. If the pod is Pending rather than crashing, kubectl describe shows scheduling events — insufficient
+memory, an untolerated taint, or a PVC in the wrong zone. If it starts and dies instantly with an auth error, check
+that the ServiceAccount annotation for IRSA matches the IAM role trust policy, because a bad token exchange
+fails within a second. And fix the systemic issue: enable remote logging so pod deletion stops destroying the evid‐
+ence. Red flag. Candidate only restarts the task, or reads the Airflow scheduler log and concludes the cluster is
+unhealthy.
+</p><h3 id="infrastructure-as-code-872">Infrastructure as code</h3><p>
+Imperative infrastructure is a script that issues API calls: aws s3 mb, kafka-topics --create. It encodes a
+transition, not a target, so running it twice is either an error or a no-op you had to hand-write. Declarative in‐
+frastructure states the desired end state and lets a planner diff it against reality. That diff is the whole value: it
+is idempotent, it is reviewable before it runs, and it detects drift.
+645</p></section><section id="page-646"><small>Page 646</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+Terraform is still the default for data platforms because the provider ecosystem covers everything you need in
+one graph: AWS/GCP/Azure, Snowflake, Databricks, Confluent, Datadog, Kubernetes, and the Airflow/Argo
+layer on top.
+</p><h3 id="terraform-in-the-parts-that-bite-873">Terraform, in the parts that bite</h3><p>
+A provider is a plugin that maps HCL resources to an API and holds credentials. Pin it ( version = &quot;~&gt;
+5.60&quot;); provider upgrades silently change default arguments and produce surprise diffs.
+A resource is one API object, addressed as aws_s3_bucket.domain. State is the JSON file mapping those ad‐
+dresses to real resource IDs plus the last-known attributes. State is the source of truth for &quot;what do I already
+own&quot;; without it Terraform cannot tell create from update. It also means state is the most dangerous artefact in
+your repo: it contains resource IDs and, for some providers, secret values in plaintext.
+State must live in a remote backend (S3 with DynamoDB or native S3 locking, GCS, Terraform Cloud) so a
+team shares one view, and it must have state locking so two concurrent applies cannot interleave writes and
+lose resources. The classic failure is a CI job cancelled mid-apply leaving a stale lock; terraform force-un‐
+lock exists, and you use it only after confirming no apply is actually running.
+Modules are parameterised groups of resources. Version them and call them by ref, so a bug fix does not roll
+out to every environment on the next apply. Workspaces give you multiple states from one configuration; they
+are fine for dev/ staging/ prod of a small, identical stack, and a trap when environments genuinely differ,
+because you end up with count = terraform.workspace == &quot;prod&quot; ? 3 : 1 scattered everywhere. For a ser‐
+ious platform prefer directory-per-environment with explicit .tfvars and separate backends.
+Plan as a review artefact is the practice that makes Terraform safe: CI runs terraform plan -out=tf.plan,
+posts the human-readable plan on the pull request, and the apply job consumes exactly that saved plan file.
+Reviewing the plan, not the HCL, is what catches the case where a benign-looking change to name forces re‐
+placement.
+Drift is reality diverging from state, usually because someone clicked in the console during an incident. Run
+terraform plan -detailed-exitcode on a schedule; exit code 2 means drift. Decide the policy up front:
+either reconcile drift automatically or open a ticket, but never let drift sit for months, because the first apply
+after a year of drift is the outage.
+Import brings existing resources under management: import blocks in HCL (better than the CLI command,
+because they are reviewable and planable) with terraform plan -generate-config-out=. Importing a pro‐
+duction bucket the platform already depends on is routine; importing it with a slightly wrong config and
+applying is how you delete a lifecycle rule.
+The single most important Terraform habit: read every destroy and replace line in the plan. A change to
+bucket, name, or a subnet ID on many resources is a ForceNew attribute, and the plan will show must be re‐
+placed — for an RDS metastore or a Kafka cluster that is a data-loss event hidden inside a one-line diff.
+Enforce it mechanically: parse terraform show -json tf.plan in CI and fail if any resource whose type is on
+a protected list has delete in its actions. Back it with prevent_destroy lifecycle blocks on stateful resources.
+Interview probe. Your teammate renamed a Terraform resource block from aws_glue_catalog_database.raw to
+.bronze and the plan shows one destroy and one create. What happens if you apply, and what should you do in‐
+stead? Strong answer. Terraform tracks resources by address, so a rename looks like deleting the old object and
+creating a new one — the Glue database and every table registration in it disappear. The fix is a moved block (or
+terraform state mv) that tells Terraform the address changed while the underlying object did not; the plan
+should then show no changes. Red flag. Candidate says &quot;it&#x27;s just a rename, Terraform is declarative so it will
+figure it out&quot;, or proposes to apply and re-register the tables afterwards.
+646</p></section><section id="page-647"><small>Page 647</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+Tool Language State model Where it wins for data teams
+Terraform HCL, declarative Own state file, remote
+backend
+Widest provider coverage: Snowflake, Databricks,
+Confluent Cloud, Datadog in one graph
+OpenTofu HCL, Terraform-compat‐
+ible
+Same, plus native state en‐
+cryption
+Drop-in fork under an open licence; choose it when
+BSL licensing is a blocker
+Pulumi Python, TypeScript, Go Own state, Terraform pro‐
+viders underneath
+Real loops and types; lets a Python data team share
+code between pipelines and infra
+AWS
+CDK
+TypeScript/Python to
+CloudFormation
+CloudFormation stacks Deep AWS-only stacks; CloudFormation drift and
+rollback semantics come along with it
+Pulumi&#x27;s general-purpose language is a genuine advantage when you generate a hundred near-identical Kafka
+topics or per-tenant IAM roles from a config file, and a genuine hazard when someone writes infrastructure
+with side effects and non-determinism. CDK is excellent for AWS-native serverless work and painful when a
+stack update fails halfway and CloudFormation cannot roll back.
+</p><h3 id="structuring-modules-and-splitting-state-874">Structuring modules and splitting state</h3><p>
+Organise by lifecycle and blast radius, not by resource type. A module per data domain ( orders, payments)
+containing its bucket, catalog database, IAM roles and monitors; shared modules for cross-cutting things (VPC,
+EKS cluster, metastore). Then split state along the same lines.
+The blast-radius argument: one monolithic state means every change plans against every resource, applies take
+twenty minutes, one broken provider blocks all work, and a bad apply can touch the network layer while you
+were editing a bucket policy. Split into layers — 00-network, 10-cluster, 20-platform-shared, 30-domain-
+&lt;name&gt; — connected by remote state data sources or, better, by explicit inputs from a parameter store, so
+downstream layers do not read upstream internals. The cost is coordination across layers; the benefit is that a
+mistake in a domain state cannot delete the VPC.
+# modules/lakehouse_domain/main.tf — instantiated once per domain per environment
+resource &quot;aws_s3_bucket&quot; &quot;domain&quot; {
+bucket = &quot;lakehouse-${var.domain}-${var.env}&quot;
+lifecycle { prevent_destroy= true }
+}
+resource &quot;aws_s3_bucket_lifecycle_configuration&quot; &quot;domain&quot; {
+bucket = aws_s3_bucket.domain.id
+rule {
+id = &quot;reclaim-iceberg-garbage&quot;
+status = &quot;Enabled&quot;
+filter { prefix= &quot;warehouse/&quot; }
+noncurrent_version_expiration { noncurrent_days= 14 }
+abort_incomplete_multipart_upload { days_after_initiation= 3 }
+}
+}
+resource &quot;aws_glue_catalog_database&quot; &quot;domain&quot; {
+name = &quot;${var.domain}_${var.env}&quot;
+description= &quot;Managed by Terraform. Tables are NOT managed here.&quot;
+}
+# Topic geometry is a contract with consumers, so it belongs in review
+resource &quot;kafka_topic&quot; &quot;orders_cdc&quot; {
+name = &quot;${var.env}.orders.cdc.v1&quot;
+partitions= 24
+replication_factor= 3
+config= {
+647</p></section><section id="page-648"><small>Page 648</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+&quot;cleanup.policy&quot;= &quot;compact&quot;
+&quot;min.insync.replicas&quot;= &quot;2&quot;
+&quot;retention.ms&quot; = &quot;604800000&quot;
+}
+}
+</p><h3 id="what-belongs-in-code-and-what-does-not-875">What belongs in code, and what does not</h3><p>
+In code: object storage buckets and their lifecycle and encryption rules; catalogs and databases/schemas; IAM
+roles, trust policies and grants; compute — EMR/Databricks clusters, warehouses and their auto-suspend,
+Kubernetes node pools; Kafka topics with partitions, retention, cleanup.policy and min.insync.replicas,
+plus ACLs and Schema Registry subjects; the orchestrator deployment itself (Airflow Helm values, Argo
+installs); network and endpoints; secrets scaffolding — the secret&#x27;s name, rotation policy and access policy,
+never its value; and monitors, alerts and SLO definitions, so an alert threshold change is a reviewed diff.
+Not in code, or at least not in the same state: the data itself; and fast-changing table definitions. Managing
+every Iceberg table as a Terraform resource sounds tidy and fails in practice — schema evolution is a data
+operation with backfill semantics that a plan/apply cannot express, table churn makes plans enormous, and a
+mis-parameterised apply can drop a table. Let Terraform own the container (bucket, database, role, ware‐
+house) and let dbt, Flyway/Alembic-style migrations, or your ingestion framework own the tables. Also keep
+out: per-run job submissions, ad hoc backfills, and anything whose desired state is &quot;whatever the last pipeline
+run produced&quot;.
+</p><h3 id="environments-the-staging-data-problem-876">Environments: the staging data problem</h3><p>
+Three environments for code is standard: dev (per-engineer or per-branch scratch), staging (production-
+shaped, deploys on merge to main), prod. Infrastructure differs by size, not shape — same modules, smaller
+warehouses, shorter retention — so that staging actually exercises the same code paths.
+The hard part is unique to data: staging has no production data, and a pipeline that is correct on 10,000
+clean synthetic rows is not validated at all. Almost every real defect is a data defect — skew, a null in a join
+key, a partition with 400 million rows, an upstream column that changed type.
+Option Fidelity Compliance risk Cost Use when
+Synthetic gener‐
+ated data
+Low; misses real skew
+and dirty values
+None Low Unit and contract tests, empty-
+environment bootstrap
+Sampled and
+masked production
+copy
+Medium; keeps shape,
+loses tails and joins
+across samples
+Medium; masking
+must be provably ir‐
+reversible
+Medium, plus
+pipeline mainten‐
+ance
+Regulated data where full
+copies are prohibited
+Zero-copy clone of
+production
+High; exact, point-in-time High; real PII lands
+in a lower environ‐
+ment
+Near zero on
+copy, real on
+compute
+Snowflake/Databricks/Iceberg
+estates with strong access
+control on the clone
+Read production,
+write to scratch
+Highest Low if enforced
+read-only
+Production com‐
+pute contention
+Validating a transformation
+change at true scale
+Sampling breaks referential integrity unless you sample by entity key and propagate: pick 1% of customer_id,
+then filter every related table by that key set, or your joins silently produce nothing. Zero-copy clones are the
+best answer where the platform supports them — CREATE TABLE analytics_stg.fct_orders CLONE analyt‐
+648</p></section><section id="page-649"><small>Page 649</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+ics.fct_orders is metadata-only and instant — but a clone of PII is still PII: apply the same masking policies
+and row access policies to the clone, and put a TTL on it.
+The fourth option is the one strong candidates reach for: run the new code in production, reading production
+inputs, writing to a scratch schema owned by the branch. Nothing published, full-scale data, real cost. Gate it
+on a spend limit.
+Interview probe. Your staging environment uses 1% sampled production data and a change passed every test,
+then failed in production with an out-of-memory error on a shuffle. Why did staging not catch it, and what would
+you change? Strong answer. Sampling shrinks volume uniformly but flattens skew: the one hot key holding 8% of
+rows becomes a manageable partition at 1%. Staging also runs a smaller cluster, so the ratio can look fine. I
+would add a scale test that runs the new logic against full production input into a scratch output for the worst
+historical partition, and assert on the physical plan and shuffle metrics rather than only on results. Red flag. Can‐
+didate proposes only &quot;increase the sample to 10%&quot; without addressing skew or partition-level testing.
+649</p></section><section id="page-650"><small>Page 650</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+</p><h3 id="ci-for-data-code-877">CI for data code</h3><p>
+Pull request opened
+Lint and type check
+Unit tests on transform
+functions
+DAG import and cycle
+check
+dbt compile and SQL dry
+run
+Slim CI builds modified
+models into scratch
+schema
+Contract compatibility
+gate
+Integration tests on
+ephemeral containers
+Terraform plan posted on
+the PR
+Review and merge to main
+Deploy to staging and
+run canary diff
+GitOps sync to
+production
+Figure 23.2 — CI for data code
+Every stage below runs in minutes and fails loudly.
+name: data-platform-ci
+on: pull_request
+jobs:
+static:
+steps:
+- run: ruff check . &amp;&amp; ruff format --check .
+650</p></section><section id="page-651"><small>Page 651</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+- run: mypy --strict pipelines/
+- run: sqlfluff lint models/ --dialect snowflake
+- run: pytest tests/unit -q # pure functions, no warehouse connection
+dags:
+steps:
+# Imports every DAG file; catches syntax errors, cycles and duplicate task ids
+- run: pytest tests/dags/test_dag_integrity.py -q
+- run: airflow dags list-import-errors --output json | tee import-errors.json
+slim-ci:
+steps:
+- run: dbt deps &amp;&amp; dbt compile --target ci
+- run: aws s3 cp s3://dbt-artifacts/prod/manifest.json state/manifest.json
+- run: |
+dbt build --target ci --defer --state state/ \
+--select state:modified+ \
+--vars &#x27;{&quot;scratch_schema&quot;: &quot;ci_pr_${{ github.event.number }}&quot;}&#x27;
+- run: python scripts/dry_run_cost.py --manifest target/manifest.json --max-usd 25
+contracts:
+steps:
+- run: python -m datacontract diff --base origin/main --head HEAD --fail-on BREAKING
+integration:
+steps:
+# testcontainers spins up Kafka in KRaft mode, Postgres and a MinIO endpoint
+- run: pytest tests/integration -q --durations=10
+infra:
+steps:
+- run: terraform plan -lock-timeout=5m -out=tf.plan
+- run: terraform show -json tf.plan | python scripts/deny_destroy.py
+The high-value pieces: slim CI ( state:modified+ with --defer) builds only changed models and their des‐
+cendants into a per-PR scratch schema and resolves everything else against production, turning a two-hour full
+build into three minutes. Dry run (BigQuery --dry_run, Snowflake EXPLAIN) parses SQL and returns bytes
+scanned, so a missing partition filter fails CI on cost rather than on the invoice. Contract compatibility com‐
+pares the PR&#x27;s schemas against the published contract and blocks removals and type narrowing. Ephemeral
+containers give real Kafka and Postgres semantics — offset commits, transactions, upsert conflicts — that
+mocks do not.
+Always destroy the scratch schema on PR close, and set a nightly sweeper for the ones that leak.
+</p><h3 id="cd-for-data-878">CD for data</h3><p>
+Deployment has two distinct objects: code and data. Promoting code is a container image tag and a Git ref
+moving forward. Promoting data means the outputs of that code become the ones consumers read. Conflating
+them is the root of most bad data releases, because code can roll forward instantly while data has to be recom‐
+puted.
+Ordering matters. A migration that adds a column must be applied before the code that writes it; a migration
+that drops a column must be applied after the last code that reads it is gone. That asymmetry is why expand,
+migrate, contract is the default discipline:
+•
+•
+Expand: add the new column, table or topic. Nothing reads it. Reversible.
+Migrate: dual-write, backfill history, move readers over one at a time, verify.
+651</p></section><section id="page-652"><small>Page 652</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+•
+Contract: remove the old column, in a separate release, days or weeks later, after confirming no reads via
+query logs or access history.
+Backward-compatible change is the rule: adding nullable columns and widening types is safe; renaming,
+dropping, narrowing, or changing partition semantics is not. For Iceberg, rely on column IDs so a rename is
+metadata-only for the table, but remember downstream SQL still references names.
+Blue-green for a pipeline means running the new logic into a shadow table ( analytics_shadow.fct_orders)
+alongside the incumbent, then swapping — a view repoint, a catalog ALTER TABLE ... RENAME, or an Iceberg
+branch fast-forward. Readers see one atomic change and the old table stays for the rollback window.
+Canary means running the new logic on a subset of partitions — a few days, one region, one tenant — and
+diffing against the incumbent output. The diff is the release gate:
+-- Reconciliation gate: candidate must match incumbent within tolerance
+WITH incumbent AS (
+SELECT order_date, COUNT(*) AS row_count, SUM(net_revenue) AS revenue
+FROM analytics.fct_orders
+WHERE order_date &gt;= CURRENT_DATE - 7
+GROUP BY order_date
+),
+candidate AS (
+SELECT order_date, COUNT(*) AS row_count, SUM(net_revenue) AS revenue
+FROM analytics_shadow.fct_orders
+WHERE order_date &gt;= CURRENT_DATE - 7
+GROUP BY order_date
+)
+SELECT COALESCE(i.order_date, c.order_date) AS order_date,
+i.row_count, c.row_count, i.revenue, c.revenue
+FROM incumbent i
+FULL OUTER JOIN candidate c ON i.order_date= c.order_date
+WHERE i.row_count IS DISTINCT FROM c.row_count
+OR ABS(COALESCE(c.revenue, 0) - COALESCE(i.revenue, 0))
+/ NULLIF(ABS(i.revenue), 0) &gt; 0.0005;
+-- Pass condition: zero rows. Any row is a diff a human must explain.
+Row-level reconciliation is stronger where affordable: hash each row&#x27;s business columns and compare multis‐
+ets of hashes, which finds offsetting errors that aggregates hide. Expect intended diffs — a bug fix should
+change numbers — so the gate is &quot;every diff is explained and approved&quot;, not &quot;no diffs&quot;.
+Interview probe. You are changing the revenue attribution logic in a widely used fact table. Walk me through the
+deployment. Strong answer. Write the new logic to a shadow table on the same inputs, backfill thirteen months,
+and run a reconciliation that reports row counts, revenue by day and per-row hash mismatches. Share the ex‐
+plained diff with finance, publish both tables for a week behind a versioned view so consumers can compare, then
+repoint the view atomically and keep the old table for the retention window before dropping it in a separate
+change. Red flag. Candidate merges the SQL change and reruns the production job in place, planning to &quot;backfill
+if anyone complains&quot; — there is no rollback path and no consumer notice.
+</p><h3 id="rollback-for-data-879">Rollback for data</h3><p>
+Rolling back code is git revert plus a redeploy. Rolling back data means restoring state that a job already
+overwrote, and the mechanisms are limited:
+•
+Time travel. Iceberg ROLLBACK TO SNAPSHOT/ ALTER TABLE ... SET TBLPROPERTIES on branches, Delta
+RESTORE TABLE ... VERSION AS OF. Instant, but bounded by snapshot expiry and VACUUM retention —
+652</p></section><section id="page-653"><small>Page 653</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+•
+•
+•
+set retention to at least your detection time, typically 7 to 30 days, and know that expiring snapshots
+removes your rollback.
+Snapshot and restore. Warehouse fail-safe or clones taken before a risky run: CREATE TABLE
+fct_orders_pre_release CLONE fct_orders. Cheap on copy-on-write platforms and explicit, which beats
+relying on a platform default.
+Keep the previous output. Write versioned outputs and repoint a view; retain the prior version for a fixed
+window. This is the only mechanism that works uniformly across engines.
+Reverse migrations. A destructive migration ships with a tested down-path or it does not ship. &quot;Tested&quot;
+means executed in staging against a restored copy, not written and hoped for. If the reverse path is
+impossible — a dropped column with no backup — the change must be split so the destructive step
+happens after a retention window in which recovery is possible.
+Rollback also has a catch-up problem: after restoring yesterday&#x27;s snapshot, downstream tables built from the
+bad version are still wrong. Your runbook needs the downstream re-run list, which is what lineage is for.
+</p><h3 id="gitops-secrets-and-the-audit-trail-880">GitOps, secrets and the audit trail</h3><p>
+GitOps means the Git repository is the desired state and a controller (Argo CD, Flux) continuously reconciles
+the cluster to it. Nobody runs kubectl apply; you merge a commit and the controller converges, reporting
+drift as an out-of-sync status. For data platforms this covers the orchestrator, streaming jobs deployed as CRDs,
+and Kubernetes-side config; Terraform still owns cloud resources outside the cluster.
+Secrets never enter Git in plaintext. Three workable patterns: an external store with a Kubernetes operator
+syncing values in (External Secrets with Vault or Secrets Manager), sealed/encrypted secrets in Git (SOPS with
+KMS, which keeps the audit trail in Git and requires key management), or short-lived identity so there is no
+long-lived secret at all — OIDC federation from CI to the cloud provider, IRSA or workload identity in the
+cluster. Prefer the third: a CI job that assumes a role via OIDC for fifteen minutes cannot leak a permanent key.
+CI secrets must be masked in logs, scoped per environment, and never available to workflows triggered by pull
+requests from forks.
+The audit argument is why all of this is worth the ceremony. When an auditor asks who granted a service
+account read access to the payments bucket, the answer is a commit with an author, a reviewer, a linked ticket,
+a plan output and a timestamp. Console clicks give you a CloudTrail line and a guess. The same trail answers
+the incident question — &quot;what changed in the four hours before the pipeline started emitting nulls&quot; — with a
+diff instead of a Slack archaeology session.
+</p><h3 id="interview-questions-and-answers-881">Interview questions and answers</h3><p>
+Q. How do you test a pipeline change safely against production-scale data?
+Run the new code against real production inputs with read-only access, and redirect all writes to a scratch
+namespace owned by the branch. Then compare: row counts and key aggregates per partition, per-row hashes
+on a sample, and runtime and shuffle metrics against the incumbent. Do it on the worst historical partitions,
+not the average ones, and cap the spend. Nothing is published until a human has explained every diff.
+Q. Why keep Terraform state remote, and what does locking prevent?
+Remote state gives the team one shared record of owned resources and survives a laptop. Locking prevents
+two concurrent applies from reading the same state, creating overlapping resources and writing back divergent
+versions — the failure mode is orphaned resources and a state file that no longer matches reality.
+653</p></section><section id="page-654"><small>Page 654</small><p>Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+Q. When would you split Terraform state instead of using one big configuration?
+When change frequency or blast radius differs. Network and cluster layers change quarterly; domain resources
+change weekly. Splitting keeps plans fast, limits the damage of a bad apply, and lets teams own their own
+state. The cost is cross-layer wiring, which you keep explicit rather than reading another layer&#x27;s internals.
+Q. Should Iceberg tables be managed in Terraform?
+No, beyond the containing database and permissions. Schema evolution needs backfill semantics, ordering and
+validation that a plan/apply cannot express, and table churn produces huge, risky plans. Terraform owns the
+bucket, catalog, role and warehouse; a migration tool or dbt owns the tables.
+Q. What is slim CI in dbt and why does it matter?
+dbt build --select state:modified+ --defer --state &lt;prod manifest&gt; compares the PR&#x27;s manifest to
+production&#x27;s, builds only changed models and their descendants into a scratch schema, and resolves un‐
+changed upstream refs against production tables. It turns a full-DAG build into a few minutes and a few
+dollars, which is what makes per-PR testing affordable.
+Q. Expand, migrate, contract — apply it to dropping a column.
+You cannot drop it in one release. First stop writing it and remove readers, deploying those changes and
+verifying with query history or access logs over a full reporting cycle. Then, in a separate release with a tested
+restore path, drop it. Keep a snapshot or clone until the retention window expires.
+Q. How do you do blue-green for a batch pipeline?
+Materialise the new version into a shadow table from the same inputs, reconcile against the incumbent, then
+swap the pointer consumers use — a view definition, a catalog rename, or an Iceberg branch fast-forward. The
+swap is atomic and the old table remains for the rollback window.
+Q. A destructive migration is scheduled for tonight. What do you require before approving?
+A tested reverse path executed in staging against a restored copy; a snapshot or clone taken immediately
+before; the list of downstream consumers and their notification; the rollback runbook including which
+downstream tables must be re-run; and confirmation that snapshot retention exceeds the time you would
+plausibly take to notice a problem.
+Q. What does GitOps buy a data platform over a deploy script?
+Continuous reconciliation and drift detection rather than fire-and-forget, one reviewable source of truth for
+cluster state, and rollback by reverting a commit. The trade-off is another controller to operate and the need to
+keep imperative one-off actions out of the cluster.
+Q. How do you handle secrets in CI for data jobs?
+Prefer no long-lived secret: OIDC federation from CI to assume a short-lived cloud role, IRSA or workload
+identity in the cluster. Where a value must exist, keep it in an external store, sync it with an operator, keep
+only its name and access policy in Git, mask it in logs, scope it per environment, and never expose it to fork-
+triggered workflows.
+</p><h3 id="chapter-23-checklist-882">Chapter 23 checklist</h3><p>
+•
+•
+Declarative infrastructure wins because the plan is a reviewable diff; review the plan, not just the HCL.
+Remote state plus locking is non-negotiable; state contains IDs and sometimes secrets, so protect it accord‐
+ingly.
+654</p></section><section id="page-655"><small>Page 655</small><p>•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Chapter 23. Kubernetes, Infrastructure as Code and CI/CD for Data
+Scan every plan for must be replaced and destroy; enforce it in CI with a protected-resource deny list
+and prevent_destroy.
+Split state by lifecycle and blast radius: network, cluster, shared platform, per-domain.
+Terraform owns buckets, catalogs, IAM, clusters, Kafka topics, orchestrator and monitors — not tables, not
+data.
+Secrets in code means the name, rotation and access policy; the value lives in an external store or is never
+long-lived.
+offs cold.
+Staging without production data is the core problem; know the four options and their compliance trade-
+Slim CI, dry-run cost checks, DAG import tests, contract diffs and testcontainer integration tests should all
+finish in minutes.
+Promoting code is not promoting data; expand, migrate, contract is the default schema discipline.
+Ship risky logic to a shadow table, canary on a partition subset, and gate the swap on an explained
+reconciliation diff.
+Data rollback means time travel, clones or retained previous outputs — and a plan to re-run everything
+downstream.
+Every change is a commit with an author, a reviewer and a plan: that trail is your audit answer and your
+incident timeline.
+655</p></section><footer><a href="../chapter-22-cloud-data-platforms/">← Previous chapter</a><a href="../chapter-24-data-quality-observability-and-reliability/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

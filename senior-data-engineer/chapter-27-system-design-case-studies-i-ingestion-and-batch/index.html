@@ -1,0 +1,2162 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 27. System Design Case Studies I: Ingestion and Batch</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 27. System Design Case Studies I: Ingestion and Batch</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=724">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#how-to-read-these-case-studies-975">How to read these case studies</a><a href="#design-a-web-scale-clickstream-collection-and-analytics-platform-976">Design: a web-scale clickstream collection and analytics platform</a><a href="#requirements-and-clarifying-questions-977">Requirements and clarifying questions</a><a href="#scale-estimate-978">Scale estimate</a><a href="#high-level-design-979">High-level design</a><a href="#data-model-and-contracts-980">Data model and contracts</a><a href="#deep-dive-981">Deep dive</a><a href="#failure-modes-and-operations-982">Failure modes and operations</a><a href="#trade-offs-and-alternatives-983">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-984">What the interviewer is listening for</a><a href="#design-a-cdc-ingestion-platform-for-thousands-of-tables-985">Design a CDC ingestion platform for thousands of tables</a><a href="#requirements-and-clarifying-questions-986">Requirements and clarifying questions</a><a href="#scale-estimate-987">Scale estimate</a><a href="#high-level-design-988">High-level design</a><a href="#data-model-and-contracts-989">Data model and contracts</a><a href="#deep-dive-990">Deep dive</a><a href="#failure-modes-and-operations-991">Failure modes and operations</a><a href="#trade-offs-and-alternatives-992">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-993">What the interviewer is listening for</a><a href="#design-1-a-petabyte-scale-e-commerce-analytics-warehouse-994">Design 1: A petabyte-scale e-commerce analytics warehouse</a><a href="#requirements-and-clarifying-questions-995">Requirements and clarifying questions</a><a href="#scale-estimate-996">Scale estimate</a><a href="#high-level-design-997">High-level design</a><a href="#data-model-and-contracts-998">Data model and contracts</a><a href="#deep-dive-999">Deep dive</a><a href="#failure-modes-and-operations-1000">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1001">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1002">What the interviewer is listening for</a><a href="#design-2-a-metrics-and-semantic-layer-1003">Design 2: A metrics and semantic layer</a><a href="#requirements-and-clarifying-questions-1004">Requirements and clarifying questions</a><a href="#scale-estimate-1005">Scale estimate</a><a href="#high-level-design-1006">High-level design</a><a href="#data-model-and-contracts-1007">Data model and contracts</a><a href="#deep-dive-1008">Deep dive</a><a href="#failure-modes-and-operations-1009">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1010">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1011">What the interviewer is listening for</a><a href="#design-1-a-centralised-log-analytics-platform-1012">Design 1: A centralised log analytics platform</a><a href="#requirements-and-clarifying-questions-1013">Requirements and clarifying questions</a><a href="#scale-estimate-1014">Scale estimate</a><a href="#high-level-design-1015">High-level design</a><a href="#data-model-and-contracts-1016">Data model and contracts</a><a href="#deep-dive-1017">Deep dive</a><a href="#failure-modes-and-operations-1018">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1019">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1020">What the interviewer is listening for</a><a href="#design-2-an-iot-telemetry-pipeline-1021">Design 2: An IoT telemetry pipeline</a><a href="#requirements-and-clarifying-questions-1022">Requirements and clarifying questions</a><a href="#scale-estimate-1023">Scale estimate</a><a href="#high-level-design-1024">High-level design</a><a href="#data-model-and-contracts-1025">Data model and contracts</a><a href="#deep-dive-1026">Deep dive</a><a href="#schema-versioning-across-firmware-fleets-1027">Schema versioning across firmware fleets</a><a href="#failure-modes-and-operations-1028">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1029">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1030">What the interviewer is listening for</a><a href="#design-5-lake-to-lakehouse-migration-off-a-9-pb-hadoop-estate-1031">Design 5: Lake-to-lakehouse migration off a 9 PB Hadoop estate</a><a href="#requirements-and-clarifying-questions-1032">Requirements and clarifying questions</a><a href="#scale-estimate-1033">Scale estimate</a><a href="#high-level-design-1034">High-level design</a><a href="#data-model-and-contracts-1035">Data model and contracts</a><a href="#deep-dive-1036">Deep dive</a><a href="#failure-modes-and-operations-1037">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1038">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1039">What the interviewer is listening for</a><a href="#design-6-multi-tenant-analytics-embedded-in-a-b2b-saas-product-1040">Design 6: Multi-tenant analytics embedded in a B2B SaaS product</a><a href="#requirements-and-clarifying-questions-1041">Requirements and clarifying questions</a><a href="#scale-estimate-1042">Scale estimate</a><a href="#high-level-design-1043">High-level design</a><a href="#data-model-and-contracts-1044">Data model and contracts</a><a href="#deep-dive-1045">Deep dive</a><a href="#failure-modes-and-operations-1046">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1047">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1048">What the interviewer is listening for</a><a href="#chapter-27-checklist-1049">Chapter 27 checklist</a></nav></details></aside><article><section id="page-724"><small>Page 724</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+Chapter 27. System Design Case Studies I:
+Ingestion and Batch
+This chapter works five ingestion and batch designs end to end at the depth a senior loop expects: clickstream
+collection, and four more in the parts that follow. Each one is graded not on whether you draw the right boxes
+— everyone draws roughly the same boxes — but on whether your numbers are right, whether you notice the
+one requirement that reshapes the architecture, and whether you can say out loud what you gave up. The
+batch and ingestion round is where interviewers test whether you have actually operated a pipeline at 3 a.m.
+or only read about one.
+</p><h3 id="how-to-read-these-case-studies-975">How to read these case studies</h3><p>
+Every design here follows the framework from Chapter 26 in the same order: requirements, scale estimate,
+high-level design, data model, deep dive, failure modes, trade-offs. That order is not decoration. Interviewers
+score the estimate and the deep dive far more heavily than the diagram, because the estimate proves you can
+size hardware and the deep dive proves you have hit the problem before. A candidate who spends twenty of
+forty-five minutes drawing arrows and never computes bytes per day will be rated &quot;mid-level, broad but
+shallow&quot; no matter how tidy the arrows are.
+Read each case study twice. The first time, stop at the end of &quot;Requirements and clarifying questions&quot;, set a
+five-minute timer, and do the arithmetic yourself on paper — events per second, bytes per day, storage per
+year, node count. Then compare. The gap between your number and mine matters much less than the gap
+between your method and mine; if you reached for a different but defensible assumption, that is a pass. What
+you are training is the reflex to convert a product statement into a capacity number in under three minutes,
+because that is the reflex the interviewer is timing.
+</p><h3 id="design-a-web-scale-clickstream-collection-and-analytics-platform-976">Design: a web-scale clickstream collection and analytics platform</h3><p>
+The prompt: a consumer product with 80 million daily active users across web, iOS and Android. Collect every
+user interaction, make it queryable for analysts and dashboards, and do not lose events.
+</p><h3 id="requirements-and-clarifying-questions-977">Requirements and clarifying questions</h3><p>
+Functional requirements: accept events from web and mobile SDKs; store them durably and immutably; pro‐
+duce cleaned, typed, deduplicated event tables; derive sessions and daily user-level aggregates; serve both ad-
+hoc analyst SQL and a fixed set of executive and product dashboards; support GDPR/CCPA deletion by user.
+Non-functional: no event loss once acknowledged to the client, and at-least-once delivery from the client with
+server-side deduplication; hourly freshness for the curated tables, with the last full hour available within 30
+minutes of the hour closing; collector p99 under 100 ms so the SDK never blocks the UI; ad-hoc queries over
+30 days returning in tens of seconds; two years of retention on curated data.
+The questions I would ask, in priority order:
+1.
+2.
+How late can events arrive? (This is the question that reshapes the design; ask it first.)
+Is anything on this path used for money — billing, ad measurement, revenue reporting? That decides
+whether &quot;roughly right&quot; is acceptable or whether I need reconciliation.
+724</p></section><section id="page-725"><small>Page 725</small><p>3.
+Chapter 27. System Design Case Studies I: Ingestion and Batch
+Who owns event definitions — one central analytics team, or dozens of product teams shipping their own
+events?
+4.
+5.
+Do we need sub-minute latency for anything, or is hourly batch enough for every consumer?
+What is the split between logged-in and anonymous traffic, and do we need identity stitching across
+devices?
+6.
+7.
+Is bot and scraper traffic in scope, and does the business want it filtered or flagged?
+What is the compliance surface — regions, residency, deletion SLA?
+Assumptions I then state and hold: mobile clients may be offline and replay events up to 14 days late, with a
+hard drop beyond that; nothing on this path is billing-grade, so hourly correctness with daily restatement is
+acceptable; roughly 30 client teams define events; the only sub-minute consumer is an operational health
+dashboard, served by a separate streaming branch, not by the batch tables; anonymous traffic is about 40
+percent and identity stitching is a downstream concern, not an ingestion concern.
+</p><h3 id="scale-estimate-978">Scale estimate</h3><p>
+Start from users, not from the given peak, then check the two against each other.
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Events per user per day: 80M DAU, an engagement-heavy consumer app, call it 25 events per session and
+one session per user per day, so 25 events per user. Total is 80e6 × 25 = 2.0e9 events per day.
+Average rate: 2.0e9 / 86,400 = 23,150 events/sec.
+Peak-to-average: the stated 60,000/sec peak against 23,150 average gives a ratio of 2.6. That is the right
+shape for a single-region-dominant consumer app with an evening peak; if the prompt had said 200,000/
+sec I would go back and question the DAU or the events-per-user assumption.
+Event size: an envelope of ~30 fields plus a payload map, as JSON on the wire, averages about 1.1 KB.
+Uncompressed daily volume is 2.0e9 × 1.1 KB = 2.2 TB/day.
+Kafka: zstd on the producer gets roughly 4:1 on this kind of repetitive JSON, so ~280 bytes/event, 560
+GB/day of log. At replication factor 3 that is 1.68 TB/day of broker disk; 7 days of retention needs ~12 TB,
+so ~18 brokers with 1 TB of NVMe each leaves comfortable headroom and keeps per-broker recovery time
+sane. Partition count: at a safe 10 MB/s per partition and a 6.5 MB/s average write rate, throughput is not
+the constraint — consumer parallelism is. 256 partitions on the main topic.
+Bronze in object storage as Parquet with zstd: columnar plus dictionary encoding beats the row-wise Kafka
+ratio, call it 220 bytes/event, so 440 GB/day and 160 TB/year.
+Silver, typed and pruned of the raw payload blob: ~150 bytes/event, 300 GB/day, 110 TB/year.
+Gold aggregates are two orders of magnitude smaller: a few TB/year.
+Storage cost: ~300 TB after year one at roughly $0.021/GB-month is 300,000 × 0.021 ≈ $6,300/month,
+and it grows by about $560/month every month.
+Collectors: a Go or Rust collector doing nothing but parse-validate-produce handles ~5,000 rps per 2-vCPU
+pod at these sizes. 60,000 peak / 5,000 = 12 pods; run 24 for N+1 zone redundancy and burst, ~$1,500/
+month.
+Compute: Kafka brokers ~$8,000/month, Spark batch on 2.2 TB/day through three passes at roughly
+1,500 vCPU-hours/day ≈ $2,000/month, query engine and dashboard store $15,000–25,000/month
+depending on analyst discipline.
+Order of magnitude: $50,000–70,000 per month, so call it under $1M/year fully loaded. Say that number out
+loud. It tells the interviewer that the ad-hoc query tier, not storage, is the thing you will be asked to cut, and it
+is.
+725</p></section><section id="page-726"><small>Page 726</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="high-level-design-979">High-level design</h3><p>
+Web and mobile SDKs with
+local queue
+Anycast edge and TLS
+termination
+Stateless collector tier
+Kafka topic events.raw
+with 256 partitions
+Kafka Connect sink to
+object storage
+Bronze Iceberg table
+partitioned by ingest
+hour
+Flink job for ops health
+and near-real-time
+sessions
+Spark hourly clean dedup
+enrich
+Silver Iceberg table
+partitioned by event
+date and hour
+Spark daily sessionize
+and aggregate
+Trino for ad-hoc
+exploration
+Gold marts and cubes
+Dashboard serving store
+Figure 27.1 — High-level design
+The data path: the SDK batches events into a local durable queue and flushes on a timer or size threshold,
+with exponential backoff and a client-generated event_id per event so retries are identifiable. The edge ter‐
+minates TLS and applies coarse rate limiting per IP and per install id. The collector authenticates, checks
+payload size, stamps ingest_ts and the server-observed IP and geo, and produces to Kafka keyed by user_id
+— then acks. Nothing else. A Kafka Connect S3 sink writes raw batches to bronze in ingest-hour directories.
+An hourly Spark job parses, validates against the registry, deduplicates, flags bots, and writes silver partitioned
+726</p></section><section id="page-727"><small>Page 727</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+by event date and hour. A daily job sessionizes and builds gold. Trino reads silver for exploration; dashboards
+read gold.
+</p><h3 id="data-model-and-contracts-980">Data model and contracts</h3><p>
+The contract is a platform-owned envelope plus a team-owned payload. The envelope never changes without a
+platform review; the payload evolves per team under registry-enforced compatibility.
+{
+&quot;type&quot;: &quot;record&quot;,
+&quot;name&quot;: &quot;ClickstreamEvent&quot;,
+&quot;namespace&quot;: &quot;com.product.analytics.v1&quot;,
+&quot;fields&quot;: [
+{&quot;name&quot;: &quot;event_id&quot;, &quot;type&quot;: &quot;string&quot;, &quot;doc&quot;: &quot;client-generated UUIDv7, unique per logical
+event&quot;},
+{&quot;name&quot;: &quot;event_name&quot;, &quot;type&quot;: &quot;string&quot;, &quot;doc&quot;: &quot;registered name, snake_case, e.g. check‐
+out_started&quot;},
+{&quot;name&quot;: &quot;schema_version&quot;,&quot;type&quot;: &quot;int&quot;},
+{&quot;name&quot;: &quot;event_ts&quot;, &quot;type&quot;: {&quot;type&quot;: &quot;long&quot;, &quot;logicalType&quot;: &quot;timestamp-millis&quot;}},
+{&quot;name&quot;: &quot;client_sent_ts&quot;,&quot;type&quot;: {&quot;type&quot;: &quot;long&quot;, &quot;logicalType&quot;: &quot;timestamp-millis&quot;}},
+{&quot;name&quot;: &quot;ingest_ts&quot;, &quot;type&quot;: {&quot;type&quot;: &quot;long&quot;, &quot;logicalType&quot;: &quot;timestamp-millis&quot;}},
+{&quot;name&quot;: &quot;clock_skew_ms&quot;, &quot;type&quot;: &quot;long&quot;, &quot;doc&quot;: &quot;client_sent_ts minus server receipt, used to
+correct event_ts&quot;},
+{&quot;name&quot;: &quot;user_id&quot;, &quot;type&quot;: [&quot;null&quot;, &quot;string&quot;], &quot;default&quot;: null},
+{&quot;name&quot;: &quot;anonymous_id&quot;, &quot;type&quot;: &quot;string&quot;},
+{&quot;name&quot;: &quot;session_id&quot;, &quot;type&quot;: [&quot;null&quot;, &quot;string&quot;], &quot;default&quot;: null},
+{&quot;name&quot;: &quot;app_version&quot;, &quot;type&quot;: &quot;string&quot;},
+{&quot;name&quot;: &quot;platform&quot;, &quot;type&quot;: {&quot;type&quot;: &quot;enum&quot;, &quot;name&quot;: &quot;Platform&quot;, &quot;symbols&quot;: [&quot;WEB&quot;, &quot;IOS&quot;, &quot;A
+NDROID&quot;]}},
+{&quot;name&quot;: &quot;attestation&quot;, {&quot;name&quot;: &quot;payload&quot;, &quot;type&quot;: [&quot;null&quot;, &quot;string&quot;], &quot;default&quot;: null},
+&quot;type&quot;: {&quot;type&quot;: &quot;map&quot;, &quot;values&quot;: &quot;string&quot;}}
+]
+}
+Grain and partitioning:
+•
+•
+•
+Bronze events_raw: one row per received message, nothing dropped, partitioned by ingest_date and
+ingest_hour. Append-only and immutable. Retention 90 days.
+Silver events: one row per deduplicated logical event, typed columns promoted out of payload, parti‐
+tioned by event_date and event_hour, sorted within partition by event_name then user_id. Retention 2
+years.
+Gold: sessions at one row per session, user_daily at one row per user-day, and a set of narrow pre-ag‐
+gregated cubes at one row per date, event, and a handful of low-cardinality dimensions.
+The two partition columns are different on purpose, and that difference is the whole design. Bronze is
+partitioned by when we received it; silver by when it happened.
+</p><h3 id="deep-dive-981">Deep dive</h3><p>
+The collector must be dumb. Every failure I have seen in this tier came from someone adding a lookup to it.
+The collector&#x27;s job is accept, persist, ack, with p99 under 100 ms; it must therefore hold no state, do no
+enrichment, join nothing, and call no other service — because any dependency it takes becomes a dependency
+of your entire event stream&#x27;s availability, and a 200 ms user-lookup call at 60,000 rps needs 12,000 concurrent
+in-flight requests. Validation beyond size and auth also belongs downstream: if the collector rejects a
+malformed event, that event is gone forever, whereas if it accepts it into bronze you can fix the parser
+tomorrow and reprocess. Scale is horizontal and boring — stateless pods behind anycast, autoscaled on CPU
+727</p></section><section id="page-728"><small>Page 728</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+with a floor sized for the evening peak, plus a local disk spool so a Kafka partition outage degrades to
+buffering rather than 503s.
+Interview probe. Your collector cannot reach Kafka for four minutes. What does the client see, and what have you
+lost? Strong answer. The collector writes to a bounded local spool and keeps acking until the spool hits its high-
+water mark, then it starts returning 503 with Retry-After; the SDK keeps events in its own durable queue and re‐
+tries with backoff, so the loss is zero and the visible effect is a latency spike in ingest_ts, not a hole in the data. I
+would alarm on spool depth, not on Kafka producer errors, because spool depth is the thing that turns into data
+loss. Red flag. Candidate says the collector should buffer in memory, or waves at &quot;Kafka is highly available so this
+will not happen&quot;.
+Schema management across 30 client teams. Use Avro or Protobuf in a Schema Registry with TopicRecord‐
+NameStrategy, so one topic can carry many event types, each with its own subject and its own evolution
+history. Set compatibility to FULL_TRANSITIVE for event data: readers must handle old writers because mobile
+app versions live for years, and writers must not break old readers because your silver job is pinned. Enforce it
+in CI, not at runtime — a pre-merge job that posts the candidate schema to the registry&#x27;s compatibility
+endpoint and fails the build. At runtime, an event whose schema id is unknown or whose payload fails
+validation goes to a quarantine table with the error attached, never to a dropped-counter. Unknown payload
+keys are preserved in the payload map rather than discarded, so a team that ships a field before registering it
+does not lose data. The registry is the data contract; the CI gate is what makes it real.
+Bots and duplicates. These are separate problems that get conflated. Duplicates come from SDK retries and
+at-least-once Kafka delivery, and they are solved by the client-generated event_id plus a bounded dedup win‐
+dow. Bots are adversarial and are solved by scoring, not by filtering at ingest. Never drop suspected bot traffic
+in the collector: you cannot audit what you deleted, and the definition of &quot;bot&quot; changes monthly. Instead,
+compute a bot_score in silver from signals such as events per session above the 99.99th percentile, near-zero
+variance in inter-event deltas, datacenter ASNs, absent or failed device attestation, and user agents that no
+real client emits. Gold tables filter on the score; silver keeps everything, so re-scoring is a reprocess rather than
+a re-collection.
+Late arrivals, and why one requirement reshapes everything. A mobile client offline for 14 days replays
+events with event_ts two weeks old. Three consequences follow and they touch every layer. First, bronze
+cannot be partitioned by event date, or every hourly load would rewrite dozens of old partitions and your
+object-storage listing and commit cost would explode; bronze is partitioned by ingest time and is strictly
+append-only. Second, silver is partitioned by event date, so the hourly job writes into today&#x27;s partition and also
+patches partitions up to 14 days back — use Iceberg with a MERGE and let the copy-on-write rewrite only
+affected files, and expect the tail partitions to accumulate small files that daily compaction must clean up.
+Third, every daily metric is provisional for 14 days, so gold must be recomputed on a rolling 14-day window
+and dashboards need a completeness convention: publish &quot;day D was 97.2 percent complete at D+1&quot; from the
+observed lateness distribution rather than pretending D+1 is final. The dedup window must also span the late
+window, which means a 14-day (I use 30 for margin) event_id index — 2.0e9 × 30 days is 60 billion ids, so
+keep a hashed 8-byte id partitioned by event date, roughly 480 GB, and anti-join against only the relevant par‐
+titions.
+-- Hourly bronze to silver: collapse in-batch duplicates, then reject anything
+-- already present in the 30-day event_id index.
+WITH batch AS (
+SELECT *,
+ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY ingest_ts, kafka_offset) AS dup_rank
+FROM bronze.events_raw
+WHERE ingest_date= DATE &#x27;2026-09-01&#x27; AND ingest_hour= 14
+),
+fresh AS (
+728</p></section><section id="page-729"><small>Page 729</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+SELECT b.* FROM batch b
+LEFT ANTI JOIN silver.event_id_index i
+ON i.event_id_hash= b.event_id_hash
+AND i.event_date BETWEEN DATE &#x27;2026-08-02&#x27; AND DATE &#x27;2026-09-01&#x27;
+WHERE b.dup_rank= 1
+)
+MERGE INTO silver.events t
+USING fresh s
+ON t.event_id= s.event_id AND t.event_date= s.event_date
+WHEN NOT MATCHED THEN INSERT *;
+Sessionization: batch or streaming. Both, with batch as the system of record. A 30-minute inactivity gap
+over a user&#x27;s ordered events is a gaps-and-islands problem, cheap in Spark and trivially correct as long as you
+handle sessions that straddle the partition boundary by reading a lookback window rather than a single day.
+SELECT user_id, event_id, event_ts,
+SUM(is_new_session) OVER (PARTITION BY user_id ORDER BY event_ts
+ROWS UNBOUNDED PRECEDING) AS session_seq
+FROM (
+SELECT user_id, event_id, event_ts,
+CASE WHEN event_ts- LAG(event_ts) OVER (PARTITION BY user_id ORDER BY event_ts)
+&gt; INTERVAL &#x27;30&#x27; MINUTE
+OR LAG(event_ts) OVER (PARTITION BY user_id ORDER BY event_ts) IS NULL
+THEN 1 ELSE 0 END AS is_new_session
+FROM silver.events
+WHERE event_date BETWEEN DATE &#x27;2026-08-30&#x27; AND DATE &#x27;2026-09-01&#x27;
+);
+A Flink session window with a 30-minute gap gives the same answer minutes after a session ends, which the
+growth team wants. But it cannot reopen a session when an event arrives nine days late, and its state size is
+bounded by concurrent users times gap, which is fine, while its correctness is bounded by the watermark,
+which is not. So: Flink publishes provisional sessions to the serving store; the daily Spark job recomputes the
+last three days from silver and overwrites them. One definition, two latencies, and the batch result always
+wins. Say that explicitly — interviewers are listening for whether you know that running both means owning
+the reconciliation.
+Interview probe. Your streaming sessionizer and your batch sessionizer disagree on yesterday&#x27;s session count by
+0.8 percent. Is that a bug? Strong answer. Probably not — it is the expected residual from late events that the
+watermark dropped and from sessions still open at the watermark boundary. I would only call it a bug if the gap is
+not explained by the lateness distribution, so I would emit a daily reconciliation table with the delta broken out by
+lateness bucket and alarm on unexplained residual, not on the raw difference. Red flag. Candidate promises ex‐
+actly-once semantics will make the two agree. Exactly-once is about delivery, not about event-time completeness.
+Serving exploration and dashboards from the same data. These are different workloads and should not
+share an engine, but they must share definitions. Ad-hoc goes to Trino over silver Iceberg: hidden partitioning
+on event_date, sorting on event_name and user_id so predicate pushdown and file-level min/max skipping
+actually prune, target file size 256–512 MB, and a policy that rejects queries with no date predicate.
+Dashboards go to narrow gold cubes materialized into a columnar store — ClickHouse or Druid — because a
+dashboard with 40 tiles refreshing every 5 minutes will otherwise spend your entire Trino budget re-scanning
+the same 30 days. The shared piece is the metric definition: one dbt or semantic-layer model defines act‐
+ive_user, session, bounce, and both the cube build and the analyst-facing views derive from it. Two
+engines, one definition. The failure mode you are guarding against is the executive dashboard and the
+analyst&#x27;s notebook disagreeing about DAU in a meeting.
+729</p></section><section id="page-730"><small>Page 730</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="failure-modes-and-operations-982">Failure modes and operations</h3><p>
+Failure Detection Recovery
+Kafka partition leader loss Producer error rate, collector spool
+depth
+Spool absorbs it; consumers resume from
+committed offsets
+Bad SDK release doubles
+event volume
+Events per DAU by app_version,
+alarmed as a ratio
+Rate limit that app_version at the edge; dedup
+handles the rest
+Schema violation flood from
+one team
+Quarantine table row count by subject Fix parser and reprocess bronze; no re-collection
+needed
+Small-file explosion in late par‐
+titions
+File count per partition, average file
+size
+Daily compaction plus expire_snapshots and re‐
+write_manifests
+Silver job fails mid-write Airflow SLA miss, Iceberg snapshot
+age
+Iceberg atomic commits mean no partial state; rerun
+the hour
+Silent loss between collector
+and bronze
+Per-hour count reconciliation with tol‐
+erance
+Replay from Kafka within retention, from bronze
+beyond it
+The reconciliation job is the one operational thing candidates forget. Emit a count per ingest hour at three
+points — collector accepts, Kafka offsets consumed, bronze rows written — and alarm when they diverge by
+more than the expected in-flight window. Freshness is monitored as the Iceberg snapshot timestamp of silver,
+not as &quot;did the DAG succeed&quot;, because a DAG that succeeds while writing zero rows is the failure you will
+actually get.
+Backfill: because bronze is immutable and partitioned by ingest hour, any reprocess is a bounded range scan.
+Parameterize the silver job by ingest-hour range, run it against a branch or a staging table, diff counts and a
+few metric aggregates against production, then promote by swapping the Iceberg table pointer. Never backfill
+in place into the live table. Reprocessing a full year is ~160 TB of bronze — roughly a day of wall clock on a
+few hundred cores, which you should be able to state when they ask &quot;how long would a full replay take&quot;.
+Interview probe. A GDPR deletion request arrives for a user with events across two years. What do you delete,
+and how long does it take? Strong answer. Silver and gold are the systems of record for analytics, so I delete
+there with Iceberg row-level deletes keyed by user_id, batched weekly so I rewrite each affected partition once
+rather than once per request. Bronze holds raw payloads, which is why I keep bronze retention at 90 days —
+anything older has aged out and cannot be a compliance liability. Gold aggregates that cannot identify an
+individual stay, and I document that decision with legal rather than deciding it myself. Red flag. Candidate pro‐
+poses to scan and rewrite two years of partitions per request, or forgets that the raw tier exists at all.
+730</p></section><section id="page-731"><small>Page 731</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="trade-offs-and-alternatives-983">Trade-offs and alternatives</h3><p>
+Rejected option Why rejected here What would flip it
+Managed vendor SDK
+and pipeline
+Per-event pricing at 2e9/day is punitive; no control
+over dedup or late data
+Team under 10 engineers, or volume below
+~50M events/day
+Direct-to-object-storage
+from the SDK
+No auth boundary, no rate limiting, tiny-object explo‐
+sion
+Server-side batch producers only, no
+untrusted clients
+Kinesis or Pub/Sub in‐
+stead of Kafka
+Fine technically; Kafka wins on 7-day replay, ecosys‐
+tem and per-GB cost at this volume
+Already all-in on one cloud with no Kafka
+operational skill
+Event date partitioning in
+bronze
+14-day late window would rewrite old partitions
+hourly
+Late window under a few hours, e.g. server-
+side events only
+Streaming-only, no batch
+tier
+Cannot restate late data or fix a parser bug retroact‐
+ively
+Sub-minute latency is the hard requirement
+and correctness is provisional
+One engine for both
+query workloads
+Dashboards starve analysts and vice versa Under ~50 analysts and fewer than 10 dash‐
+boards
+Hudi or Delta Lake in‐
+stead of Iceberg
+Any of the three works; Iceberg for hidden partition‐
+ing and engine neutrality
+Databricks-centric shop picks Delta; heavy
+upsert workload favors Hudi
+</p><h3 id="what-the-interviewer-is-listening-for-984">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you asked about lateness before drawing anything, and that your bronze and silver partition schemes
+differ as a consequence.
+That the collector stayed dumb, and that you can justify each thing you refused to put in it.
+That deduplication has an explicit window with an explicit storage cost, not a hand-wave at &quot;we use
+exactly-once&quot;.
+That you kept raw data immutable so every downstream bug is a reprocess rather than a data loss, and
+that you can state the replay time.
+That you separated the two query workloads physically while keeping one metric definition, and named
+the disagreement-in-a-meeting failure it prevents.
+</p><h3 id="design-a-cdc-ingestion-platform-for-thousands-of-tables-985">Design a CDC ingestion platform for thousands of tables</h3><p>
+The prompt: replicate roughly 4,000 tables from 60 production databases — a mix of PostgreSQL and MySQL,
+table sizes from 1 MB to 8 TB — into a lakehouse, with 15-minute freshness and a new table onboarded in
+under a day by the application team, without a platform engineer touching anything.
+This question is not really about change data capture. It is about whether you can build a product with an SLO
+and a control plane, when the raw mechanics are a solved problem. Chapter 21 covers the mechanics of logical
+decoding and binlog parsing; here they are a building block.
+</p><h3 id="requirements-and-clarifying-questions-986">Requirements and clarifying questions</h3><p>
+Functional: capture inserts, updates and deletes from every registered table; land both an append-only change
+log and a merged current-state table in the lakehouse; support initial snapshot plus continuous stream for any
+table at any time; propagate schema changes; allow an application team to register a table through an API or
+pull request and see data within a day; support re-snapshot and point-in-time backfill on demand.
+731</p></section><section id="page-732"><small>Page 732</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+Non-functional: p95 end-to-end freshness under 15 minutes for tier-1 tables; no more than a few seconds of
+added write latency on any source database and zero locks held on tables larger than a few hundred mega‐
+bytes; no data loss on connector, broker or apply-layer failure; a single table&#x27;s traffic spike must not degrade
+the other 3,999; the platform team&#x27;s on-call load must not scale with table count.
+The questions I would ask, in the order that changes the design most:
+•
+•
+•
+•
+•
+•
+•
+Can we set wal_level = logical on the PostgreSQL fleet and binlog_format = ROW with bin‐
+log_row_image = FULL on MySQL, and who owns the restart window? If the answer is no for some
+sources, those become query-based incremental pulls with a different SLO, and I want that carve-out
+named on day one.
+Does every one of the 4,000 tables have a primary key or a usable unique replica identity? Tables without
+one force REPLICA IDENTITY FULL, which triples WAL volume and makes updates un-mergeable by key.
+Is 15 minutes p50, p95, or contractual? And does it apply to all 4,000 tables or to a tier? Uniform 15
+minutes for 4,000 tables is roughly ten times the cost of 15 minutes for the 300 that anyone actually
+queries hourly.
+Do consumers need history — SCD2, audit, &quot;what did this row look like on the 3rd&quot; — or only current
+state? That decides whether the changelog is a 7-day operational buffer or a retained, partitioned,
+queryable table.
+Does anything need cross-table transactional consistency, for example joining orders to order_line and
+requiring both to reflect the same commit? Per-table streams do not give you that for free.
+What are the sources running on — self-managed, RDS, Aurora, Cloud SQL — and what happens to a
+logical replication slot on failover?
+Is there PII that must be masked at capture rather than downstream, and do we owe hard deletes for
+erasure requests?
+Stated assumptions: 15 minutes is p95 for tier 1 (about 350 tables), 1 hour for tier 2, daily for the long tail; all
+captured tables must have a primary key, enforced by the onboarding check; consumers need 90 days of
+changelog history; eventual per-table consistency is acceptable and cross-table consistency is offered only via a
+transaction-boundary view on the changelog; sources are managed PostgreSQL 16/17 and MySQL 8.
+</p><h3 id="scale-estimate-987">Scale estimate</h3><p>
+Sizing from the source side. Aggregate row-change rate across the 60 databases, measured from WAL and
+binlog byte production, is about 3,200 changes/s in the steady state. Envelope size after Avro encoding with
+key, after-image, and source metadata averages ~1.1 KB; before-images are captured only for the ~200 tables
+that requested them.
+•
+•
+•
+•
+•
+Events per day: 3,200 × 86,400 ≈ 276 million.
+Bytes per day on the wire: 276M × 1.1 KB ≈ 304 GB.
+Kafka on disk: zstd on Avro gets roughly 4x, so ~76 GB/day per replica, ×3 replicas = 228 GB/day. At 7-
+day retention that is about 1.6 TB of broker storage. Kafka is not the expensive part and saying so out loud
+is worth points.
+Peak-to-average: the nightly billing job on one database pushes it from 400 changes/s to about 38,000
+changes/s for 20 minutes. Fleet-wide instantaneous peak is ~12x average; within the single affected topic
+it is closer to 90x. Design to the second number.
+Lakehouse: the changelog is 304 GB/day raw, ~55 GB/day as Parquet with zstd, ~20 TB/year, of which we
+retain 90 days (~5 TB) hot. Current-state tables start at ~14 TB of Parquet for the 55 TB of source data
+and grow by net inserts of roughly 18M rows/day at ~400 compressed bytes = 7.2 GB/day, ~2.6 TB/year.
+732</p></section><section id="page-733"><small>Page 733</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+•
+The real storage driver is write amplification. A copy-on-write MERGE that touches 3% of a 2 TB table&#x27;s
+files rewrites all of those files: 96 merges/day × 60 GB rewritten = 5.8 TB/day of writes for one table. This
+is why hot tables go merge-on-read.
+Cost order of magnitude: 50 grouped apply jobs at ~32 vCPU each running roughly 40% of wall-clock is ~640
+vCPU continuous; at $0.04/vCPU-hour that is 640 × 720 × 0.04 ≈ $18,000/month. A 9-broker Kafka cluster
+and 24 Connect workers add roughly $12,000/month. Object storage at 25 TB is under $1,000/month, though
+PUT and LIST requests from compaction are not negligible. Call it $35,000–50,000/month, about half a
+million dollars a year, dominated by apply compute and file rewrite — not by Kafka and not by storage.
+</p><h3 id="high-level-design-988">High-level design</h3><p>
+Control plane - table
+registry and onboarding
+API
+60 source databases -
+PostgreSQL and MySQL
+Debezium connectors on
+Kafka Connect - one per
+database
+Snapshot service -
+chunked parallel readers
+Schema Registry - Avro
+subject per table
+Kafka - one topic per
+table - key is primary
+key
+Apply layer - Structured
+Streaming micro-batch
+every 5 minutes
+Iceberg raw changelog -
+append only
+Iceberg curated current
+state - MERGE
+Lag and freshness
+monitor
+Per table SLO dashboard
+and pager
+Figure 27.2 — High-level design
+A row changes in orders_prod. PostgreSQL writes it to WAL; the pgoutput plugin decodes it for the publica‐
+tion that the connector subscribes to; the Debezium connector for that database emits an envelope keyed by
+the primary key onto cdc.prod.orders_pg.public.order_line. The apply job for that table&#x27;s tier wakes on its
+five-minute trigger, reads all partitions since its last committed offsets, appends the raw events to the
+changelog table, deduplicates to one row per key, and issues a single MERGE into the curated table. Iceberg
+commits, the freshness monitor sees the new snapshot, and the heartbeat row injected 6 minutes ago becomes
+queryable.
+733</p></section><section id="page-734"><small>Page 734</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="data-model-and-contracts-989">Data model and contracts</h3><p>
+Topic naming is cdc.&lt;env&gt;.&lt;source_id&gt;.&lt;schema&gt;.&lt;table&gt; — environment first so ACLs and quotas can be
+prefix-based, source before schema so a whole database is one prefix. One topic per table, 6 partitions for
+tier-3, 12 for tier-1, 48 for the four tables that need it. Do not use one topic per database: it couples retention,
+partition count and consumer parallelism across tables with wildly different rates.
+The key is the Avro-encoded primary key. The value envelope carries: _op ( c, u, d, r for snapshot read),
+_seq, _event_ts (commit time at the source), _ingest_ts, _txid, _source_table, _schema_version, and
+the after-image columns (plus before-image where requested). _seq is the ordering scalar that everything
+downstream depends on: for PostgreSQL it is the commit LSN cast to a numeric; for MySQL it is bin‐
+log_file_number * 2^40 + binlog_position. Snapshot rows get _seq = 0 so any streamed event always
+wins over a snapshot row for the same key.
+Two Iceberg tables per source table. raw.&lt;source&gt;__&lt;table&gt;_changelog is append-only, partitioned by
+days(_ingest_ts), grain one row per change event. curated.&lt;source&gt;__&lt;table&gt; is the merged current
+state, grain one row per primary key, partitioned by the business column the owner declares (usually
+days(created_at)) or bucketed by primary key when no natural partition exists — bucket(64, order_id)
+keeps MERGE from scanning everything.
+The registry is the product. It lives in a small PostgreSQL database behind the onboarding API:
+CREATE TABLE control.table_registry (
+table_key source_id TEXT NOT NULL,
+engine primary_key_cols TEXT[] NOT NULL,
+tier TEXT PRIMARY KEY, -- &#x27;orders_pg.public.order_line&#x27;
+TEXT NOT NULL CHECK (engine IN (&#x27;postgres&#x27;, &#x27;mysql&#x27;)),
+SMALLINT NOT NULL, -- 1 = 15 min, 2 = 1 h, 3 = daily
+target_table TEXT NOT NULL,
+write_mode TEXT NOT NULL CHECK (write_mode IN (&#x27;cow_merge&#x27;, &#x27;mor_merge&#x27;, &#x27;append_only&#x27;)),
+partition_spec TEXT,
+masked_columns TEXT[] NOT NULL DEFAULT &#x27;{}&#x27;,
+owner_group TEXT NOT NULL,
+state TEXT NOT NULL DEFAULT &#x27;requested&#x27;,
+snapshot_watermark_seq NUMERIC,
+est_changes_per_sec INT,
+created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+Onboarding is a pull request against a YAML file that renders into that row:
+table: orders_pg.public.order_line
+owner_group: fulfillment-eng
+tier: 1
+primary_key: [order_line_id]
+target: curated.orders__order_line
+write_mode: mor_merge
+partition_by: &quot;days(created_at)&quot;
+mask: [customer_email]
+capture_before_image: false
+CI validates it against the live source: the table exists, the declared primary key is actually unique and not null,
+REPLICA IDENTITY is set, the estimated change rate fits the tier&#x27;s budget, and the owner group is real. On
+merge, the control plane adds the table to the connector&#x27;s table.include.list via the Connect REST API,
+triggers an incremental snapshot, and assigns the table to an apply job. No human in the loop.
+734</p></section><section id="page-735"><small>Page 735</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="deep-dive-990">Deep dive</h3><p>
+Connector topology. One connector per database, not per table. A PostgreSQL logical replication slot is a per-
+connection server resource that pins WAL; 4,000 slots across 60 databases would be catastrophic, and
+PostgreSQL decodes the whole WAL stream once per slot regardless of how few tables the publication con‐
+tains. So: one slot, one publication, one connector per PostgreSQL database, with the publication&#x27;s table set
+managed by the control plane. MySQL is worse for per-table connectors — each one is a separate replication
+client streaming the entire binlog and filtering client-side, so ten connectors mean ten full binlog reads.
+Debezium&#x27;s PostgreSQL and MySQL connectors are single-task by construction ( tasks.max above 1 buys noth‐
+ing), so a database is the unit of parallelism and the unit of failure. The two exceptions: give a database its
+own dedicated Connect worker (not just its own connector) when it alone exceeds ~8,000 changes/s, and
+split a source into two connectors with two slots when one set of tables has a materially different security
+boundary and you want independent credentials.
+Interview probe. You run one connector per database. The nightly billing job makes one table produce 38,000
+changes/s. What breaks first, and why is it not Kafka? Strong answer. The connector task is single-threaded
+through decoding and conversion, so it falls behind the source; the replication slot&#x27;s confirmed_flush_lsn stops
+advancing and WAL accumulates on the primary. Every other table on that database goes stale too, because they
+share the slot and the task. The failure is head-of-line blocking in the connector plus disk pressure on production
+— Kafka absorbs 38,000 × 1.1 KB = 42 MB/s without noticing. Red flag. Candidate adds Kafka partitions, or pro‐
+poses one connector per table without mentioning slots or binlog readers.
+Snapshotting 8 TB without locking production. Never SELECT * a table that size in one transaction: on
+PostgreSQL the export snapshot holds back vacuum for hours and the connector buffers rows it cannot flush
+fast enough; on MySQL the default snapshot takes a global read lock. Use Debezium&#x27;s incremental snapshot
+(the DDD-3 watermark algorithm) instead. The control plane inserts a row into a signal table; the connector
+reads the target table in primary-key-ordered chunks of ~20,000 rows, and around each chunk emits low and
+high watermark events into the same stream as the live changes. Any streamed change for a key that arrives
+inside a chunk window causes the snapshot row for that key to be dropped, because the streamed event is
+strictly newer. That is the stitching: snapshot and stream share one totally ordered topic per table, snapshot
+rows carry _seq = 0, and the merge&#x27;s sequence guard makes the resolution deterministic even under replay.
+An 8 TB table at 20,000-row chunks and a deliberately throttled 8,000 rows/s takes about four days — accept‐
+able, because the stream runs concurrently the entire time and the table becomes fresh the moment the
+snapshot finishes. Memory stays flat because each chunk is bounded. Read from a replica when the source is a
+managed service with one, and set the chunk pacing per source so the snapshot never consumes more than
+~15% of source IOPS.
+Ordering, and what you can honestly promise. Partition by the hash of the primary key, so all changes to
+one key land in one partition in commit order. What you can promise: per-primary-key total ordering, and at-
+least-once delivery. What you cannot promise: ordering across keys, ordering across tables, or transaction
+atomicity across topics. If a consumer needs &quot;order and its lines from the same commit&quot;, give them the
+changelog with _txid and let them window on it; do not pretend the curated tables are transactionally
+consistent snapshots. Say this before the interviewer asks.
+The apply layer. One Structured Streaming job per tier-and-shard group, each handling ~80 tables, trig‐
+ger(availableNow=True) on a five-minute schedule rather than continuous — you want fewer, larger com‐
+mits, because Iceberg commit rate is the scaling limit, not throughput. Per table, the batch does exactly one
+MERGE:
+MERGE INTO curated.orders__order_line AS t
+USING (
+SELECT * FROM (
+735</p></section><section id="page-736"><small>Page 736</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+SELECT s.*,
+ROW_NUMBER() OVER (
+PARTITION BY order_line_id
+ORDER BY _seq DESC, _ingest_ts DESC
+) AS rn
+FROM staged_order_line s
+) WHERE rn = 1
+) AS c
+ON t.order_line_id= c.order_line_id
+WHEN MATCHED AND c._op = &#x27;d&#x27; AND c._seq &gt; t._seq THEN DELETE
+WHEN MATCHED AND c._seq &gt; t._seq THEN UPDATE SET *
+WHEN NOT MATCHED AND c._op &lt;&gt; &#x27;d&#x27; THEN INSERT *
+Three things are doing the work. The ROW_NUMBER collapses 500 updates to one hot key into a single row,
+which is what makes 276M events/day cost far less than 276M merges. The c._seq &gt; t._seq guard is the
+out-of-order and idempotency protection: replaying yesterday&#x27;s Kafka offsets is a no-op, because every
+replayed event has _seq less than or equal to what is already stored. Deletes become real DELETEs here; if the
+owner wants soft deletes, the registry sets write_mode: append_only and the delete lands as a tombstone row
+with _op = &#x27;d&#x27; for downstream SCD2. Write the changelog append and the MERGE plus the Kafka offset
+commit so that the offsets are committed after the Iceberg commit — at-least-once into an idempotent merge
+is exactly-once in effect, and that is a cheaper claim to defend than transactional writes. Use merge-on-read
+with deletion vectors (Iceberg v3) for the ~40 tables where copy-on-write amplification exceeds roughly 10x,
+and run a separate compaction service that rewrites their delete files hourly.
+Schema evolution at 2 a.m. An application team ships ALTER TABLE order_line ADD COLUMN promo_code
+VARCHAR(32). The connector emits a new Avro schema version; Schema Registry accepts it under BACKWARD
+compatibility because it is a nullable addition; the apply job detects the schema-id change, calls ALTER
+TABLE ... ADD COLUMN on the Iceberg table (Iceberg&#x27;s column-ID-based evolution makes this metadata-only
+and safe), and continues. Additive changes are fully automatic and should be. Column drops are handled by
+keeping the column in the lakehouse and stopping population — never propagate a drop, because someone&#x27;s
+dashboard depends on it. Incompatible changes — type narrowing, primary key change, rename — are rejec‐
+ted by the registry, the apply job for that table pauses into a quarantine state, the changelog keeps
+accumulating in Kafka, and the owner group is paged, not the platform team. The strongest version of this
+shifts left: a CI check on the application repo&#x27;s migration files that calls the contract service and fails the
+application&#x27;s build before the migration ships.
+Interview probe. A team renames a column at 2 a.m. and Schema Registry rejects the new subject version. The
+connector is now failing. What is the blast radius, and what do you do? Strong answer. With one connector per
+database, a serialization failure on one table stalls the task and every table on that source goes stale. Configure
+the converter&#x27;s dead-letter behaviour so bad records are routed rather than fatal, quarantine the affected table,
+keep the rest streaming, and alert the owner group. Kafka retention is the recovery budget — as long as the binlog
+and topic retention exceed the time to fix, nothing is lost. Red flag. Candidate says &quot;set compatibility to NONE&quot;
+or drops and re-snapshots the table as a first response.
+Multi-tenancy and isolation. Three levels. Placement: connectors are bin-packed onto Connect workers by
+measured throughput, not table count, and the top five sources get dedicated workers. Quotas: Kafka client
+quotas cap producer_byte_rate per connector principal so a runaway source cannot saturate brokers for
+everyone. Apply-layer: tables are assigned to jobs by a bin-packing over est_changes_per_sec with the largest
+tables isolated into single-table jobs, so an 8 TB MERGE cannot delay 79 small ones behind it in the same
+micro-batch. The registry&#x27;s tier field feeds all three, and rebalancing is a control-plane job that runs weekly
+against observed metrics.
+Lag accumulates at three places and you must measure all three. (1) Source-to-connector: Debezium&#x27;s
+MilliSecondsBehindSource plus the WAL bytes retained by the slot from pg_replication_slots, or
+736</p></section><section id="page-737"><small>Page 737</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+Seconds_Behind_Master equivalents on MySQL. (2) Connector-to-consumer: standard Kafka consumer group
+lag in records and in time, per topic. (3) Apply lag: the maximum _event_ts committed in the last Iceberg
+snapshot versus wall clock. Summing the three understates reality, so also run an end-to-end probe: a
+heartbeat row updated every 30 seconds in every source database, flowing through the identical path, with
+freshness measured by querying the curated heartbeat table. That single number is the SLO; the three
+component metrics tell you which stage to fix.
+</p><h3 id="failure-modes-and-operations-991">Failure modes and operations</h3><p>
+The outage that will actually happen is a stalled connector filling the source&#x27;s disk with retained WAL. Alert on
+slot retention bytes at 20 GB, page at 60 GB, and have a documented, pre-approved decision: past a hard cap,
+drop the slot and accept a re-snapshot rather than take production down. MySQL&#x27;s mirror image is bin‐
+log_expire_logs_seconds expiring the position a stopped connector needed — set it to at least 172,800
+seconds and alert when the connector&#x27;s offset is within 25% of the oldest retained binlog.
+Other modes: failover to a replica loses the logical slot unless you are on PostgreSQL 17 with failover slots or
+an equivalent — detect via slot absence, recover by re-snapshotting the affected tables incrementally rather
+than fully. Duplicate events on connector restart are expected and absorbed by the sequence-guarded merge.
+Iceberg commit conflicts between apply and compaction are handled by retries and by never letting the two
+touch the same table concurrently. Small-file explosion from 96 micro-batches a day is handled by a
+compaction service targeting 256 MB files, plus expire_snapshots at 7 days and orphan-file cleanup weekly.
+Backfill has two shapes. Correctness backfill — the connector missed a window, or a bug corrupted the merge
+— is an incremental re-snapshot with the stream still running; the sequence guard means re-snapshot rows
+( _seq = 0) never overwrite newer streamed rows, so it is safe to run against a live table. Reprocessing backfill
+— the apply logic changed — replays the retained changelog table into a shadow Iceberg table, validates row
+counts and a checksum against the source, and swaps the catalog pointer. Nightly, a reconciliation job
+compares source and target counts plus a modulo-sampled hash of the primary keys for every tier-1 table and
+files a drift ticket automatically.
+Interview probe. How do you prove the lakehouse copy actually matches the source, given the stream is always
+moving? Strong answer. Pick a source LSN or GTID as a fence, compare counts and a hash aggregate of primary
+keys for rows whose _seq is at or below the fence, and sample full-row hashes on a modulo of the key. Run it per
+partition so drift localizes. Exact full-table comparison on an 8 TB table is not affordable nightly; sampling plus
+counts catches systemic bugs, and the reconciliation is only meaningful because the fence makes both sides refer
+to the same point in time. Red flag. Candidate proposes SELECT COUNT(*) on both sides with no fence and calls
+a mismatch a bug.
+737</p></section><section id="page-738"><small>Page 738</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="trade-offs-and-alternatives-992">Trade-offs and alternatives</h3><p>
+Rejected option Why Condition that flips it
+Query-based incremental on
+updated_at
+Misses deletes, misses intra-poll updates, adds
+scan load to the primary
+Source is a vendor database where logic‐
+al replication access is denied
+One connector per table Slot explosion on PostgreSQL, N full binlog
+reads on MySQL
+A single table needs separate credentials
+or an independent failure domain
+Connector writes directly to the
+lakehouse, no Kafka
+Loses replay, fan-out to non-lakehouse con‐
+sumers, and the buffer that absorbs 90x table-
+level spikes
+One consumer only, and cost matters
+more than replay
+Flink CDC instead of Kafka
+Connect and Debezium
+Same Debezium engine, but adds stateful oper‐
+ators we do not need and a second cluster to
+operate
+You need enrichment, joins or transaction
+assembly in-flight, or you already run
+Flink
+Apache Hudi instead of Iceberg Record-level index makes upserts cheaper on
+wide, hot tables
+Upsert throughput on narrow tables dom‐
+inates and your engines all speak Hudi
+Copy-on-write for every table Write amplification of 12–40x on hot tables
+dominates cost
+Read latency matters more than write
+cost, or the table is mostly append
+Continuous streaming apply in‐
+stead of 5-minute micro-batch
+Iceberg commit rate and small-file count become
+the bottleneck
+Freshness target drops below about two
+minutes
+</p><h3 id="what-the-interviewer-is-listening-for-993">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you chose connector-per-database and can explain it in terms of replication slots and binlog readers,
+not preference.
+That the 8 TB snapshot answer is chunked, watermarked, throttled and concurrent with the stream — and
+that you can say precisely how snapshot rows and streamed rows are reconciled.
+That the merge is idempotent by construction via a sequence column, and that you know deduplication per
+key before the MERGE is what makes the economics work.
+That &quot;self-service&quot; means a registry, a validated contract and an automated onboarding path — not a wiki
+page and a Slack channel.
+That you measure lag at three points plus an end-to-end heartbeat, and that you name the WAL-retention
+outage before being asked.
+</p><h3 id="design-1-a-petabyte-scale-e-commerce-analytics-warehouse-994">Design 1: A petabyte-scale e-commerce analytics warehouse</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-995">Requirements and clarifying questions</h3><p>
+Functional: one warehouse serving merchandising, supply chain, marketing and finance. Analysts write ad-hoc
+SQL; dashboards read curated marts; finance closes the books from it and the numbers must tie to the order
+management system (OMS) and the general ledger (GL) to the cent.
+Non-functional: gold marts fresh by 06:00 in each of three regional business days; 2 PB of history queryable,
+with the last 400 days hot; p95 dashboard query under 4 s; no unbounded compute bill.
+The questions I would ask:
+•
+Is finance&#x27;s source of truth the OMS or the GL? Reconciliation targets differ by an order of magnitude in
+difficulty.
+738</p></section><section id="page-739"><small>Page 739</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+•
+•
+•
+•
+•
+•
+What is the accounting close calendar, and who may restate a closed period?
+How many transaction currencies, and does finance use daily spot, month-end, or a budget rate?
+Is &quot;day&quot; the merchant&#x27;s local day, UTC day, or a fiscal 4-5-4 retail week?
+Do we sell through third-party marketplaces where the seller, not us, owns the refund?
+What is the retention obligation, and is any of it personal data subject to deletion requests?
+Is there an existing semantic layer, or does every dashboard hand-write SQL?
+Stated assumptions: OMS is the source of truth for orders and refunds, the GL for revenue recognition; 4-5-4
+retail calendar; 31 selling currencies with USD as functional currency; close is T+4 business days with a soft
+close at T+2; deletion requests are honoured by crypto-shredding customer PII in a vault table, not by
+rewriting facts.
+</p><h3 id="scale-estimate-996">Scale estimate</h3><p>
+Order volume: 3.2 M orders/day, 2.7 lines per order, so 8.64 M order lines/day, or 100 order lines per second
+average. Peak is Black Friday 11:00 ET at roughly 6.5x average, so about 650 lines/s, and the daily peak-to-
+average within a normal day is about 2.8x.
+Bytes: the warehouse is not fed by order lines alone. Upstream CDC produces roughly 900 M change rows/day
+across 340 tables (order, payment, inventory, catalogue, promotion). At about 350 B compressed per change
+row in Parquet, bronze lands 900e6 x 350 B = 315 GB/day. Silver plus gold derivations are about 1.4x bronze,
+and dev/CI clones and a cross-region replica add another 0.9x, so 315 x 2.4 = 756 GB/day, or 756 x 30.4 =
+23 TB/month of true growth. The stated 40 TB/month includes snapshot retention and orphaned Iceberg files
+before expiry, which is a useful thing to say out loud: about 40 percent of your monthly growth can be dead
+metadata and unexpired snapshots.
+Storage per year: 40 TB x 12 = 480 TB, so 2 PB becomes about 2.5 PB after a year. At roughly $21/TB/month
+for object storage that is 2,500 x 21 = $52,500/month, call it $0.6 M/year for bytes. Compute dominates: 900
+analysts x 40 queries/day x say 25 credit-seconds each is 900,000 credit-seconds/day, plus elastic transform
+jobs. Total platform cost lands in the $3-5 M/year band, of which ad-hoc analyst SQL is typically 45-60
+percent. That ratio is why the cost-control section is not optional.
+739</p></section><section id="page-740"><small>Page 740</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="high-level-design-997">High-level design</h3><p>
+OMS and payments CDC
+Marketplace and ads APIs FX rate service
+Bronze Iceberg raw
+append
+Silver conformed and
+deduplicated
+Gold dimensional marts
+Finance close tables
+tagged per period Semantic layer and BI
+Reconciliation engine
+Recon results and close
+gate
+Figure 27.3 — High-level design
+CDC and API feeds land append-only in bronze with the source LSN, the ingest timestamp and the raw pay‐
+load preserved. Silver deduplicates by natural key and change sequence, applies the data contract, and
+conforms currency, time zone and entity keys. Gold builds the dimensional model. The finance close tables are
+gold tables read through an Iceberg tag pinned at close time. The reconciliation engine compares silver and
+gold against control totals pulled directly from the OMS and gates the close.
+</p><h3 id="data-model-and-contracts-998">Data model and contracts</h3><p>
+Three fact families carry almost everything.
+fct_order_line is the transaction fact, grain one row per order line at the moment of placement, immutable.
+It holds ordered quantity and gross amount only. Nothing about the later life of the line is ever written back
+into it.
+740</p></section><section id="page-741"><small>Page 741</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+fct_order_line_financial_event is the ledger fact and the heart of the design. Grain is one row per
+financial event per order line: placement, cancellation, allocation, shipment, return receipt, full refund, partial
+refund, price adjustment, chargeback, marketplace fee. Amounts are signed. A $120 line that is partially
+refunded $30 is two rows, +12000 and -3000 minor units, not an update. This is what keeps every measure
+additive: SUM(net_amount_usd_minor) is correct at any grain, on any date range, without a correlated sub‐
+query.
+CREATE TABLE gold.fct_order_line_financial_event (
+financial_event_id STRING NOT NULL, -- idempotency key from source
+order_line_id STRING NOT NULL,
+order_id STRING NOT NULL, -- degenerate dimension
+event_type STRING NOT NULL, -- PLACEMENT, RETURN, PARTIAL_REFUND, ...
+activity_date_key INT NOT NULL, -- when it economically happened, local retail day
+booking_date_key INT NOT NULL, -- accounting period it lands in
+customer_key BIGINT NOT NULL, -- SCD2 surrogate, -1 = inferred member
+product_key BIGINT NOT NULL,
+channel_key INT NOT NULL,
+seller_key INT NOT NULL,
+quantity_signed INT NOT NULL,
+gross_amount_minor BIGINT NOT NULL, -- transaction currency, integer minor units
+discount_minor BIGINT NOT NULL,
+tax_minor BIGINT NOT NULL,
+net_amount_minor BIGINT NOT NULL,
+txn_currency STRING NOT NULL,
+net_amount_usd_minor BIGINT NOT NULL,
+fx_rate_id STRING NOT NULL, -- which rate, which type, which version
+source_lsn BIGINT NOT NULL,
+ingested_at TIMESTAMP NOT NULL
+) USING iceberg
+PARTITIONED BY (booking_date_key, bucket(64, order_id));
+fct_inventory_position_daily is a periodic snapshot, grain one row per SKU per location per day, about 55
+M rows/day. It is semi-additive: additive across SKU and location, not across time, where the correct
+aggregation is period-end or period-average.
+Conformed dimensions shared by all facts: dim_date (Gregorian plus 4-5-4 fiscal week, period, quarter, plus
+an is_period_closed flag), dim_customer (SCD2), dim_product (SCD2 on category and brand, SCD1 on
+cosmetic attributes), dim_seller, dim_channel, dim_geography, dim_promotion. Order status is deliberately
+not a dimension on the fact; status is derived from the event ledger, because a status column on a transaction
+fact forces an update-in-place and destroys the immutability that makes late arrival tractable.
+Medallion layering: bronze is raw and append-only, schema-on-read, never queried by analysts, retained 90
+days at full fidelity and then compacted. Silver is one row per business entity per version, deduplicated, typed,
+contract-validated, currency and time zone resolved, PII tokenised. Gold is dimensional, business-named,
+tested and the only layer with a published SLA. Analysts get read on gold and read on silver by request;
+nobody outside the platform team reads bronze.
+Partitioning: transaction facts by booking_date_key with a bucket on order_id so that order-level joins are
+shuffle-free; snapshots by date only; dimensions unpartitioned with Z-order or sort on the natural key. Iceberg
+v3 hidden partitioning means analysts filtering on a timestamp still get pruning without knowing the partition
+scheme.
+741</p></section><section id="page-742"><small>Page 742</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+Interview probe. Your fact table has an order_status column and a nightly job that updates it. What breaks at 2
+PB? Strong answer. Every status change rewrites a Parquet file in an old partition, so the copy-on-write amplific‐
+ation is enormous and the daily job&#x27;s cost grows with history rather than with today&#x27;s changes. It also destroys
+reproducibility: a report run last Tuesday cannot be reproduced because the row has mutated with no record of its
+prior value. Model status as derived state over an append-only event ledger, or as an accumulating snapshot fact
+restricted to a bounded window of open orders. Red flag. Candidate proposes merge-on-read to make the up‐
+dates cheap without noticing the query-side cost, or claims the update volume is small without estimating it.
+</p><h3 id="deep-dive-999">Deep dive</h3><p>
+Returns, cancellations and partial refunds without breaking additivity. The naive model has one row per
+order line with is_returned and refund_amount columns. It fails three ways: a partial refund has no single
+boolean, a return in March against a February sale double-counts if you filter on the sale date, and the row
+must be mutated. The ledger fact fixes all three, but it creates a reporting subtlety the interviewer will chase:
+gross demand and net revenue now live on different dates. Gross demand is SUM(net_amount_usd_minor)
+WHERE event_type = &#x27;PLACEMENT&#x27; on activity_date_key. Net revenue for a cohort of sales is the same sum
+over all event types, keyed to the placement date of the order line, which requires the return row to carry the
+original line&#x27;s placement date. So the ledger row carries three dates: activity_date_key (when the return
+happened), booking_date_key (which accounting period it hits), and origin_date_key (the placement date
+of the parent line). Return rate then has an unambiguous definition rather than the two mutually inconsistent
+ones every retailer argues about.
+Currency and time zone. Store money as integer minor units, never floats, and never a single &quot;amount&quot;
+column. Every fact carries the transaction-currency amount plus a converted USD amount plus the
+fx_rate_id that produced it. dim_fx_rate is keyed by currency pair, rate date, and rate type: DAILY_SPOT for
+analytics, PERIOD_CLOSE for the GL, BUDGET for plan-versus-actual. Finance and marketing disagree by 1-2
+percent on any global number purely because of rate type, and the only defence is making rate type an explicit
+dimension rather than a hidden convention. Rates are also versioned: a corrected rate published three days
+later creates a new fx_rate_id, and restating requires a new ledger event, not an overwrite.
+Time zone: persist event_ts_utc always, then resolve activity_date_key using the selling site&#x27;s time zone,
+because &quot;yesterday&#x27;s sales in Japan&quot; means the Japanese retail day. Store the site time zone on dim_channel
+and resolve it at write time in silver, so no analyst ever writes CONVERT_TIMEZONE in a dashboard. The retail
+4-5-4 calendar sits on dim_date, so week-over-week comparisons are a join, not arithmetic.
+Late-arriving and restated facts, and protecting a closed period. Incremental models must select on
+ingested_at, not on event time, or late rows are silently skipped forever. dbt&#x27;s microbatch strategy handles
+the common case; the lookback window is a business decision, not a default.
+{{ config(
+materialized=&#x27;incremental&#x27;,
+incremental_strategy=&#x27;microbatch&#x27;,
+event_time=&#x27;ingested_at&#x27;,
+batch_size=&#x27;day&#x27;,
+lookback=3,
+unique_key=&#x27;financial_event_id&#x27;,
+on_schema_change=&#x27;append_new_columns&#x27;,
+pre_hook=&quot;{{ assert_periods_open(&#x27;booking_date_key&#x27;) }}&quot;
+) }}
+SELECT e.*, d.fiscal_period_key
+FROM {{ ref(&#x27;slv_financial_event&#x27;) }} e
+JOIN {{ ref(&#x27;dim_date&#x27;) }} d ON d.date_key= e.booking_date_key
+WHERE d.is_period_closed= FALSE
+742</p></section><section id="page-743"><small>Page 743</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+The assert_periods_open macro aborts the run if the batch would touch a partition whose fiscal period is
+closed. Events that arrive for a closed period are not dropped: silver rewrites their booking_date_key to the
+current open period while preserving activity_date_key, which is exactly how accountants handle a prior-
+period adjustment. The closed period itself is pinned with an Iceberg tag ( close-2026-07), and finance dash‐
+boards read FOR SYSTEM_VERSION AS OF TAG &#x27;close-2026-07&#x27;, so even a bug in a downstream model cannot
+change a number that has been reported externally.
+Late-arriving dimensions get an inferred member: silver emits the fact with customer_key = -1 and a natural
+key, and a nightly repair job rekeys once the dimension row lands. Never block the fact on the dimension.
+</p><h3 id="failure-modes-and-operations-1000">Failure modes and operations</h3><p>
+The reconciliation job is the operational centrepiece. Three-way, daily, in integer minor units with zero toler‐
+ance:
+WITH gold AS (
+SELECT booking_date_key, txn_currency,
+SUM(net_amount_minor) AS amt, COUNT(*) AS n
+FROM gold.fct_order_line_financial_event
+WHERE booking_date_key= {{ var(&#x27;recon_date&#x27;) }}
+GROUP BY 1, 2
+),
+oms AS ( -- control totals pulled straight from the source, not from bronze
+SELECT business_date_key AS booking_date_key, currency AS txn_currency,
+total_minor AS amt, event_count AS n
+FROM ext.oms_daily_control_total
+WHERE business_date_key= {{ var(&#x27;recon_date&#x27;) }}
+)
+SELECT COALESCE(g.txn_currency, o.txn_currency) AS txn_currency,
+g.amt- o.amt AS amount_variance_minor,
+g.n- o.n AS count_variance
+FROM gold g FULL OUTER JOIN oms o USING (booking_date_key, txn_currency)
+WHERE COALESCE(g.amt,
+-1) &lt;&gt; COALESCE(o.amt,
+-1)
+OR COALESCE(g.n,
+-1) &lt;&gt; COALESCE(o.n,
+-1)
+Any non-empty result blocks the close and pages the on-call. Comparing in transaction currency first is
+deliberate: it separates &quot;we lost rows&quot; from &quot;we converted wrong&quot;, which are different incidents with different
+fixes.
+Other failure modes: a CDC gap shows as a source_lsn discontinuity in bronze and is detected by a sequence-
+continuity check, not by row counts. A duplicated Kafka batch shows as duplicate financial_event_id,
+caught by a uniqueness test before the merge. A silent schema change upstream trips the contract test in silver
+and quarantines the batch rather than propagating nulls into revenue.
+Backfill: every gold model is partition-idempotent, so a backfill is dbt run --select
+fct_order_line_financial_event+ --event-time-start ... --event-time-end ... against a dedicated
+compute pool and a Iceberg branch, validated by reconciliation on the branch, then fast-forwarded onto main.
+Never backfill into the table analysts are reading.
+Cost control with 900 analysts writing SQL: separate compute pools per workload class with hard credit
+quotas (finance close, scheduled dashboards, ad-hoc, data science), auto-suspend at 60 s, a statement timeout
+of 20 minutes on the ad-hoc pool, and a query linter in the SQL gateway that rejects any scan of a partitioned
+fact without a date predicate. Publish a weekly cost-per-team chargeback and a &quot;top 20 most expensive
+recurring queries&quot; list; in practice a handful of unpruned dashboard queries account for a third of ad-hoc
+spend, and the fix is usually a pre-aggregate rather than a conversation.
+743</p></section><section id="page-744"><small>Page 744</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="trade-offs-and-alternatives-1001">Trade-offs and alternatives</h3><p>
+Option rejected Why What would flip it
+One wide flat OBT per
+subject area
+Returns and refunds force mutation; conformed dimen‐
+sions disappear and every team re-derives them
+Under ~50 TB with a single reporting team
+and no finance close
+Kimball star with mut‐
+able status columns
+Rewrite amplification at 2 PB; no reproducibility Small fact tables where the whole fact fits a
+nightly full rebuild
+Data Vault raw plus
+business vault
+Excellent auditability, but 3-4x the join cost and
+analysts cannot use it directly
+Heavy regulatory lineage requirements, or
+20-plus source systems of equal authority
+Delta Lake instead of
+Iceberg
+Both work; Iceberg chosen for branch and tag se‐
+mantics that make close pinning and safe backfill first-
+class
+An existing Databricks-only estate where
+Unity Catalog governance is already in place
+Refresh gold hourly Cost roughly triples for facts that finance reads once a
+day
+A merchandising team with an intraday
+pricing decision loop
+</p><h3 id="what-the-interviewer-is-listening-for-1002">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+Whether you reach for an append-only signed ledger before anyone mentions refunds.
+Whether you separate activity date, booking date and origin date, and can say which metric uses which.
+Whether money is integers with an explicit rate type and version, not a float and a nightly conversion.
+Whether the close is protected by a mechanism (tags, period gates) rather than by a convention.
+Whether cost control is designed in as quotas and pruning enforcement, not delegated to analyst discipline.
+</p><h3 id="design-2-a-metrics-and-semantic-layer-1003">Design 2: A metrics and semantic layer</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1004">Requirements and clarifying questions</h3><p>
+Functional: one definition of net_revenue, active_customers, return_rate and roughly 400 other metrics,
+resolvable against any legal combination of conformed dimensions, served to BI tools, notebooks, an internal
+API and a Slack bot.
+Non-functional: p95 under 1.5 s for cached dashboard tiles, under 8 s for a cold cube-backed query; metric
+definitions versioned and reviewable; a certified tier whose numbers match finance exactly.
+Questions: which BI tools must be supported natively versus through SQL passthrough? Who owns a metric,
+and can a team define a private one? Is row-level security enforced in the layer or in the warehouse? Do
+consumers need pre-close or post-close numbers by default? What is the acceptable staleness for a cached tile?
+Must the layer support arbitrary drill-through to order lines?
+Assumptions: certified metrics are owned by the data platform plus a business owner; row-level security is
+enforced in the warehouse and the layer passes the identity through; default freshness is 15 minutes for
+cached tiles with an explicit &quot;as of&quot; stamp on every result.
+</p><h3 id="scale-estimate-1005">Scale estimate</h3><p>
+4,000 dashboard consumers x 6 dashboard loads/day x 14 tiles = 336,000 tile queries/day, plus 900 analysts x
+40 = 36,000 ad-hoc metric calls, so about 372,000 requests/day, or 4.3 req/s averaged over 24 hours. Traffic
+is not flat: roughly 60 percent lands in three morning hours per region, giving 372,000 x 0.6 / 10,800 = 20.7
+744</p></section><section id="page-745"><small>Page 745</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+req/s at peak, a peak-to-average ratio near 4.8x. With an 85 percent cache hit rate, the warehouse sees about
+3.1 concurrent-ish queries per second at peak, which is the number that sizes the BI compute pool.
+Cube storage is small and people overestimate it. A daily cube over date x country x channel x category: 1,100
+days x 32 countries x 6 channels x 420 categories = 88.7 M rows, but real density is about 12 percent, so
+roughly 10.6 M rows x 120 B = 1.3 GB. Forty such cubes is under 60 GB, a rounding error against 2.5 PB. The
+cost is refresh compute, not storage: 40 cubes rebuilt or merged nightly at a few minutes each.
+</p><h3 id="high-level-design-1006">High-level design</h3><p>
+BI tools notebooks and
+API
+Metric request as metric
+plus dimensions plus
+filters
+Metric repo in git
+Semantic layer planner
+CI metric diff and
+approval
+Result cache keyed by
+normalised plan
+miss
+Cube router
+cube covers request
+no cube
+Pre-aggregated cubes
+Gold facts and
+dimensions
+Result assembly and
+ratio evaluation
+Figure 27.4 — High-level design
+745</p></section><section id="page-746"><small>Page 746</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="data-model-and-contracts-1007">Data model and contracts</h3><p>
+A metric definition is code, in git, reviewed like code, because a metric is an interface with hundreds of
+consumers and an undocumented change to it is a production incident that shows up as a bad business
+decision three weeks later.
+metrics:
+- name: net_revenue
+label: &quot;Net revenue&quot;
+tier: certified
+owner: finance-analytics
+version: 3
+type: simple
+type_params:
+measure: net_amount_usd
+agg_time_dimension: booking_date # not activity_date, finance books it
+filter: &quot;{{ Dimension(&#x27;order__is_test_order&#x27;) }} = FALSE&quot;
+currency: USD
+fx_rate_type: PERIOD_CLOSE
+allowed_dimensions: [date, country, channel, category, brand, seller]
+non_additive_over: []
+description: &quot;Gross merchandise value less discounts, cancellations, returns and refunds,
+excluding tax and shipping.&quot;
+valid_from: &quot;2026-02-01&quot;
+supersedes: { name: net_revenue, version: 2, deprecated_at: &quot;2026-05-01&quot; }
+The mandatory fields are the interesting part: the aggregation time dimension (so nobody silently reports on
+the wrong date), the FX rate type, the filter set that defines the population, the dimensions the metric is legal
+against, and the non-additivity declaration. A metric with no declared time dimension is not a metric, it is a
+SQL snippet.
+</p><h3 id="deep-dive-1008">Deep dive</h3><p>
+Resolving a metric plus dimensions into SQL. The planner walks a semantic graph of entities and join paths.
+The critical correctness rule: aggregate each measure at its own grain before joining, then join the aggregates
+on the shared dimensions. Joining facts first and aggregating after produces fan-out — a two-shipment order
+double-counts revenue — and this is the single most common bug in hand-written dashboard SQL.
+WITH revenue AS (
+SELECT d.country, f.booking_date_key,
+SUM(f.net_amount_usd_minor) AS net_revenue_minor
+FROM gold.fct_order_line_financial_event f
+JOIN gold.dim_geography d ON d.geography_key= f.geography_key
+WHERE f.is_test_order= FALSE
+GROUP BY 1, 2
+),
+orders AS (
+SELECT d.country, f.booking_date_key,
+COUNT(DISTINCT f.order_id) AS order_count
+FROM gold.fct_order_line_financial_event f
+JOIN gold.dim_geography d ON d.geography_key= f.geography_key
+WHERE f.event_type= &#x27;PLACEMENT&#x27;
+GROUP BY 1, 2
+)
+SELECT country, booking_date_key,
+net_revenue_minor / 100.0 AS net_revenue,
+-- ratio evaluated after both measures are aggregated to the query grain
+(net_revenue_minor / 100.0) / NULLIF(order_count, 0) AS average_order_value
+FROM revenue FULL OUTER JOIN orders USING (country, booking_date_key)
+746</p></section><section id="page-747"><small>Page 747</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+Caching and pre-aggregation. Three layers. A result cache keyed by the hash of the normalised logical plan
+plus the identity&#x27;s row-level-security context plus the source table snapshot id — including the snapshot id
+means a table refresh invalidates precisely the affected entries rather than the whole cache. A cube layer of
+materialised roll-ups. And the warehouse itself.
+Cube selection is a data problem, not a taste problem: mine the query log for (metric set, dimension set, grain)
+tuples, score each candidate cuboid by frequency x average_scan_cost minus refresh_cost, and material‐
+ise greedily until marginal benefit falls below refresh cost, respecting a roll-up lattice so one cube can serve its
+descendants. Constraints: only materialise where the projected row count is under about 10^8, and never
+pre-aggregate a raw COUNT(DISTINCT ...) — store a Theta or HyperLogLog sketch instead, so act‐
+ive_customers rolls up from day to month with a union of sketches at roughly 2 percent error rather than
+being wrong by the amount of the overlap.
+Non-additive metrics and ratios. Classify every measure: additive (revenue, units), semi-additive (inventory
+on hand, account balance — additive across all dimensions except time, where the aggregation is period-end),
+and non-additive (ratios, distinct counts, percentiles). Ratios are stored as numerator and denominator
+measures and divided only at the final grain; the layer must refuse to average a pre-computed ratio, and a
+good implementation makes that structurally impossible by never materialising the ratio at all. Percentiles
+need t-digest sketches or an explicit &quot;not roll-uppable&quot; flag that forces a warehouse query.
+Interview probe. A dashboard shows conversion rate by country, and the &quot;All countries&quot; total is lower than every
+individual country. What happened? Strong answer. Almost certainly the total is an unweighted average of per-
+country ratios, or the denominator includes sessions with no country attribution that the per-country rows exclude.
+The fix is to define conversion rate as a ratio of two additive measures and compute SUM(conversions) /
+SUM(sessions) at whatever grain is requested, and to make unattributed traffic an explicit &quot;Unknown&quot; dimension
+member rather than a silent exclusion. Red flag. Candidate says it is Simpson&#x27;s paradox and stops there, without
+distinguishing a genuine mix effect from an arithmetic bug.
+Interview probe. How do you change the definition of an existing certified metric without breaking 4,000 con‐
+sumers? Strong answer. Never mutate in place. Publish a new version alongside the old, run a CI metric diff that
+executes both against a fixed 90-day window and reports the delta by major dimension so reviewers see the
+business impact before merge, and require sign-off from the metric owner and finance. Then deprecate: mark de‐
+precated_at, attach a warning to every query result, use the layer&#x27;s usage telemetry to find the remaining callers
+by dashboard and user, migrate them, and remove after the announced window. Restatement of already-
+published history is a separate, explicit decision with a note on the metric. Red flag. Candidate proposes editing
+the SQL and announcing it in a channel.
+</p><h3 id="failure-modes-and-operations-1009">Failure modes and operations</h3><p>
+The defining failure mode is two teams presenting different numbers for the same metric in the same meeting.
+The causes, in rough order of frequency: different population filters (one team excludes employee and test
+orders, the other does not); different date semantics (activity date versus booking date, or local versus UTC
+day); different currency rate type; one team reading a cached tile from before the nightly restatement while
+the other ran fresh SQL; and someone bypassing the layer entirely with hand-written SQL against gold.
+The operational answer has three parts. Every result the layer returns carries provenance — metric name and
+version, source snapshot id, cache age, and the resolved filter set — so a disagreement is diagnosed in minutes
+by comparing two provenance stamps instead of two people&#x27;s memories. A diff tool takes two metric requests
+and reports the first differing element of the resolved plan. And access control makes the certified path the
+easy path: for certified metrics, BI service accounts are granted on semantic-layer views only, not on the
+underlying facts, so the bypass route is closed rather than discouraged.
+747</p></section><section id="page-748"><small>Page 748</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+Other operations: monitor cache hit rate (a sudden drop usually means a cube refresh loop is invalidating on
+every micro-commit), cube staleness against the source snapshot, and p95 by metric. A cube whose refresh
+fails should fall back to the warehouse and raise a warning, never serve stale data silently past its declared
+freshness budget.
+Interview probe. Your cache key includes the source snapshot id. What breaks when a metric spans five tables?
+Strong answer. The key must include the snapshot of every table in the resolved plan, so any one refresh invalid‐
+ates the entry, and hit rates collapse on metrics that touch frequently-updated dimensions. The mitigation is to
+key on the snapshot only of tables that materially affect the result — typically the facts and SCD2 dimensions —
+and to pin slow-changing lookup tables to a daily version, accepting bounded staleness that is stated in the
+freshness contract. Red flag. Candidate uses a fixed TTL only, and cannot explain why a user sees yesterday&#x27;s
+number two hours after a restatement.
+</p><h3 id="trade-offs-and-alternatives-1010">Trade-offs and alternatives</h3><p>
+Option rejected Why What would flip it
+Metrics defined inside the BI
+tool
+Locks definitions to one vendor and to a
+GUI with no code review or diff
+A single-BI-tool shop with fewer than 30 metrics
+Materialise every cuboid Combinatorial explosion; refresh cost ex‐
+ceeds query savings beyond the top few
+dozen
+Very low dimensionality and extremely high query
+volume on a fixed set of tiles
+Serve everything from an
+OLAP store such as Click‐
+House or Druid
+Sub-second at high concurrency, but a
+second copy of the truth and a second
+place for definitions to drift
+Consumer-facing analytics with thousands of con‐
+current users and strict sub-second SLAs
+Trust a shared SQL macro lib‐
+rary instead of a semantic
+layer
+Macros compose badly, cannot prevent
+fan-out, and offer no governance surface
+Small team where all SQL passes through one
+reviewed dbt project
+Allow ad-hoc SQL against
+gold for certified metrics
+Guarantees eventual divergence Analysts need drill-through the layer cannot ex‐
+press, in which case expose a read-only drill-
+through endpoint rather than raw grants
+</p><h3 id="what-the-interviewer-is-listening-for-1011">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That a metric definition is versioned code with an owner, a time grain and a declared population, not a
+SQL string.
+That you aggregate measures at their own grain before joining, and can explain fan-out concretely.
+That you can classify additive, semi-additive and non-additive measures and handle each differently.
+That cube selection is driven by query-log economics and bounded by cardinality and sketchability.
+That &quot;two teams got different numbers&quot; is answered with provenance and access design, not with a promise
+of better communication.
+</p><h3 id="design-1-a-centralised-log-analytics-platform-1012">Design 1: A centralised log analytics platform</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1013">Requirements and clarifying questions</h3><p>
+Functional: every service ships application and access logs to one place; engineers run free-text search over the
+last 7 days with sub-10-second p95 on a filtered query; analysts and dashboards aggregate over 30 days (error
+748</p></section><section id="page-749"><small>Page 749</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+rate by service, latency histograms, top-N endpoints); everything is retained 1 year for compliance and is
+retrievable within a working day.
+Non-functional: no log loss during a 30-minute downstream outage; the agent must never fill a host&#x27;s disk or
+steal CPU from the workload; per-team cost attribution; deletes on request for a tenant.
+Questions I would ask:
+•
+•
+•
+•
+Is the 7-day search a debugging tool or an audit surface? Debugging tolerates sampling; audit does not.
+What fraction of the 3 TB is one or two noisy services? In every real fleet it is 60-80 percent, and that
+changes the design.
+Are logs already structured JSON, or plain text with per-team formats?
+What is the compliance obligation exactly — &quot;we can produce logs for an auditor in 24 hours&quot;, or &quot;an
+investigator greps them interactively&quot;? The first is object storage, the second is a search cluster and ten
+times the cost.
+•
+•
+•
+Who pays? A central budget produces unbounded growth; chargeback produces self-policing.
+Do we need trace correlation, and is there a tracing system already carrying trace_id?
+Is there a hard requirement that a log line is searchable within N seconds of being emitted?
+Assumptions I then state: JSON-ish but inconsistent, ~620 bytes per line, search freshness target 60 seconds,
+chargeback exists, audit retrieval is a batch export not an interactive grep.
+</p><h3 id="scale-estimate-1014">Scale estimate</h3><p>
+3 TB/day at 620 bytes per line is 3.0e12 / 620 ≈ 4.84 billion lines/day, i.e. 4.84e9 / 86,400 ≈ 56,000 lines/s
+average. Business-hours peak plus incident bursts gives a peak-to-average of about 3.5x, so design the ingest
+path for 200,000 lines/s and 120 MB/s. Gzip on the wire at ~9x brings 3 TB down to roughly 340 GB/day of
+egress.
+Hot search tier: with _source compressed and a disciplined mapping, an index costs roughly 0.85x raw on
+disk; one replica doubles it. 7 days × 3 TB × 0.85 × 2 = 35.7 TB, plus 30 percent headroom for merges and
+hot spares ≈ 46 TB of NVMe. Sustained JSON indexing runs about 25 MB/s per data node, and replication
+doubles the work: 120 MB/s peak × 2 / 25 ≈ 10 nodes for CPU, 46 TB / 3.5 TB ≈ 13 for storage, so 16 data
+nodes of 16 vCPU / 64 GB / 4 TB. At roughly $1.90/hr that is 16 × 1.9 × 730 ≈ $22,000/month.
+Warm columnar tier: Parquet with ZSTD and dictionary encoding on service, level, host gives about 10x
+on log data whose message bodies are high-entropy — call it 300 GB/day. 30 days = 9 TB at $0.023/GB-
+month ≈ $210/month. Cold archive: 365 × 300 GB ≈ 110 TB at deep-archive rates near $0.001/GB-month ≈
+$110/month, plus retrieval fees.
+The shape of the bill is the answer: storage is a rounding error, the search cluster is the whole cost, and
+holding 1 year in that cluster would need ~2.4 PB of NVMe and roughly $1.1M/month.
+749</p></section><section id="page-750"><small>Page 750</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="high-level-design-1015">High-level design</h3><p>
+App containers across
+5000 services
+Node agent with disk-
+backed queue
+Kafka topic logs.raw 240
+partitions
+Flink parse route and
+sample
+Query router
+Iceberg logs
+curated 30
+_
+days
+Search index hot 7 days
+Archive tier 1 year
+Figure 27.5 — High-level design
+The agent tails container stdout and files, adds service, pod, region, env from the orchestrator, batches,
+compresses and ships over gRPC to a regional collector that fronts Kafka. Kafka is the durability boundary:
+three days of retention at 340 GB/day compressed × 3 replicas ≈ 3 TB, which is cheap insurance and the
+thing that makes every downstream repairable. A Flink job parses, enforces the mapping allowlist, applies
+sampling policy, and dual-writes: to the search index for the hot window, and to Iceberg for everything.
+Iceberg is the system of record; the index is a derived, rebuildable cache. That single decision is what makes
+the rest of the design safe.
+</p><h3 id="data-model-and-contracts-1016">Data model and contracts</h3><p>
+The wire contract is a thin envelope with a fat opaque body:
+{
+&quot;ts&quot;: &quot;2026-09-01T10:14:02.187Z&quot;,
+&quot;service&quot;: &quot;checkout-api&quot;,
+&quot;env&quot;: &quot;prod&quot;,
+&quot;region&quot;: &quot;eu-west-1&quot;,
+&quot;level&quot;: &quot;ERROR&quot;,
+&quot;trace_id&quot;: &quot;8f2b1c0d4a5e6f70&quot;,
+&quot;msg&quot;: &quot;payment authorisation timed out after 3000ms&quot;,
+750</p></section><section id="page-751"><small>Page 751</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+&quot;attrs&quot;: {&quot;merchant_id&quot;: &quot;M-40912&quot;, &quot;attempt&quot;: 2}
+}
+ts, service, env, region, level, trace_id are the contract: typed, indexed, validated at the collector. at‐
+trs is a free-form map that is stored but not indexed by default.
+The Iceberg table is partitioned by days(ts) and service_bucket = bucket(16, service), sorted within
+files by service, ts, with a bloom filter on trace_id. Partitioning by service directly would create 5,000
+directories per day; bucketing gives pruning without the small-file explosion. Grain is one row per log line.
+Compaction runs hourly to 256 MB targets.
+</p><h3 id="deep-dive-1017">Deep dive</h3><p>
+The edge agent and buffering. The failure everyone has lived through: the collector goes down, the agent
+buffers in memory, the pod OOMs, or it buffers to disk unbounded and fills /var, taking down the application
+it was there to observe. The agent needs three things. First, a bounded disk-backed queue with an explicit cap
+and a when_full policy that is a conscious choice per class of log — drop_newest for debug, block for audit.
+Second, an ack-based protocol: the file offset advances only after the collector acks the batch, so an agent
+restart replays rather than loses. Third, resource limits so it cannot compete with the workload.
+queue:
+type: disk
+path: /var/lib/logagent/queue
+max_bytes: 2147483648 max_bytes_pct_of_volume: 10 when_full: drop_newest # 2 GiB, sized for ~30 min of a p99 chatty pod
+# hard stop before the host disk is at risk
+# audit_stream overrides this to &quot;block&quot;
+sink:
+compression: gzip
+batch_max_bytes: 4194304
+batch_max_age_ms: 2000
+ack_required: true
+retry: {initial_backoff_ms: 250, max_backoff_ms: 30000, jitter: full}
+resources: {cpu_limit: &quot;0.5&quot;, memory_limit: &quot;256Mi&quot;}
+Two subtleties. Retry must use full jitter, or 5,000 agents synchronise into a thundering herd the instant the
+collector recovers and knock it over again. And the agent must export queue_bytes, dropped_events_total
+and oldest_unacked_age_seconds — the last one is your real &quot;are we losing logs&quot; signal, far better than a
+collector-side error rate.
+Interview probe. Your collectors are down for 40 minutes. What actually happens on 5,000 hosts, and what do
+you see afterwards? Strong answer. Agents fill their bounded disk queues; short-lived pods that are evicted
+during the outage lose their tail because the queue is on ephemeral storage, so I keep the queue on a node-level
+volume shared by the DaemonSet, not per-pod. On recovery, jittered backoff spreads reconnects over minutes;
+Kafka absorbs the replay burst so the search cluster is never the thing that has to catch up in real time. I expect a
+visible dip and a fat catch-up hump in ingest, and I verify completeness by comparing per-service line counts
+against the agent&#x27;s own events_read_total counter, not by eyeballing the graph. Red flag. Candidate says &quot;the
+agent buffers in memory and retries&quot; and never mentions a bound, an ack, or what happens to the host disk.
+Parsing placement and mapping explosion. Parse at the edge and you burn the application host&#x27;s CPU, ship
+a schema decision you cannot revise, and lose the raw line. Parse at query time and every dashboard pays for
+regex over terabytes. The right split: the agent does only cheap, universal work (multiline join for stack traces,
+envelope enrichment); the stream job does structured parsing against a per-service grok or JSON schema and
+always keeps the raw line in a raw field; genuinely exploratory extraction happens at query time over the
+columnar tier.
+751</p></section><section id="page-752"><small>Page 752</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+The cost killer in the search tier is mapping explosion: a service emits attrs.user_id_M40912 as a key, and
+now the index has a field per merchant. Ten thousand fields per index and the cluster state balloons, merges
+slow down, and one team&#x27;s bug degrades everyone. Defend with an explicit allowlist per tenant (typically
+40-80 indexed fields), dynamic: false on attrs so unknown keys are stored but not indexed, a hard field
+cap, and a flattened key-value pair type for the tail. Then control volume: DEBUG is sampled at 1 percent by
+default, INFO at 100 percent for the first N/s per service and probabilistically after, WARN and ERROR always
+kept. Where traces exist, use tail-based decisions — buffer a trace&#x27;s logs briefly and keep 100 percent of them
+if any span errored or the trace is slow, 2 percent otherwise. That routinely removes half the index volume
+while keeping every line that anyone actually opens during an incident.
+The query router. One query language, three engines. The router parses the query, extracts the time range
+and the predicate, and plans: entirely inside 7 days and the predicate touches indexed fields, go to the search
+cluster; range extends past 7 days or the query is a pure aggregation, go to the columnar engine over Iceberg;
+range crosses the boundary, split it, run both, and merge — which is only correct if both tiers apply identical
+sampling weights, so sampling ratio is stored per row and aggregates are weighted.
+-- Warm tier: error rate by service over 30 days, sampling-weighted
+SELECT service,
+DATE_TRUNC(&#x27;hour&#x27;, ts) AS hr,
+SUM(1.0 / sample_rate) AS est_lines,
+SUM(CASE WHEN level = &#x27;ERROR&#x27; THEN 1.0 / sample_rate END) AS est_errors
+FROM logs_curated
+WHERE ts &gt;= CURRENT_TIMESTAMP - INTERVAL &#x27;30&#x27; DAY
+AND service_bucket= bucket(16, &#x27;checkout-api&#x27;)
+GROUP BY 1, 2;
+Archive queries are not interactive: the router accepts them, returns a job ID, restores objects, and emails a
+signed URL. Say that out loud in the interview — pretending cold storage is queryable in seconds is a tell.
+Interview probe. When is a columnar-on-object-storage tier actually cheaper than a search cluster, and when is it
+a trap? Strong answer. Storage is 100x cheaper and it wins outright for aggregations and for anything past a few
+days. It is a trap for interactive needle-in-a-haystack search: a full-text scan of 7 days is ~2.1 TB compressed,
+which at $5/TB scanned is about $10 a query, so 200 ad hoc searches a day costs more than the search cluster it
+replaced. The deciding factor is query mix, not data volume. I&#x27;d keep a small hot index sized by searchable
+volume after sampling and mapping control, push everything else columnar, and add bloom filters on trace_id
+plus min/max on service so the common &quot;find this one request&quot; case prunes to a handful of files instead of
+scanning. Red flag. Candidate claims Parquet on object storage replaces the search cluster and never mentions
+scan cost or the absence of an inverted index.
+</p><h3 id="failure-modes-and-operations-1018">Failure modes and operations</h3><p>
+Kafka lag on logs.raw is the primary health signal; alert on consumer lag in seconds, not messages. A single
+service going from 5 GB/day to 500 GB/day is the most common incident: detect it with a per-tenant byte-rate
+anomaly check on 5-minute windows and enforce a token-bucket quota at the collector that sheds that tenant&#x27;s
+DEBUG first, never a neighbour&#x27;s ERROR. Index-side, watch shard count per node, merge queue depth, and
+mapping field count with an alert at 80 percent of the cap.
+Recovery is straightforward because Iceberg is the source of truth: if the index is corrupt, bad, or has a wrong
+mapping, reindex a day from the table into a new index and swap the alias. That is a bounded batch job, and
+it is the reason to never let the index be the only copy. If Flink itself is broken, Kafka&#x27;s three-day retention is
+your repair window; publish it as an SLO so nobody quietly lowers it. Backfill of a re-parsed field is a rewrite
+of logs_curated partitions plus an alias-swap reindex of the hot window only.
+752</p></section><section id="page-753"><small>Page 753</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="trade-offs-and-alternatives-1019">Trade-offs and alternatives</h3><p>
+Option Why rejected What flips it
+Search cluster for the full
+year
+~2.4 PB NVMe, roughly $1.1M/month Compliance requires interactive search on year-
+old data
+Columnar only, no search
+index
+Ad hoc debugging becomes $10 per query and
+60s latency
+Query mix is dominated by dashboards, not
+incident grep
+Parse fully at the edge Burns app-host CPU, schema frozen at emit
+time, raw line lost
+Egress cost dominates and structured payloads
+shrink 3x
+Direct agent-to-index, no
+Kafka
+No replay, index outage equals data loss Volume under ~200 GB/day and reindex cost is
+acceptable
+Managed SaaS logging At 3 TB/day, list pricing lands near $1-2/GB in‐
+gested
+Team is under ~15 engineers; operating a
+cluster costs more
+No sampling, index
+everything
+Index cost scales linearly with the noisiest team Regulated logs where dropping a line is a find‐
+ing
+</p><h3 id="what-the-interviewer-is-listening-for-1020">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+You treat the index as a rebuildable cache and object storage as the system of record.
+You bound the agent&#x27;s disk and name the drop policy per log class instead of hand-waving &quot;it buffers&quot;.
+You know mapping explosion by name and defend against it structurally.
+You cost both tiers on query mix, not on storage price alone.
+You separate &quot;an auditor can get these logs&quot; from &quot;an engineer greps these logs&quot;, and price them differently.
+</p><h3 id="design-2-an-iot-telemetry-pipeline-1021">Design 2: An IoT telemetry pipeline</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1022">Requirements and clarifying questions</h3><p>
+Functional: 8 million devices report a ~20-metric sample every 30 seconds; an operations console shows
+current health per device and fleet-level rollups within about a minute; analysts query months of history for
+reliability and firmware-cohort analysis; devices that were offline must be able to upload their backlog without
+loss.
+Non-functional: at-least-once delivery from the device with dedup downstream; correctness under device clock
+skew; graceful behaviour when a whole region reconnects at once; multi-year retention at sane cost.
+Questions: Can devices buffer, and how much — minutes or days? Is a missing sample itself a signal (then
+gaps must be preserved, not interpolated)? Does the console need per-device current state or per-device
+history? How many firmware versions are in the field simultaneously, and can we force upgrades? Do devices
+have a reliable RTC and NTP? Are there commands flowing back to devices, or is this telemetry-only? What is
+the regulatory retention floor?
+Assumptions stated: devices buffer up to 48 hours in flash, MQTT QoS 1, samples carry a per-device
+monotonic sequence number, four firmware majors are live at any time, no reliable RTC.
+</p><h3 id="scale-estimate-1023">Scale estimate</h3><p>
+8e6 / 30 = 266,667 messages/s average, 23.0 billion messages/day. At ~180 bytes on the wire (CBOR, TLS
+overhead excluded) that is 4.15 TB/day ingress. Twenty metrics per message gives 4.6e11 data points/day.
+753</p></section><section id="page-754"><small>Page 754</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+Peak-to-average is set by reconnect storms, not by diurnal load. A regional outage affecting 400,000 devices
+for 6 hours produces 400,000 × 720 samples = 288 million buffered messages; if they all return within 10
+minutes that is 480,000/s of backlog on top of the 267,000/s baseline — a peak-to-average near 3x, and worse
+if the recovery is synchronised. Size the gateway and Kafka for 1M msg/s burst, and rate-limit the rest.
+Storage, with Parquet sorted by device_id, ts and delta encoding: about 3 bytes per stored value, so raw is
+4.6e11 × 3 ≈ 1.38 TB/day. Kafka at 3 days × 4.15 TB × 3 replicas ≈ 37 TB. Retention with rollups: 7 days
+raw = 9.7 TB; 5-minute rollups with min/max/avg/count for days 8-90 = 8e6 × 288 × 20 × 4 × 3 bytes ≈
+553 GB/day × 83 = 45.9 TB; hourly rollups for days 91-365 ≈ 46 GB/day × 275 = 12.7 TB. Total ≈ 68 TB/
+year, about $1,600/month on object storage. Compute dominates: ~15 Kafka brokers, a Flink cluster holding
+8M keys of state, and an autoscaling gateway fleet puts the pipeline in the mid five figures per month.
+Note the honest bit: a 1-minute rollup with four aggregates stores more than 30-second raw values. Rollups
+only save money at 5 minutes and coarser, or by cutting the aggregate list.
+754</p></section><section id="page-755"><small>Page 755</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="high-level-design-1024">High-level design</h3><p>
+8 million devices
+MQTT broker fleet QoS 1
+Protocol gateway decode
+and stamp
+Kafka telemetry.raw
+keyed by device id
+Flink dedupe and clock
+correction
+Device state store for
+health console
+Iceberg telemetry_
+raw by
+arrival hour
+Rollup jobs 5 min and 1
+hour
+Analytics lakehouse
+Figure 27.6 — High-level design
+The gateway is the trust boundary: it authenticates the device certificate, decodes the payload against the
+Schema Registry entry for the declared schema_version, stamps gateway_ts and gateway_id, and produces
+to Kafka keyed by device_id so all of a device&#x27;s samples land on one partition and ordering per device is
+preserved. Flink does deduplication, clock correction and state; it emits corrected events to Iceberg and
+maintains the device-health view.
+</p><h3 id="data-model-and-contracts-1025">Data model and contracts</h3><p>
+Canonical internal event, one row per metric sample:
+755</p></section><section id="page-756"><small>Page 756</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+{
+&quot;device_id&quot;: &quot;dev-7f3a91c2&quot;,
+&quot;seq&quot;: 918273,
+&quot;schema_version&quot;: 4,
+&quot;metric&quot;: &quot;battery_mv&quot;,
+&quot;value&quot;: 3712.0,
+&quot;device_ts&quot;: &quot;2026-09-01T09:59:31Z&quot;,
+&quot;gateway_ts&quot;: &quot;2026-09-01T10:14:02.187Z&quot;,
+&quot;event_ts&quot;: &quot;2026-09-01T10:13:58Z&quot;,
+&quot;clock_offset_ms&quot;: 847000,
+&quot;quality&quot;: &quot;OK&quot;
+}
+telemetry_raw is partitioned by hours(gateway_ts) — arrival time, so writers always append to the current
+partition and never rewrite history. The curated table telemetry_clean is partitioned by days(event_ts)
+with bucketing on device_id, written by a job that can rewrite corrected partitions. Keeping both is what
+makes late data cheap: the landing zone is append-only, the corrected zone is idempotent.
+Device state is a separate keyed store (Flink RocksDB state, mirrored to a KV store for the console): last sample
+time, last values, firmware, connection state, derived health. Grain: one row per device, not one series per
+device.
+</p><h3 id="deep-dive-1026">Deep dive</h3><p>
+Clock skew and why device time cannot be trusted. A cheap device with no battery-backed RTC boots at
+1970-01-01, or at its firmware build date, and stays there until it gets network time. Others drift seconds per
+day. If you window on device_ts, a single fleet with a bad RTC will dump a billion points into 1970 and your
+watermark logic will either discard everything real or stall forever.
+The fix is to trust gateway_ts for pipeline mechanics and to reconstruct event time. On connect, the gateway
+exchanges a timestamp with the device and records clock_offset_ms; every subsequent sample&#x27;s event_ts is
+device_ts + offset, with the raw device_ts retained. Deltas between a device&#x27;s own samples are reliable
+even when its absolute clock is not, so anchoring the newest sample in a batch to the upload moment and
+back-filling by the device&#x27;s own inter-sample deltas is more accurate than trusting either clock alone.
+from datetime import datetime, timedelta
+MAX_PLAUSIBLE_SKEW= timedelta(days=3650)
+def correct_event_time(
+device_ts: datetime, gateway_ts: datetime, offset_ms: int | None
+) -&gt; tuple[datetime, str]:
+&quot;&quot;&quot;Return corrected event time and a quality flag.&quot;&quot;&quot;
+if offset_ms is not None:
+corrected = device_ts + timedelta(milliseconds=offset_ms)
+if abs(corrected- gateway_ts) &lt; timedelta(hours=48):
+return corrected, &quot;OK&quot;
+skew = gateway_ts- device_ts
+if abs(skew) &gt; MAX_PLAUSIBLE_SKEW:
+# RTC never set; the device clock carries no information at all
+return gateway_ts, &quot;CLOCK_UNUSABLE&quot;
+return device_ts + skew, &quot;CLOCK_ESTIMATED&quot;
+Emit quality downstream and let analysts filter on it. Silently &quot;fixing&quot; timestamps without a flag is how you
+get an analysis that nobody can reproduce.
+Backpressure and the late-arrival spike. When a region reconnects, three things overload in sequence:
+MQTT broker connection setup (TLS handshakes, not throughput, are the bottleneck — a broker node handles
+756</p></section><section id="page-757"><small>Page 757</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+a few thousand new TLS sessions per second), the gateway&#x27;s decode CPU, and the Kafka partition for any hot
+device. Defend at each layer. Devices implement exponential backoff with jitter on reconnect and a server-is‐
+sued retry_after so the fleet can be spread deliberately. The gateway applies a per-device token bucket on
+backlog upload — a device may push its backlog at, say, 20x realtime but no faster — which converts an
+unbounded spike into a bounded, longer catch-up. Kafka absorbs the rest; if the gateway cannot produce, it
+stops acking MQTT PUBLISH, and QoS 1 pushes the buffer back onto the device, which is exactly where you
+want it.
+Downstream, that backlog is a late-arrival spike: events with event_ts up to 48 hours behind the watermark.
+Do not set a 48-hour allowed lateness on the streaming aggregation — that pins two days of window state in
+memory. Instead, run the real-time path with a tight watermark (a few minutes, allowedLateness of one win‐
+dow) for the health view, and route anything later to the append-only landing table. A scheduled job then
+recomputes the affected event_ts partitions of telemetry_clean and the rollups. Streaming handles fresh;
+batch handles correct.
+Interview probe. A firmware bug parks 400,000 devices offline for six hours. Walk through the recovery. Strong
+answer. Reconnects are jittered and the gateway rate-limits backlog upload per device, so I get a broad hump
+rather than a spike, and QoS 1 keeps unacked data on the device flash. Kafka lag rises and drains over maybe an
+hour. The health view is correct within a minute of each device returning because it keys on latest-per-device, not
+on windows. Historical correctness comes from the batch recompute of the touched event_ts day partitions — I
+track which partitions were dirtied in a small side table so the recompute is targeted, not a full-table rewrite. The
+one thing I check explicitly is downstream consumers that already read those partitions, which is why the rollup
+tables are recomputed idempotently rather than incrementally appended. Red flag. Candidate proposes a 48-
+hour watermark delay, or says &quot;Flink handles late data&quot; without mentioning state size.
+High-cardinality device state. 8 million devices × 20 metrics = 160 million active series. A label-per-device
+time-series database dies here: index memory, compaction, and query planning all scale with series count. The
+resolution is to stop asking the time-series store to do two different jobs. Fleet-level monitoring needs aggreg‐
+ated series — metric × firmware × region × model, which is roughly 20 × 4 × 20 × 40 = 64,000 series,
+entirely comfortable. Per-device inspection is a point lookup, not a monitoring query: serve &quot;current state of
+device X&quot; from a KV store keyed by device_id, and &quot;history of device X&quot; from the lakehouse with bucketed
+pruning on device_id. Never let a dashboard issue a query whose cardinality is the fleet size.
+Flink state for 8M devices at ~2 KB each is ~16 GB of RocksDB across the cluster — fine, but incremental
+checkpointing is mandatory, and a device-inactive TTL (evict after 30 days silent, re-hydrating from the KV
+store on return) keeps it from growing with churned hardware.
+Duplicates and out-of-order. QoS 1 is at-least-once by definition, and a device that misses an ack resends.
+The per-device monotonic seq makes dedup exact: Flink keeps a per-device window of seen sequence ranges
+and drops replays; the lakehouse write is a MERGE on (device_id, metric, event_ts) so a reprocess is
+idempotent. Out-of-order within a device is bounded because Kafka keys by device_id, but across a backlog
+upload the ordering is whatever the device chose — so sort by seq, not by arrival.
+</p><h3 id="schema-versioning-across-firmware-fleets-1027">Schema versioning across firmware fleets</h3><p>
+Every message declares schema_version; the gateway resolves it against the Schema Registry, with protobuf
+and registry-enforced backward compatibility so a new field never breaks an old decoder. The harder problem
+is semantic, not syntactic: v3 reported temp_c as an integer in tenths of a degree, v4 reports a float in degrees.
+Handle that in a normalisation mapping table maintained as data — (schema_version, raw_field, canon‐
+ical_metric, unit, scale_factor) — applied in the stream job, versioned in git, and testable. Putting it in
+code means every firmware release is a pipeline deploy; putting it in a table means it is a config change with
+757</p></section><section id="page-758"><small>Page 758</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+an audit trail. Canonical output is always the narrow form (device_id, metric, event_ts, value, unit,
+quality), so analysts never write CASE WHEN firmware_major = 3.
+</p><h3 id="failure-modes-and-operations-1028">Failure modes and operations</h3><p>
+The signals that matter: Kafka lag per partition (a hot device or a broken gateway shows up here first),
+gateway decode-error rate broken out by schema_version (spikes the day a firmware rolls out), the fraction of
+events flagged CLOCK_UNUSABLE per firmware cohort, checkpoint duration in Flink, and — most importantly —
+expected versus received sample count per fleet, because 8 million devices reporting on a fixed cadence gives you
+an exact expectation. A 4 percent shortfall in one region is visible in minutes and is the only reliable detector
+of silent loss.
+Backfill: rerun the correction job over telemetry_raw for the affected gateway_ts hours, write to tele‐
+metry_clean with MERGE, then recompute the touched rollup partitions. Because raw is append-only and
+everything downstream is idempotent by primary key, a full reprocess of a week is a bounded batch job rather
+than an incident.
+</p><h3 id="trade-offs-and-alternatives-1029">Trade-offs and alternatives</h3><p>
+Option Why rejected What flips it
+HTTP POST per sample
+instead of MQTT
+Connection setup per sample; no QoS or
+offline buffering semantics
+Devices are mains-powered with good con‐
+nectivity and low count
+Trust device_ts for window‐
+ing
+RTC-less fleets dump events into 1970 and
+stall watermarks
+Every device has GPS or NTP-disciplined
+time, verified
+Prometheus-style TSDB keyed
+by device
+160M series; index and compaction collapse Fleet under ~100k devices with few metrics
+Keep 30-second raw for a full
+year
+505 TB and no query benefit past a few weeks Regulator requires raw sample retention
+One-minute rollups as the first
+tier
+Four aggregates per minute stores more than
+30s raw
+You keep only avg, and the source cadence
+is higher
+Partition raw by event_ts Late uploads rewrite old partitions on every
+commit
+Devices cannot buffer, so late data is a non-
+issue
+</p><h3 id="what-the-interviewer-is-listening-for-1030">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+You separate arrival time from event time in the physical layout, not just in the semantics.
+You know that reconnect storms are a connection-rate problem before they are a throughput problem, and
+you push backpressure onto device flash.
+You recognise per-device cardinality as the design constraint and split monitoring from point lookup ac‐
+cordingly.
+You quantify rollups instead of assuming they save money.
+You treat firmware schema drift as a data problem with a versioned mapping table, not a stack of CASE
+statements.
+758</p></section><section id="page-759"><small>Page 759</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="design-5-lake-to-lakehouse-migration-off-a-9-pb-hadoop-estate-1031">Design 5: Lake-to-lakehouse migration off a 9 PB Hadoop estate</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1032">Requirements and clarifying questions</h3><p>
+Functional: every table and job that still matters must exist in the cloud lakehouse, producing byte-equivalent
+or explainably-equivalent output, with BI tools and notebooks repointed. Non-functional: no outage longer
+than a single batch window per table, a hard datacentre lease end in 18 months, and a correctness gate strong
+enough that finance will sign off on the numbers.
+Questions I would ask:
+1.
+Is the exit date contractual or aspirational? Contractual changes everything — it makes &quot;delete&quot; a first-class
+2.
+3.
+4.
+5.
+6.
+7.
+migration strategy.
+What is the WAN capacity to the cloud region today, and is it shared with production traffic?
+Which tables are in scope for regulatory retention, and which have a legal hold that forbids deletion?
+Who signs off that a migrated table is correct — the platform team or the data owner?
+Are we allowed to change results at all, or is bit-for-bit parity the bar?
+Does the 9 PB figure mean HDFS physical bytes or logical bytes before replication?
+Is there budget to run both estates simultaneously, and for how many months?
+Assumptions I then state: 9 PB is HDFS physical with replication factor 3, so roughly 3 PB logical; a 10 Gbps
+dedicated circuit can be provisioned in 8 weeks; dual-running budget exists for 6 months; the bar is &quot;explain‐
+able equivalence&quot;, not bit-for-bit; and the cloud target is Iceberg v3 on object storage with Spark 4.0 and
+Airflow 3.
+</p><h3 id="scale-estimate-1033">Scale estimate</h3><p>
+Logical data: 9 PB / 3 = 3.0 PB. Re-encoding legacy text and ORC-with-poor-settings tables to Zstd Parquet
+typically wins 25 to 35 percent, so plan for about 2.1 PB landed, but you must transfer the pre-conversion
+bytes if you copy files rather than rewrite.
+Bandwidth: 10 Gbps = 1.25 GB/s theoretical. Sustained distcp with TLS and small-file overhead realistically
+gets 55 to 65 percent, call it 0.75 GB/s = 65 TB/day. Seeding 3.0 PB = 3,000 TB / 65 = 46 days of a fully
+saturated link. The link is not free, though: daily change on this estate is roughly 8 TB logical (1,200 jobs,
+most rewriting partitions of a few GB, a handful rewriting hundreds of GB), so incremental catch-up consumes
+8/65 = 12 percent of the pipe permanently. Effective seed time is 46 / 0.88 = 52 days, plus retries, plus the
+6,000-table small-file tax. Budget 90 days.
+Physical appliance option: 30 devices at 100 TB usable, two-week round trip each, three concurrent batches =
+3 PB in roughly 10 weeks with the WAN left free for incrementals. It is not faster than the wire here; it is only
+worth it if the circuit slips, is shared with production, or the seed is above roughly 5 PB.
+Steady-state cloud cost, order of magnitude: 2.1 PB standard object storage at about $21/TB/month = $44k/
+month. Compute for 1,200 daily jobs on spot-heavy Spark, averaging 40 vCPU-hours each, is 48,000 vCPU-
+hours/day; at roughly $0.02 per vCPU-hour blended that is $960/day, about $29k/month. Add catalog, egress
+to BI, and observability: call it $90k to $110k/month against an on-prem run rate that is usually 2 to 3 times
+that once you count the datacentre.
+759</p></section><section id="page-760"><small>Page 760</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="high-level-design-1034">High-level design</h3><p>
+HDFS and Hive metastore
+on prem
+Inventory service from
+fsimage and metastore
+and audit logs
+Bulk seed via distcp or
+appliance
+Incremental catch-up per
+partition
+Wave planner over table
+and job graph
+Object storage landing
+zone
+Job transpiler to Spark
+SQL and Airflow 3
+Iceberg register in
+place or rewrite
+Cloud runs in shadow
+mode
+Reconciliation engine
+Wave cutover and
+rollback switch
+Decommission and exit
+ledger
+Figure 27.7 — High-level design
+The data path: inventory drives the wave planner; the planner emits a wave manifest of tables and jobs; those
+tables seed and then catch up incrementally; the transpiled jobs run in shadow mode against migrated inputs
+while the on-prem jobs keep running for real; the reconciliation engine compares both outputs every cycle;
+when a wave passes its gate, cutover flips readers to the cloud and demotes on-prem to read-only shadow; two
+weeks later the wave enters the exit ledger.
+760</p></section><section id="page-761"><small>Page 761</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="data-model-and-contracts-1035">Data model and contracts</h3><p>
+The migration itself needs a data model. Three tables, all in the lakehouse from day one, because your own
+program is the first workload you migrate:
+CREATE TABLE migration.table_inventory (
+db_name STRING,
+table_name STRING,
+storage_format STRING,
+logical_bytes BIGINT,
+file_count BIGINT,
+last_read_ts TIMESTAMP, -- from HiveServer2 and Ranger audit
+distinct_readers INT,
+produced_by_job STRING,
+owner_ldap STRING,
+disposition STRING, -- MIGRATE ARCHIVE DELETE REBUILD
+wave_id INT
+) USING iceberg PARTITIONED BY (wave_id);
+migration.edge holds (upstream_table, downstream_table, job_id, edge_source) where edge_source
+is one of parsed_sql, oozie_xml, audit_inferred. migration.recon_result is grained one row per
+(table, partition, run_date, check_name) and is the artefact an auditor reads.
+The contract per wave is explicit: the wave owner signs that (a) every table in the wave has a named owner,
+(b) reconciliation passed for N consecutive cycles, and (c) every accepted difference has an entry in the
+exceptions file with a reason and an expiry date.
+</p><h3 id="deep-dive-1036">Deep dive</h3><p>
+Discovery, and deciding what not to migrate. Parse the HDFS fsimage offline rather than walking the
+namespace — a hdfs oiv dump gives you every path, size, and access time without hammering the NameN‐
+ode. Join it to a full metastore dump and to 13 months of HiveServer2 query logs and Ranger audit records.
+Then apply a default of no. A table is migrated only if it was read in the last 13 months by someone other than
+the job that wrote it, or it is under retention. On a mature Hadoop estate this typically retires 40 to 60 percent
+of tables and 25 to 40 percent of bytes: /tmp, per-user scratch, staging tables, three generations of the same
+&quot;customer_360&quot; rebuild, and derived tables that are cheaper to recompute in the cloud than to ship. Derived
+tables get disposition REBUILD, not MIGRATE — you transfer the sources and regenerate. Anything with no
+reader and no owner gets ARCHIVE to cold storage as raw files with a manifest, which is a two-order-of-
+magnitude cheaper insurance policy than migrating it properly.
+Interview probe. Your inventory says a table has not been read in 13 months. Why might deleting it still be wrong,
+and how would you find out? Strong answer. Read audit only covers paths the audit system saw. Quarterly and
+annual jobs fall outside a 13-month window by one day, external tools reading the files directly through a POSIX
+mount or a Presto cluster with separate logging never appear, and a table can be a legal-hold artefact nobody
+queries. I widen the window to 15 months, cross-check the fsimage atime and the job graph for any scheduler
+entry with a yearly frequency, and I do not delete — I move to a cold archive with a 12-month tombstone and a
+metastore stub that errors with a contact address. Red flag. Candidate proposes migrating all 6,000 tables &quot;to be
+safe&quot;. That guarantees the exit date slips, because the tail of unowned tables is exactly what consumes the last
+six months.
+Waves by dependency, not by team. Build the bipartite graph of tables and jobs from parsed SQL plus Oozie
+and Airflow definitions, collapse strongly connected components (there will be a few — tables that read
+yesterday&#x27;s version of themselves), and topologically sort. A wave is a closed set: every upstream of every table
+in the wave is already cut over or inside the wave. Organising by team looks politically easier and is
+operationally fatal, because teams cut across the graph, so a team-shaped wave leaves half its inputs on-prem
+761</p></section><section id="page-762"><small>Page 762</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+and you end up shuttling partitions back across the WAN daily — that reverse traffic is what kills these
+programs. Size waves by reconciliation capacity, not by terabytes: if you can staff analysis of 40 diffing tables
+per week, waves are 150 to 250 tables. Wave 0 is deliberately a low-stakes leaf domain that exercises the
+whole toolchain end to end.
+Dual-running and reconciliation. For each dual-run cycle, compare per partition: row count; null count, min,
+max, and sum for every numeric column; approximate distinct on declared keys; and a full content hash
+computed as an order-independent aggregate of per-row hashes. Order independence matters — you cannot
+rely on row order across two engines.
+SELECT
+order_date,
+COUNT(*) AS row_count,
+SUM(xxhash64(CONCAT_WS(&#x27;&#x27;,
+CAST(order_id AS STRING),
+CAST(customer_id AS STRING),
+CAST(ROUND(net_amount, 2) AS STRING), -- canonicalise scale
+DATE_FORMAT(updated_at, &#x27;yyyy-MM-dd HH:mm:ss&#x27;) -- canonicalise tz and precision
+))) AS content_hash,
+SUM(net_amount) AS sum_net_amount,
+COUNT_IF(customer_id IS NULL) AS null_customer_id
+FROM sales.orders_fact
+WHERE order_date= DATE &#x27;2026-08-31&#x27;
+GROUP BY order_date;
+Legitimate differences you will find and must classify rather than chase: floating-point sums that differ in the
+12th digit because shuffle order changed; Hive&#x27;s legacy decimal division rounding versus Spark&#x27;s; cur‐
+rent_timestamp() embedded in the output; row_number() over a non-deterministic tie; timezone handling of
+TIMESTAMP written by Hive 2 and read by Spark 4; and string-to-numeric casts where Hive returns null and
+Spark throws under ANSI mode. Each gets a tolerance entry keyed by table and column with a reason and an
+owner, and the count of open exceptions is itself a reported metric. Two rules keep this honest: a tolerance is
+relative (say 1e-9 on sums) not absolute, and no tolerance may be added by the same engineer who is trying
+to close the wave.
+Hive to Iceberg: register in place versus rewrite. In-place registration writes only metadata: the existing
+Parquet or ORC files become an Iceberg snapshot in seconds regardless of table size. Use snapshot rather than
+migrate during dual-run, because snapshot leaves the Hive table intact and gives you a rollback path. In
+place inherits everything wrong with the source: 800,000 files averaging 4 MB, no sort order, no column-level
+stats worth having, and legacy type semantics. Rewrite via CTAS costs a full read and write — roughly $250
+per 10 TB on spot compute — and buys hidden partitioning, right-sized files, sort orders, and clean types.
+Decide by query volume: rewrite the top 15 percent of tables by read count and anything not already
+columnar; register the rest in place and run rewrite_data_files opportunistically afterwards.
+Job translation. Lift and shift, deliberately. Transpile HQL to Spark SQL mechanically, wrap the legacy
+behaviour with spark.sql.ansi.enabled=false and spark.sql.legacy.timeParserPolicy=LEGACY as a
+compatibility shim, convert Oozie coordinators to Airflow 3 DAGs with a generator rather than by hand, and
+resist every improvement. The reason is not laziness: reconciliation only works if exactly one variable changes.
+If you rewrite the logic and move the data in the same step, you cannot attribute a diff, and you will spend a
+week proving that a number moved because the new job is better rather than broken. Jobs that genuinely
+cannot lift — MapReduce streaming with local binaries, Pig scripts, custom InputFormats — get rewritten, but
+against a frozen golden output captured before the wave starts. Optimisation is a wave-plus-one activity with
+its own reconciliation against the lifted version.
+762</p></section><section id="page-763"><small>Page 763</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="failure-modes-and-operations-1037">Failure modes and operations</h3><p>
+Seed transfer stalls on small files: distcp throughput collapses on a table with millions of tiny files. Detect via
+bytes-per-second per job; fix by tar-bundling those tables at source or rewriting them through a Spark read
+rather than a file copy. Checksum mismatch: HDFS CRC32C and object-store ETags are not comparable, so
+verify on logical content — row counts and content hashes after landing, not file digests. Incremental drift: a
+partition rewritten on-prem after its copy leaves a stale cloud partition; the catch-up job must be driven by
+metastore partition transient_lastDdlTime and modification times, and every wave gets a full re-verify
+sweep before cutover.
+Cutover per wave: freeze the on-prem coordinator, run a final incremental, flip a single routing flag that
+repoints BI connections and downstream DAG sensors, then run on-prem in shadow read-only for 14 days.
+Rollback is re-enabling the coordinator and flipping the flag back — cheap for exactly as long as the source
+cluster exists, which is why decommissioning always lags cutover by one full wave. That lag is the insurance
+premium, and you should name it as such to whoever wants to cut it.
+Backfill story: because Iceberg keeps snapshots, a wave that ships bad data is repaired by recomputing the
+affected partitions from migrated sources and using a REPLACE PARTITION-style overwrite, with the pre-fix
+snapshot ID recorded in recon_result so an auditor can diff.
+User migration: 300 users split into three groups. BI consumers — repoint the semantic layer, they should
+never notice. Notebook users — provide a query proxy that accepts Hive syntax, runs it on Spark, and returns
+a warning with the corrected form, then turn the warning into an error after 60 days. Job owners — they own
+reconciliation sign-off for their wave, which is the only reliable way to get their attention.
+Interview probe. The executive sponsor wants one number for migration progress. What do you report? Strong
+answer. Percent of the datacentre exit obligation retired, defined as decommissionable capacity: a rack or
+storage node counts only when every table on it is cut over and past its shadow period. That is the number that
+maps to the lease. I show it against a required-rate line so slippage is visible early, and I keep two supporting
+numbers one click away: tables cut over, and open reconciliation exceptions. Reporting &quot;percent of tables
+migrated&quot; invites the classic failure where you are 90 percent done for six months because the remaining 10
+percent is the unowned tail. Red flag. Candidate reports percent of bytes copied. Bytes copied is the easiest
+metric to move and the least correlated with being able to turn anything off.
+</p><h3 id="trade-offs-and-alternatives-1038">Trade-offs and alternatives</h3><p>
+Option Why rejected What would flip it
+Big-bang cutover in
+one weekend
+3 PB and 1,200 jobs cannot be reconciled in a weekend; no
+rollback
+Estate under roughly 100 TB with
+fewer than 50 jobs
+Rewrite jobs while mi‐
+grating
+Two variables change at once; diffs become unattributable Source jobs are unrunnable in the
+cloud at all
+Lift Hadoop as-is onto
+cloud VMs
+Keeps every operational problem and the HDFS bill, just ren‐
+ted
+Exit date under 6 months and no other
+option
+Migrate all 6,000 tables The unowned tail consumes the schedule Regulator requires retention of
+everything
+Physical appliances for
+the seed
+Wire is fast enough here and appliances add handling risk Circuit slips past month 4 or seed
+exceeds 5 PB
+Delta Lake instead of
+Iceberg
+Neutral technically; Iceberg chosen for engine plurality
+across Spark Trino and the warehouse
+Shop is already standardised on one
+Delta-native engine
+763</p></section><section id="page-764"><small>Page 764</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+</p><h3 id="what-the-interviewer-is-listening-for-1039">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you shrink the problem before you solve it, and that &quot;delete&quot; and &quot;archive&quot; are dispositions you will
+defend.
+That waves follow the dependency graph, and you can explain why team-shaped waves cause reverse WAN
+traffic.
+That reconciliation is a gate with a signature, and that you have a plan for legitimate differences instead of
+pretending they will not occur.
+Arithmetic: link speed to seed days, with incremental load subtracted from the pipe.
+That rollback has an expiry date tied to decommissioning, stated out loud.
+</p><h3 id="design-6-multi-tenant-analytics-embedded-in-a-b2b-saas-product-1040">Design 6: Multi-tenant analytics embedded in a B2B SaaS product</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1041">Requirements and clarifying questions</h3><p>
+Functional: every customer sees dashboards over their own event and transactional data, with filters, date
+ranges, and CSV export; tenants can be provisioned and deprovisioned self-serve. Non-functional: p95
+dashboard query under 1 second, hard isolation between tenants provable to an auditor, deletion and export
+on churn within contractual windows, and per-tenant cost visibility.
+Questions I would ask:
+1.
+Is data freshness measured in minutes or hours? Sub-second query latency and sub-second freshness are
+2.
+3.
+4.
+5.
+different products.
+Do any tenants have residency or single-tenant contractual requirements?
+Are dashboards fixed, or can customers author arbitrary queries? Arbitrary SQL destroys the pre-
+aggregation strategy.
+What is the deletion SLA on churn, and does it extend to backups?
+How is the product priced — seats, rows, or query volume? That determines what attribution must be ex‐
+act.
+6.
+What is the tenant size distribution, not the average?
+Assumptions: 5-minute freshness is acceptable; a small number of enterprise tenants have residency require‐
+ments; dashboards are built from a fixed set of parameterised query templates plus a constrained explore
+mode; deletion SLA is 30 days including backups.
+</p><h3 id="scale-estimate-1042">Scale estimate</h3><p>
+Tenants: 12,000. Distribution assumed as 10,900 small at a median 1.2M rows, 1,000 mid at 70M, 100 large
+averaging 800M with the largest at 4B. Total rows = 10,900 × 1.2M + 1,000 × 70M + 100 × 800M = 13.1B
++ 70B + 80B = 163 billion rows. At 400 bytes raw per event and roughly 6x columnar compression, that is
+163e9 × 67 bytes = 10.9 TB of serving storage.
+Ingest: 3.6 billion events/day = 3.6e9 / 86,400 = 41,700 events/sec average. Peak-to-average is 3.2x driven
+by US business hours plus overnight batch loads from customer systems, so 133,000 events/sec peak. Raw
+daily volume = 3.6e9 × 400 B = 1.44 TB/day, about 240 GB/day compressed, 88 TB/year.
+Query load: 300 peak concurrent dashboard viewers, each triggering roughly 6 queries per page load, at one
+load per 40 seconds gives 300 × 6 / 40 = 45 QPS steady, with bursts to 400 QPS on Monday mornings. At
+764</p></section><section id="page-765"><small>Page 765</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+sub-second p95 with 8 vCPU-seconds average per query at the mid tier, 45 QPS needs about 360 vCPU busy, so
+a serving cluster of roughly 640 vCPU with headroom.
+Cost order of magnitude: serving cluster of 10 nodes at 64 vCPU and 256 GB, roughly $3.10/hour each =
+$22k/month; ingest and transform on streaming plus batch about $9k/month; object storage for the raw and
+curated lakehouse at 300 TB retained = $6.3k/month. Total near $40k/month, which across 12,000 tenants is
+$3.30 per tenant per month average — and the honest version of that number is that the top 100 tenants
+consume roughly half of it.
+</p><h3 id="high-level-design-1043">High-level design</h3><p>
+Product app events and
+CDC from OLTP
+Kafka topics keyed by
+tenant id
+Flink enrichment and
+tenant tagging
+Iceberg bronze
+partitioned by tenant
+bucket and hour
+Tenant routing catalog
+dbt curated marts and
+rollups
+Query gateway with
+signed tenant claim
+Serving store whale
+shards
+Serving store shared
+pool
+Per query audit log with
+resolved predicate
+Cost attribution and
+billing rollup
+Figure 27.8 — High-level design
+Path: events land in Kafka keyed by tenant so ordering per tenant is preserved; Flink enriches and stamps ten‐
+ant_id from the authenticated producer identity rather than from the payload; bronze Iceberg is the system of
+record and the source for deletion, export, and reprocessing; dbt builds curated marts and per-tenant rollups;
+the serving store holds the marts, split between a shared pool and dedicated shards for whales; the gateway
+765</p></section><section id="page-766"><small>Page 766</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+resolves a signed tenant claim, picks the physical target from the routing catalog, and logs the resolved predic‐
+ate.
+</p><h3 id="data-model-and-contracts-1044">Data model and contracts</h3><p>
+Serving grain matters more than schema. The base fact is one row per event at (tenant_id, event_ts, en‐
+tity_id), and the rollup that answers most dashboards is one row per (tenant_id, day, dimen‐
+sion_bucket). Physical layout in Iceberg:
+CREATE TABLE analytics.events_fact (
+tenant_id STRING NOT NULL,
+event_ts TIMESTAMP NOT NULL,
+entity_id STRING,
+event_type STRING,
+amount_cents BIGINT,
+attributes MAP&lt;STRING, STRING&gt;
+) USING iceberg
+PARTITIONED BY (bucket(64, tenant_id), days(event_ts))
+TBLPROPERTIES (
+&#x27;write.distribution-mode&#x27; = &#x27;hash&#x27;,
+&#x27;sort-order&#x27; = &#x27;tenant_id, event_ts&#x27;
+);
+Bucketing on tenant_id rather than partitioning on it directly is the key choice: 12,000 tenant partitions
+times daily granularity is 4.4 million partitions per year of metadata for tables where most tenants have
+kilobytes per day. Bucketing bounds the partition count while still letting the planner prune to 1/64 of files,
+and the sort order inside each file means a small tenant&#x27;s data lives in one contiguous row-group range.
+The contract with the product team: tenant_id is set server-side from the authenticated principal and is never
+accepted from a client payload; every mart carries it; and no view is published without a row-level security
+policy attached.
+</p><h3 id="deep-dive-1045">Deep dive</h3><p>
+Isolation model. The three canonical options, honestly compared:
+Model Isolation strength Cost at 12,000 ten‐
+ants
+Noisy-neigh‐
+bour risk
+Deletion and export Operational load
+Shared table
+with tenant
+column
+Logical only, depends
+on policy enforce‐
+ment
+Best; one copy of
+everything
+High without
+admission
+control
+Hard delete needs re‐
+write or partition-
+aligned layout
+Lowest; one
+schema to mi‐
+grate
+Schema per
+tenant
+Better; object-level
+grants
+Metadata explosion
+at 12,000 schemas
+Still shares
+compute
+Trivial: drop schema 12,000 schema
+migrations per re‐
+lease
+Database or
+cluster per ten‐
+ant
+Strongest; physical Prohibitive for the
+long tail
+None Trivial Highest; fleet
+management
+Recommendation is a hybrid with one code path. The long tail (roughly 11,900 tenants) lives in shared tables
+with bucketed layout and enforced row-level security. Whales and residency-constrained tenants get dedicated
+shards — the same table DDL, the same dbt models, a different physical target — resolved through a routing
+catalog so application code never branches. Promotion between tiers is a data-movement job, not a rewrite,
+which is the whole point of keeping the schema identical.
+766</p></section><section id="page-767"><small>Page 767</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+Variance, and not designing for the largest tenant. A tenant with 10 rows and a tenant with 4 billion rows
+should not get the same physical treatment. Tier by row count and assign layout per tier: tier S gets no pre-
+aggregation and a single small file per day range; tier M gets daily rollups; tier L gets hourly rollups, a
+dedicated shard, and materialised rollups for the top dashboards. If you build for the 4B-row tenant every‐
+where, you pay 12,000 times for hourly partitioning, rollup maintenance, and file counts that make the small
+tenants&#x27; queries slower — because a query that should read one 8 MB file instead opens 300 tiny ones. Re-tier
+nightly from actual row counts, and make crossing a tier boundary an automatic job, not a ticket.
+Interview probe. A shared table with a tenant column is cheapest. What breaks first as tenants grow, and how do
+you see it coming? Strong answer. File-level pruning stops working. Once a whale&#x27;s daily writes interleave with
+everyone else&#x27;s, each data file contains many tenants, so a small tenant&#x27;s query reads files that are 99 percent
+other tenants&#x27; rows. I detect it by tracking bytes-scanned-per-row-returned per tenant as a first-class metric;
+when that ratio climbs past roughly 50x for the median small tenant, the layout has degraded. The fixes in order
+are hash distribution on write plus sort order on tenant_id, then scheduled rewrite_data_files with sort, then
+moving the whale to a dedicated shard. Red flag. Candidate answers only &quot;add an index on tenant_id&quot;. Columnar
+serving stores prune by file and row-group statistics, not by a B-tree, and an index does not fix physical interleav‐
+ing.
+Row-level security you can prove. Application-appended WHERE tenant_id = ? is not provable, because
+proving it means auditing every query site forever. Enforce below the application: the gateway validates a
+signed JWT, sets a session-scoped variable, and the tenant only ever sees a secured view. Deny-by-default is
+essential — an unset variable must return zero rows or raise, never everything.
+CREATE OR REPLACE VIEW analytics.v_events AS
+SELECT * FROM analytics.events_fact
+WHERE tenant_id= current_setting(&#x27;app.tenant_id&#x27;, /* missing_ok */ false);
+REVOKE ALL ON analytics.events_fact FROM tenant_reader;
+GRANT SELECT ON analytics.v_events TO tenant_reader;
+What you show the auditor is four artefacts: the grant matrix proving no principal can reach the base table; a
+negative test in CI that runs each dashboard query with the session variable unset and with a foreign tenant&#x27;s
+value, asserting zero rows or an error; the immutable per-query audit log recording principal, resolved ten‐
+ant_id, and bytes scanned; and a periodic reconciliation that samples audit rows and confirms the resolved
+tenant matches the authenticated principal. That set turns &quot;we enforce isolation&quot; into evidence.
+Noisy-neighbour control. Three layers. Admission control: per-tenant concurrent query quota and a queue
+with a bounded wait, so one tenant&#x27;s export cannot occupy the pool. Per-query resource caps: a memory limit
+and a bytes-scanned budget that aborts a runaway query with a clear message rather than degrading everyone.
+Workload classes: interactive dashboards, exports, and internal jobs run in separate resource pools with
+guaranteed floors, so a Monday-morning export surge cannot starve dashboards. Whale tenants on dedicated
+shards make the shared pool&#x27;s variance far easier to reason about, which is the second reason for the hybrid
+model.
+Deletion and export on churn. Bronze Iceberg is the system of record, so deletion is a defined operation: DE‐
+LETE FROM ... WHERE tenant_id = ? followed by rewrite_data_files on the affected buckets and an ex‐
+piry of snapshots older than the retention floor, then the same on each downstream mart, driven by a manifest
+of every table carrying tenant_id. Backups and immutable snapshots cannot be surgically edited, so use
+crypto-shredding: each tenant&#x27;s at-rest data is encrypted with a per-tenant data key; destroying the key renders
+every copy, including backups, unreadable, and key destruction is timestamped and auditable. Export is the
+same manifest walked in read mode, writing Parquet plus a JSON schema descriptor to a customer-supplied
+767</p></section><section id="page-768"><small>Page 768</small><p>Chapter 27. System Design Case Studies I: Ingestion and Batch
+bucket, with a signed completion record. Both jobs emit into a tenant_lifecycle audit table with a due date,
+because the contractual clock is the thing that gets you fined.
+Interview probe. How do you attribute cost per tenant when compute is shared? Strong answer. Tag every query
+with the resolved tenant_id at the gateway and capture bytes scanned and CPU-seconds from the engine&#x27;s
+query log. Direct cost is those two multiplied by an internal rate card derived from the actual cluster bill divided by
+measured capacity, so the rates re-derive monthly and the attributed total ties back to the invoice. Storage is per-
+tenant bytes from Iceberg manifests. Shared overhead — the control plane, idle headroom, the streaming ingest
+floor — is real and must be allocated explicitly, and I would allocate it by tenant count for control-plane cost and
+by peak share for headroom, then publish the allocation rule so it is arguable rather than hidden. The output feeds
+two decisions: which tenants are unprofitable on a flat plan, and where the pricing metric should sit, which for this
+shape is retained rows plus a query-unit allowance with overage. Red flag. Candidate attributes cost by row
+count alone. Row count ignores query behaviour, and the expensive tenant is usually a mid-size one with a badly
+built dashboard refreshing every 30 seconds.
+</p><h3 id="failure-modes-and-operations-1046">Failure modes and operations</h3><p>
+A tenant-scoped hot partition when one customer replays a year of history through the ingest API: detect via
+per-tenant ingest rate against a rolling baseline, mitigate with per-tenant Kafka quotas and by routing bulk
+loads to a separate backfill topic and pipeline. Rollup staleness after a late-arriving batch: rollups must be
+recomputable by (tenant_id, day) idempotently, and the freshness metric must be per tenant, because a
+global freshness SLO hides one tenant being six hours behind. Cross-tenant leakage is the catastrophic case:
+the negative tests in CI and the audit reconciliation are the detection, and the response is a kill switch at the
+gateway that fails closed per tenant. Backfill: replay from bronze into curated marts partition by partition with
+the routing catalog frozen, using a shadow table per tenant tier and an atomic swap, so a bad backfill affects
+one tier rather than all 12,000 tenants.
+</p><h3 id="trade-offs-and-alternatives-1047">Trade-offs and alternatives</h3><p>
+Option Why rejected What would flip it
+Database per tenant for all
+12,000
+Fleet operations and cost dominate for
+kilobyte-scale tenants
+Under about 200 tenants, or regulation requir‐
+ing physical separation for all
+Pure shared table, no dedicated
+shards
+The 4B-row tenant sets latency and blast
+radius for everyone
+Largest tenant is within roughly 20x of the
+median
+Partition directly by tenant_id Millions of tiny partitions and metadata bloat Tenant count in the low hundreds
+Application-appended tenant fil‐
+ter
+Unprovable and one missed call site is a
+breach
+Never; this is the one place to be inflexible
+Serve directly from Iceberg for
+all queries
+Object-storage latency makes consistent
+sub-second hard at 400 QPS
+Latency budget relaxes to a few seconds
+Per-tenant materialised views for
+every dashboard
+12,000 times the maintenance for the long
+tail
+Tenant count in the hundreds with fixed dash‐
+boards
+</p><h3 id="what-the-interviewer-is-listening-for-1048">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+A hybrid isolation answer with a stated tier boundary, not a dogmatic pick of one of the three models.
+Awareness that tenant-size variance is the defining constraint, and a layout that differs by tier.
+Enforcement of row-level security below the application, with named artefacts an auditor can inspect.
+Deletion that covers backups, which means crypto-shredding, not just DELETE.
+768</p></section><section id="page-769"><small>Page 769</small><p>•
+Chapter 27. System Design Case Studies I: Ingestion and Batch
+Cost attribution that reconciles to the actual bill, with shared overhead allocated by a published rule.
+</p><h3 id="chapter-27-checklist-1049">Chapter 27 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Spend the first four minutes on requirements and clarifying questions; state assumptions explicitly before
+drawing anything.
+Show the arithmetic. Events per second, bytes per day, peak-to-average, and a cost order of magnitude beat
+any diagram.
+For migrations, shrink the estate first: default to not migrating, and make ARCHIVE and DELETE legitimate
+dispositions with an owner sign-off.
+Plan migration waves by dependency closure, never by team; team-shaped waves generate reverse cross-
+WAN traffic.
+Reconciliation is the correctness gate: row counts, aggregates, and order-independent content hashes, with
+a signed exceptions file for legitimate differences.
+Change one variable at a time. Lift and shift first, optimise in the next wave, or you cannot attribute a diff.
+Register Iceberg in place for cold and huge tables; rewrite the hot 15 percent to get file sizing, sort orders,
+and clean types.
+Rollback has an expiry: decommissioning must lag cutover by a full wave, and say so to the sponsor.
+Report one executive number tied to the actual obligation — decommissionable capacity, not bytes copied
+or tables touched.
+In multi-tenant systems, bucket on tenant_id and sort within files; direct partitioning by tenant explodes
+metadata.
+Tier tenants by size and give each tier a different physical layout; designing for the largest tenant
+everywhere makes small tenants slower and the bill larger.
+Prove isolation with grants, deny-by-default views, negative tests in CI, and a per-query audit log — never
+with an application-appended filter.
+769</p></section><footer><a href="../chapter-26-the-data-system-design-interview/">← Previous chapter</a><a href="../chapter-28-system-design-case-studies-ii-real-time/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

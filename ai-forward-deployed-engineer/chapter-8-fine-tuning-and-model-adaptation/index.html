@@ -1,0 +1,790 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 8. Fine-tuning and Model Adaptation</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI Forward Deployed Engineer · All chapters</a><h1>Chapter 8. Fine-tuning and Model Adaptation</h1><a href="../../The-AI-Forward-Deployed-Engineer-Interview-Guide.pdf#page=231">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-adaptation-ladder-269">The adaptation ladder</a><a href="#when-fine-tuning-is-genuinely-the-right-answer-270">When fine-tuning is genuinely the right answer</a><a href="#the-techniques-and-how-to-choose-between-them-271">The techniques, and how to choose between them</a><a href="#data-is-the-whole-job-272">Data is the whole job</a><a href="#the-training-run-273">The training run</a><a href="#catastrophic-forgetting-and-behaviour-regression-274">Catastrophic forgetting and behaviour regression</a><a href="#evaluating-a-fine-tune-honestly-275">Evaluating a fine-tune honestly</a><a href="#serving-a-fine-tuned-model-the-managed-path-276">Serving a fine-tuned model: the managed path</a><a href="#serving-it-yourself-the-memory-arithmetic-277">Serving it yourself: the memory arithmetic</a><a href="#multi-adapter-serving-278">Multi-adapter serving</a><a href="#what-it-costs-and-the-break-even-279">What it costs, and the break-even</a><a href="#lifecycle-the-part-candidates-forget-280">Lifecycle: the part candidates forget</a><a href="#ownership-and-governance-281">Ownership and governance</a><a href="#continued-pretraining-briefly-282">Continued pretraining, briefly</a><a href="#the-interview-answer-judgement-not-enthusiasm-283">The interview answer: judgement, not enthusiasm</a><a href="#eight-fine-tuning-interview-questions-284">Eight fine-tuning interview questions</a><a href="#chapter-8-checklist-285">Chapter 8 checklist</a></nav></details></aside><article><section id="page-231"><small>Page 231</small><p>Chapter 8. Fine-tuning and Model Adaptation
+Chapter 8. Fine-tuning and Model Adaptation
+This chapter gives you the decision framework for adapting a model to a customer&#x27;s task, and the mechanics of
+actually doing it: technique selection, dataset construction, and the training run. Fine-tuning is graded hard in
+forward deployed engineer loops for an asymmetric reason — interviewers are looking for the candidate who
+knows the twenty conditions under which fine-tuning is the wrong answer, and can still execute competently
+on the one where it is right. Customers ask for fine-tuning constantly, usually because it sounds like the serious
+engineering option, and usually to fix a problem retrieval or prompting would fix in an afternoon. The part of
+the job that pays is the diagnosis, not the training script. Evaluating, serving and the economics of a completed
+fine-tune come later in this chapter.
+</p><h3 id="the-adaptation-ladder-269">The adaptation ladder</h3><p>
+When a customer says &quot;the model is not good enough&quot;, you are looking at a symptom with at least six plaus‐
+ible causes. Fine-tuning sits at the bottom of the ladder, not because it is exotic but because every rung above
+it is cheaper to try, faster to reverse, and does not create a permanent artefact somebody has to own.
+The ladder, in the order you climb it:
+1.
+2.
+3.
+4.
+A better prompt. Explicit output contract, negative examples, an ordering that puts instructions after the
+data for long inputs. Chapter 4 covers this properly. Most &quot;the model can&#x27;t do X&quot; reports die here.
+Better context and retrieval. If the failures are wrong facts, stale policy, or hallucinated identifiers, this is
+a retrieval problem and no amount of fine-tuning fixes it. Chapter 5 covers this.
+Better decomposition. One prompt doing extraction plus judgement plus formatting will fail at whichever
+step is hardest. Three prompts with a cheap model on the easy steps is usually both more accurate and
+cheaper.
+Tool calling. If the model is bad at arithmetic, dates, or looking things up, stop trying to teach it and give it
+a tool.
+5.
+Few-shot with dynamically selected examples. Retrieve the five most similar solved cases from a curated
+bank and put them in the prompt. This is the single most underrated rung: it captures most of the benefit
+of fine-tuning on format and style tasks, updates instantly when the customer changes their mind, and
+needs no GPU.
+6.
+Fine-tuning.
+Rung 5 deserves emphasis because it is the direct competitor to a fine-tune, and it wins more often than
+candidates expect. Dynamic few-shot is a fine-tune you can edit with a DELETE statement. When a customer&#x27;s
+legal team changes a disclosure phrase, you change one example. With a fine-tuned model you retrain, re-
+evaluate and redeploy.
+Interview probe. A customer says the model keeps citing the wrong policy version. They want to fine-tune on
+their policy corpus. What do you tell them? Strong answer. That fine-tuning is the wrong tool: it changes beha‐
+viour distributions, not a fact store, and training on documents does not give you reliable, attributable recall of
+specific clauses. Versioned facts belong in retrieval with the version as filterable metadata, and the citation should
+be generated from the retrieved chunk&#x27;s identifier, not from model memory. I would offer a fine-tune only for the
+shape of the answer — the citation format, the hedging style — after retrieval is correct. Red flag. Candidate
+agrees to train on the corpus, or says fine-tuning &quot;bakes the knowledge in&quot;.
+231</p></section><section id="page-232"><small>Page 232</small><p>Chapter 8. Fine-tuning and Model Adaptation
+</p><h3 id="when-fine-tuning-is-genuinely-the-right-answer-270">When fine-tuning is genuinely the right answer</h3><p>
+Four conditions. If you cannot name at least one of them for a customer, do not start.
+A consistent output format or style you cannot get reliably from prompting. The tell is a tail failure rate
+you cannot prompt away: 97 percent of outputs match the schema and 3 percent add a preamble, drop a field,
+or drift in tone. Structured-output modes and constrained decoding handle the schema case; they do not
+handle style, register, or house conventions like &quot;never use the word unfortunately, always lead with the re‐
+mediation&quot;. Fine-tuning moves the whole distribution rather than adding another instruction the model can ig‐
+nore.
+A narrow, high-volume task where a small fine-tuned model replaces a large prompted one. This is the
+highest-confidence win in the role. A classifier or extractor running at millions of calls per day on a frontier
+model with a 3,000-token system prompt is mostly paying for instructions it re-reads every call. A small open-
+weights model fine-tuned on 5,000 examples of that exact task often matches it, with a prompt of a few
+hundred tokens. Show the arithmetic: at 3,000 prompt tokens times ten million calls a month you are moving
+30 billion tokens through a frontier model purely to restate the task. Replace the estimate by measuring your
+actual prompt token histogram and per-call latency before you promise anything.
+Domain vocabulary and conventions the base model handles poorly. Clinical shorthand, semiconductor
+test nomenclature, a bank&#x27;s internal product codes, a language or script under-represented in pretraining. The
+signal is not &quot;the model does not know what an acronym means&quot; — that is a glossary in the prompt — it is that
+the model systematically mis-segments, mis-normalises or over-explains the domain&#x27;s notation no matter how
+you instruct it.
+Latency budgets that rule out a long prompt. A voice agent that needs sub-second time to first token cannot
+afford 4,000 tokens of instructions and few-shot examples on every turn, even with prompt caching. Distilling
+that prompt into weights buys you the latency back.
+Now the negative space, which matters more:
+•
+•
+Fine-tuning does not teach new facts reliably. Facts injected through gradient updates come back para‐
+phrased, blended with neighbouring facts, and with no way to cite or invalidate them. A fact that changes
+quarterly must live in retrieval.
+Fine-tuning does not replace retrieval. The strongest systems fine-tune the model to use retrieved context
+well — to abstain when the context is insufficient, to cite in the customer&#x27;s format — and keep the facts ex‐
+ternal.
+•
+Fine-tuning does not fix a task the base model cannot do at all. If the base model with an excellent
+prompt and generous few-shot never produces a correct answer, you do not have a data problem, you have
+a capability gap. Fine-tuning amplifies behaviour that already exists in the distribution; it rarely creates
+reasoning ability that is absent. Change the base model class first.
+232</p></section><section id="page-233"><small>Page 233</small><p>Chapter 8. Fine-tuning and Model Adaptation
+Quality problem seen in
+production
+Failures are wrong
+or stale facts
+yes
+no
+Fix retrieval and
+context
+Base model ever
+gets it right
+never
+Capability gap so change
+base model or task
+design
+sometimes
+Prompt tightened
+and task
+decomposed
+no
+yes
+Prompt work plus
+decomposition plus tool
+calling
+Dynamic few-shot
+closes the gap
+yes
+no
+Ship dynamic few-shot
+Cost or latency is
+the binding
+constraint
+yes
+no
+Distil into a small
+fine-tuned model
+Fine-tune for format
+style or domain
+convention
+Figure 8.1 — When fine-tuning is genuinely the right answer
+</p><h3 id="the-techniques-and-how-to-choose-between-them-271">The techniques, and how to choose between them</h3><p>
+Full fine-tuning updates every weight. It gives the largest behavioural shift and the largest risk: optimiser
+state and gradients for a model of parameters need roughly to bytes in mixed precision with Adam,
+so an 8-billion-parameter model wants a multi-GPU node rather than a single card. You also produce a full
+model copy per customer, which is a storage and governance problem. Reach for it only when adapters have
+provably failed, or when you are training a genuinely small model where the memory argument disappears.
+LoRA (low-rank adaptation) freezes the base weights and learns a low-rank update. For a weight matrix
+, you learn and with , and the effective weight becomes
+is initialised to zero so the adapted model starts exactly equal to the base model — that is why LoRA
+training is stable from step one. The conceptual claim is that task adaptation lives in a low-dimensional
+subspace: you are not teaching the model new capability, you are rotating existing behaviour, and a rank-16
+233</p></section><section id="page-234"><small>Page 234</small><p>Chapter 8. Fine-tuning and Model Adaptation
+correction has enough degrees of freedom to do that. Trainable parameters drop by two to three orders of
+magnitude, which is what makes single-GPU training possible.
+The two choices that actually matter:
+•
+•
+Rank. Rank 8 to 16 for format, tone and simple classification. Rank 32 to 64 when you are shifting domain
+behaviour substantially or training on tens of thousands of diverse examples. Higher rank on a small
+dataset overfits faster, it does not learn more. If rank 64 beats rank 16 on your eval, suspect your eval
+before you celebrate.
+Target modules. Attention projections only ( q_proj, v_proj) is the cheap default and is often enough for
+style. Adding k_proj and o_proj plus the MLP projections ( gate_proj, up_proj, down_proj) gives a no‐
+ticeably stronger fit and is what you want for domain adaptation. Targeting all linear layers is the modern
+default when memory allows.
+alpha is a scaling term, not a second capacity knob. The common convention is ent to changing the learning rate, so pick a convention and tune the learning rate instead.
+; changing it is equival‐
+QLoRA loads the frozen base in 4-bit quantised form and trains the adapters in higher precision on top, with
+the quantised weights dequantised on the fly during the forward pass. It cuts base-model memory roughly
+four-fold, which is what lets a mid-size open-weights model fine-tune on one commodity GPU. The costs are
+real: training throughput drops because of dequantisation overhead, and you are training against a quantised
+approximation of the base, so an adapter trained under QLoRA can behave slightly differently when merged
+onto the full-precision base. Use it when memory is the binding constraint, not as a default.
+Prefix tuning and prompt tuning learn continuous vectors prepended to the input or to the key-value states
+at each layer, leaving all weights frozen. They are the smallest possible artefact and the weakest intervention,
+they consume context window, and they are finicky to optimise. In practice LoRA has displaced them for
+almost every applied use. Know what they are; do not propose them.
+Distillation is the option that most often creates value in this role, and it is a data strategy rather than a
+training algorithm. You run a frontier model, with your best prompt and full chain of reasoning, over a large
+volume of real customer inputs; you filter its outputs with programmatic checks, an LLM-as-judge and human
+review; then you fine-tune a small model on the surviving input-output pairs. The teacher&#x27;s cost is paid once,
+offline, where latency does not matter and you can afford ensembling and self-consistency. You can distil the
+answer alone, or answer-plus-rationale — training on rationales usually transfers reasoning behaviour better
+on multi-step tasks, at the cost of longer outputs to generate at inference. Check your teacher provider&#x27;s terms
+on training competing models before you build a business case.
+234</p></section><section id="page-235"><small>Page 235</small><p>Chapter 8. Fine-tuning and Model Adaptation
+Technique What it updates Trainable
+share
+Typical
+data scale
+Main cost Choose when
+Full fine-tuning All weights 100 percent 10k plus Multi-GPU memory
+and a full model copy
+Adapters demonstrably in‐
+sufficient, or the model is
+small
+LoRA Low-rank deltas on
+chosen projections
+Well under
+1 percent
+500 to 50k Rank and target-mod‐
+ule tuning
+Default for almost everything
+QLoRA LoRA on a 4-bit frozen
+base
+Well under
+1 percent
+500 to 50k Slower steps, quant‐
+isation mismatch
+Single-GPU memory is the
+constraint
+Prefix or prompt
+tuning
+Learned continuous
+vectors
+Tiny 100 to 5k Unstable optimisa‐
+tion, eats context
+Rarely; extreme artefact-size
+limits
+Distillation into
+a small model
+Any of the above, on
+teacher-generated
+data
+Depends on
+method
+5k to 100k
+plus
+Teacher inference
+spend and filtering ef‐
+fort
+High-volume narrow task
+where cost or latency binds
+Interview probe. Why is LoRA usually as good as full fine-tuning for a style task, and when would you expect it to
+fall short? Strong answer. Style adaptation is a low-rank correction to behaviour the model already has, so a
+rank-16 update on the attention and MLP projections has ample capacity, and the frozen base acts as regularisa‐
+tion that limits forgetting. It falls short when you need a large distribution shift — a new language or script, or a
+genuinely different output modality — where the required update is not low-rank. The empirical test is a rank
+sweep: if quality is still climbing at rank 64 with a clean eval and no contamination, adapters are the bottleneck.
+Red flag. Candidate treats LoRA rank as a general quality dial and proposes rank 256 on 800 examples.
+</p><h3 id="data-is-the-whole-job-272">Data is the whole job</h3><p>
+Everything above is a weekend of work. The dataset is the project.
+How many examples. For a format or style task with a fixed schema, several hundred clean examples usually
+saturate — 200 to 1,000, and past that you are buying variance reduction, not capability. For domain
+vocabulary and conventions, plan on a few thousand. For a reasoning or multi-step tool-use task, budget
+10,000 or more and expect the curve to still be climbing. These are starting brackets, not laws: build the curve
+yourself by training on 25, 50 and 100 percent of the data and plotting eval score against dataset size. A flat
+curve between 50 and 100 percent means stop collecting and start fixing quality.
+Quality beats quantity, and it is not close. A thousand examples that are all exactly right beat ten thousand
+where five percent contradict each other. Contradictory labels are worse than missing ones: the model learns
+to hedge between both behaviours, and you get a model that is inconsistent in a new way. Before adding data,
+sample fifty rows and have a domain expert grade them. If more than a couple are wrong, your ceiling is your
+label quality.
+Where examples come from, in descending order of yield:
+•
+Production logs of a working prompted system. This is why the logging discipline in Chapter 7 pays off.
+Real inputs in the real distribution, with real edge cases, plus whatever quality signal you captured —
+thumbs, downstream acceptance, a human edit of the model&#x27;s draft. The edited-draft signal is gold: the
+human&#x27;s final text is the target, and the model&#x27;s original is a negative you can use for preference training
+later.
+•
+Expert-written examples. Expensive, slow, and the only way to cover behaviour that has never been pro‐
+duced. Use them for the hard tail and for the abstention cases nobody logs, not for bulk.
+235</p></section><section id="page-236"><small>Page 236</small><p>Chapter 8. Fine-tuning and Model Adaptation
+•
+Synthetic generation with human filtering. A teacher model generates candidates; programmatic validat‐
+ors and a judge cut the bad ones; a human spot-checks a stratified sample. Never ship an unfiltered
+synthetic set — you will train on the teacher&#x27;s failure modes with extra confidence.
+Hygiene, in the order it bites you:
+•
+•
+•
+•
+Deduplication. Log-derived datasets are full of near-duplicates — the same template with a different
+account number. Exact-hash first, then near-duplicate detection with MinHash or embedding cosine at a
+threshold you eyeball. Duplicates silently reweight the loss towards whatever your highest-traffic customer
+does.
+Contamination against your eval set. Split by a stable entity key — document, customer, ticket thread —
+not by row, and run the dedup check across the split. The classic failure is a golden-set item that also
+appears in training under a different row id, giving you a fine-tune that looks brilliant and helps nobody.
+Do this before training, and re-run it every time the dataset grows.
+Chat-template formatting. Serialise with the base model&#x27;s own template rather than hand-rolling role
+markers; a mismatched special token or a missing end-of-turn marker produces a model that never stops
+generating. Mask the loss so it is computed on assistant tokens only — training on prompt tokens is the
+most common silent bug in a first fine-tune, and it shows up as a model that parrots instructions back.
+Multi-turn and tool-use examples. Keep the whole conversation as one sample with loss on every assist‐
+ant turn, not one sample per turn. For tool calling, the tool call and the tool result must be in the exact
+serialisation used at inference, and the sample must include the assistant&#x27;s final turn after the result —
+otherwise you train a model that calls tools and never answers.
+from typing import TypedDict, Literal, Iterator
+import hashlib
+class Message(TypedDict, total=False):
+role: Literal[&quot;system&quot;, &quot;user&quot;, &quot;assistant&quot;, &quot;tool&quot;]
+content: str
+tool_calls: list[dict[str, object]]
+tool_call_id: str
+class TrainingSample(TypedDict):
+conversation_id: str
+messages: list[Message]
+def content_fingerprint(sample: TrainingSample) -&gt; str:
+&quot;&quot;&quot;Stable hash over user and assistant text, used for dedup and split leakage checks.&quot;&quot;&quot;
+body= &quot;\n&quot;
+.join(
+m.get(&quot;content&quot;,
+&quot;&quot;).strip().lower()
+for m in sample[&quot;messages&quot;]
+if m[&quot;role&quot;] in (&quot;user&quot;, &quot;assistant&quot;)
+)
+return hashlib.sha256(body.encode(&quot;utf-8&quot;)).hexdigest()
+def drop_leaked_and_duplicate(
+train: list[TrainingSample], golden: list[TrainingSample]
+) -&gt; Iterator[TrainingSample]:
+blocked = {content_fingerprint(s) for s in golden}
+for sample in train:
+fp= content_fingerprint(sample)
+if fp in blocked:
+continue
+blocked.add(fp)
+yield sample
+236</p></section><section id="page-237"><small>Page 237</small><p>Chapter 8. Fine-tuning and Model Adaptation
+Interview probe. Your fine-tune scores 0.94 on the held-out eval and users say it is no better than the prompted
+baseline. What do you check first? Strong answer. Contamination and split design. I would fingerprint the eval
+items against the training set, then confirm the split was by entity rather than by row — near-duplicates of the
+same ticket on both sides inflate the score. Next I would check that the eval distribution matches live traffic, since
+a log-derived eval skewed to high-volume easy cases hides the tail, and confirm the eval harness uses the same
+chat template and decoding parameters as production. Red flag. Candidate proposes more training data or a
+higher rank before checking the split.
+</p><h3 id="the-training-run-273">The training run</h3><p>
+Very few knobs are worth touching, and touching more is usually how a fine-tune gets worse.
+from peft import LoraConfig
+from trl import SFTConfig
+lora = LoraConfig(
+r=16,
+lora_alpha=32,
+lora_dropout=0.05,
+bias=&quot;none&quot;,
+task_type=&quot;CAUSAL_LM&quot;,
+target_modules=[
+&quot;q_proj&quot;, &quot;k_proj&quot;, &quot;v_proj&quot;, &quot;o_proj&quot;,
+&quot;gate_proj&quot;, &quot;up_proj&quot;, &quot;down_proj&quot;,
+],
+)
+training= SFTConfig(
+output_dir=&quot;runs/claims-summariser-lora-r16&quot;,
+num_train_epochs=2,
+learning_rate=1e-4,
+lr_scheduler_type=&quot;cosine&quot;,
+warmup_ratio=0.03,
+per_device_train_batch_size=4,
+gradient_accumulation_steps=8, # effective batch 32
+max_length=4096,
+bf16=True,
+gradient_checkpointing=True,
+eval_strategy=&quot;steps&quot;,
+eval_steps=50,
+save_steps=50,
+load_best_model_at_end=True,
+seed=17,
+)
+Learning rate is the one that matters most. LoRA tolerates roughly to ; full fine-tuning needs
+one to two orders of magnitude lower, around to . Too high and the loss spikes and the mod‐
+el&#x27;s general behaviour degrades; too low and nothing moves. Sweep it over a half-order of magnitude before
+you sweep anything else.
+Epochs. One to three for supervised fine-tuning. Larger datasets need fewer. The overfitting signal is
+unambiguous: training loss keeps falling while eval loss flattens then turns up. Checkpoint every few hundred
+steps and keep the best-eval checkpoint, not the last.
+Batch size. Use gradient accumulation to reach an effective batch in the tens. Larger batches smooth the
+gradient and let you push the learning rate slightly; the effect is second-order compared with data quality.
+237</p></section><section id="page-238"><small>Page 238</small><p>Chapter 8. Fine-tuning and Model Adaptation
+Reading the curve. A loss that plunges to near zero inside the first epoch means the dataset is too small, too
+repetitive, or contains duplicates — the model is memorising. A completely flat loss means the adapter is not
+attached, the labels are fully masked, or the learning rate is far too low. Periodic spikes at the same point each
+epoch usually indicate a pathological batch: an over-length sample being truncated mid-structure. And loss is a
+proxy, not the goal: track a real task metric on a small eval every few hundred steps, because loss can improve
+while your schema-validity rate falls.
+</p><h3 id="catastrophic-forgetting-and-behaviour-regression-274">Catastrophic forgetting and behaviour regression</h3><p>
+The failure that embarrasses teams in front of customers is not the fine-tuned task getting worse. It is
+everything else getting worse. Fine-tune a model to emit terse structured summaries and it will start emitting
+terse structured summaries when asked an open question. Fine-tune on English-only claims data and multilin‐
+gual handling degrades. Fine-tune hard on one tool&#x27;s schema and the model calls that tool for unrelated
+requests. Instruction-following, refusal behaviour and formatting flexibility are the first things to go, because
+they were the last things trained in.
+Mitigations, cheapest first:
+•
+Fewer epochs and a lower learning rate. Most forgetting comes from over-training on a narrow distribu‐
+tion.
+•
+LoRA rather than full fine-tuning, at modest rank. The frozen base constrains how far behaviour can
+move.
+•
+•
+Mixed data. Blend 5 to 20 percent general instruction-following data — a public instruction set, plus a
+slice of your own traffic from adjacent tasks the model must keep handling — into the training mix. This is
+the highest-leverage single fix. Include off-task examples where the correct behaviour is to not apply the
+new format, and include the abstention cases.
+A regression eval suite that covers what you did not fine-tune for. Refusals, multilingual inputs, adja‐
+cent tasks in the same product, long-context behaviour. Run it on every candidate checkpoint.
+Interview probe. After fine-tuning a support-reply model, safety refusals get weaker. Why, and what do you do?
+Strong answer. Supervised fine-tuning on a task-specific set moves the model off the alignment behaviour in‐
+stalled during post-training, and if the set contains no refusals it applies gradient pressure towards always
+producing a helpful-looking reply. I would mix in refusal and safety examples in the target output style, drop the
+learning rate and epochs, prefer a modest-rank adapter, and gate release on a safety regression suite rather than
+the task eval alone. I would also keep the runtime guardrails independent of the model, so a weight change
+cannot silently remove them. Red flag. Candidate says fine-tuning does not affect safety behaviour, or proposes
+fixing it in the system prompt alone.
+</p><h3 id="evaluating-a-fine-tune-honestly-275">Evaluating a fine-tune honestly</h3><p>
+The single most common way a fine-tuning project fails is not bad training. It is a dishonest eval. The
+dishonesty is rarely deliberate; it is the natural result of building the test set after you have already seen the
+training data.
+Three rules make the eval trustworthy, and interviewers listen for all three.
+Split before you train, and freeze it. Carve the held-out set out of the labelled pool before a single example
+goes into the training file, write it to a versioned artefact with a content hash, and do not regenerate it when
+the training data grows. If you split after augmentation or after deduplication, near-duplicates leak across the
+boundary and you measure memorisation. In customer data this leak is usually semantic, not textual: the same
+238</p></section><section id="page-239"><small>Page 239</small><p>Chapter 8. Fine-tuning and Model Adaptation
+ticket re-filed by a second agent, the same contract with a changed counterparty name. Split by a natural
+grouping key — customer, document, case ID, week — not by row. A random row split on a dataset with 8
+turns per conversation gives you a test set whose siblings are in training.
+Compare against the prompted baseline on the same golden set. A fine-tune that scores 0.84 means noth‐
+ing on its own. The number that matters is 0.84 against the 0.79 you already get from a frontier model with a
+good system prompt and a handful of few-shot exemplars — and against the 0.81 you get from that same
+prompt plus retrieval. Run all arms through the identical harness, identical grader, identical parse-failure
+handling. If the baseline was run three weeks ago with a different judge prompt, you have no comparison.
+Check for regression outside the fine-tuning distribution. Supervised fine-tuning on 4,000 classification
+examples will make the model better at that classification and measurably worse at explaining itself, following
+a new instruction, refusing an out-of-scope request, or emitting valid JSON for a schema it never saw. Keep a
+small regression suite — 100 to 200 items covering instruction following, refusal behaviour, tone, format
+adherence for adjacent schemas, and a few adversarial prompt injection probes — and run it on every
+candidate checkpoint. This is where narrow fine-tunes silently break the product.
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import json
+@dataclass(frozen=True)
+class Arm:
+name: str
+model: str
+system_prompt: Path
+adapter: str | None = None
+@dataclass(frozen=True)
+class ArmResult:
+arm: str
+task_score: float # primary metric on the frozen golden set
+regression_score: float # out-of-distribution suite
+json_parse_failures: int
+p95_latency_ms: float
+cost_per_1k_requests_usd: float
+def golden_set_fingerprint(path: Path) -&gt; str:
+&quot;&quot;&quot;Fail the run if the held-out set moved since the split was frozen.&quot;&quot;&quot;
+return sha256(path.read_bytes()).hexdigest()[:16]
+def compare(arms: list[Arm], golden: Path, expected_hash: str) -&gt; list[ArmResult]:
+actual = golden_set_fingerprint(golden)
+if actual != expected_hash:
+raise RuntimeError(
+f&quot;golden set changed: {actual} != {expected_hash}; &quot;
+&quot;a moved test set invalidates every prior number&quot;
+)
+items = [json.loads(line) for line in golden.read_text().splitlines()]
+return [score_arm(arm, items) for arm in arms]
+The trap that survives all of the above: the model gets better on your metric and worse for users. A sup‐
+port-reply fine-tune trained on historical agent replies learns the median agent, including their hedging and
+their habit of closing tickets without solving them. Exact-match against the historical reply goes up; customer
+satisfaction goes down. A summariser fine-tuned on human summaries learns to be terse and starts dropping
+the caveat sentence that legal cared about. Your automatic metric cannot see any of this because it was fit to
+the same historical behaviour.
+239</p></section><section id="page-240"><small>Page 240</small><p>Chapter 8. Fine-tuning and Model Adaptation
+Defend against it with a small human review of paired outputs — baseline versus fine-tune, blinded, 50 to 100
+items, judged by the actual domain expert, not by you — plus at least one metric that is not derived from the
+training labels. Chapter 7 covers the eval machinery in depth; the fine-tuning-specific discipline is that the
+fine-tune is guilty until proven innocent against the prompted arm.
+Interview probe. Your fine-tune beats the prompted baseline by six points on your held-out set. What would you
+check before shipping it? Strong answer. That the held-out split was frozen before training and grouped by docu‐
+ment or customer so siblings did not leak; that both arms ran through the same grader on the same day; that the
+regression suite outside the training distribution did not move; that a blinded human comparison on 50 paired
+outputs agrees with the metric; and that the six points are larger than the run-to-run variance, which I would
+establish by scoring two seeds or bootstrapping the test set. Red flag. Candidate reports the delta with no
+baseline arm, no variance estimate, and no out-of-distribution check.
+</p><h3 id="serving-a-fine-tuned-model-the-managed-path-276">Serving a fine-tuned model: the managed path</h3><p>
+The cheapest path is the one where you never touch a GPU. Most major providers will train an adapter on
+your data and host it behind the same API surface as their base model: you change the model identifier in the
+request and everything else — streaming, tool calling, retries, rate limits, your observability — keeps working.
+Some providers charge base-model token rates for the adapter, some charge a premium, some add an hourly
+hosting fee once the adapter is pinned as always-warm.
+What you accept in exchange:
+•
+•
+•
+•
+The provider owns the artefact. You usually cannot export the weights.
+You inherit their deprecation calendar for the base model.
+Cold adapters can add latency on first use after idle, because the adapter must be paged in.
+The set of trainable knobs is small: examples, epochs, learning-rate multiplier, sometimes rank.
+For an FDE, this path is right the overwhelming majority of the time. It converts a systems project into a data
+project, and the data is where the value was anyway.
+</p><h3 id="serving-it-yourself-the-memory-arithmetic-277">Serving it yourself: the memory arithmetic</h3><p>
+If the customer requires on-premises or VPC deployment, or you are chasing unit economics at high volume,
+you host it. Interviewers ask for the memory arithmetic because it separates people who have run a serving
+stack from people who have read about one. Do it out loud.
+Weights. Bytes = parameters × bytes-per-parameter.
+with for bf16 or fp16, for fp8 or int8, for 4-bit. An 8B-parameter model in bf16 is
+GB. The same model at int8 is 8 GB; at 4-bit, roughly 4.5 GB once you account for scales and
+zero points. A 70B model in bf16 is 140 GB, which does not fit on one 80 GB card — you either quantise or
+shard across two.
+KV cache. This is what people forget, and it is what actually caps your concurrency.
+240</p></section><section id="page-241"><small>Page 241</small><p>Chapter 8. Fine-tuning and Model Adaptation
+The leading 2 is keys plus values, grouped-query attention), and head dimension 128, cached in fp16:
+is layers, is key-value heads (far smaller than query heads under
+is tokens resident. Take an 8B-class model with 32 layers, 8 KV heads and
+bytes per token, i.e. 128 KiB per token.
+An 8,000-token conversation therefore holds about 1 GB of KV cache. On an 80 GB card carrying 16 GB of
+weights and 4 to 6 GB of activations, framework overhead and CUDA graphs, you have roughly 58 GB left, so
+about 55 concurrent 8k-token sequences — fewer if you allow 32k contexts, since a single 32k session costs 4
+GB. Halving KV precision to fp8 doubles that concurrency; this is usually a better trade than quantising
+weights further, because KV quantisation degrades quality far less than aggressive weight quantisation.
+Adapters. A LoRA adapter of rank on a weight matrix of shape adds parameters.
+Summed over attention projections in an 8B model at rank 16, that is on the order of 20 to 40 million
+parameters, so tens of megabytes in bf16. That number is the whole reason multi-adapter serving works.
+The rest of the stack. A production self-hosted deployment is not model.generate() in a Flask app. You need
+an inference server with continuous batching and paged KV (vLLM, TensorRT-LLM, SGLang or equivalent),
+because static batching wastes most of the card; prefix caching if your system prompt is long and shared; a
+quantisation decision validated against the golden set rather than assumed harmless; autoscaling on queue
+depth or time to first token (TTFT) rather than on GPU utilisation, which is a lagging and misleading signal;
+and an answer to the warm-start problem — a fresh replica must pull tens of gigabytes of weights and
+compile or capture graphs before it serves, which is typically two to ten minutes. That is far slower than your
+traffic spikes, so you either keep warm headroom, pre-bake weights into the node image or a local NVMe
+cache, or accept queueing. Scale-to-zero is a fantasy for interactive workloads and perfectly reasonable for
+nightly batch.
+Interview probe. You are asked to host a fine-tuned 8B model for a customer with 200 concurrent users on one
+80 GB GPU. Does it fit? Strong answer. Weights at bf16 are 16 GB. With 32 layers, 8 KV heads and head dim
+128, KV costs 128 KiB per token, so 200 users at 8k context is 200 GB of cache — it does not fit. Options: cap
+effective context, move KV to fp8 to halve it, quantise weights to int8 to free 8 GB, add a second replica, or note
+that 200 logged-in users are not 200 concurrent decodes and size against measured concurrency instead. I would
+measure arrival rate and session length before buying hardware. Red flag. Candidate answers &quot;8B fits in 80 GB,
+so yes&quot; and never mentions the KV cache.
+</p><h3 id="multi-adapter-serving-278">Multi-adapter serving</h3><p>
+Because an adapter is tens of megabytes and the base is tens of gigabytes, one GPU can hold one copy of the
+base weights and dozens of adapters simultaneously, batching requests for different adapters in the same
+forward pass. This is the pattern that makes per-customer fine-tuning economically sane: instead of 40
+customers needing 40 GPUs, 40 customers share one fleet.
+241</p></section><section id="page-242"><small>Page 242</small><p>Chapter 8. Fine-tuning and Model Adaptation
+Request with tenant id
+Router and admission
+control
+Adapter registry with
+version pins
+Inference server with
+continuous batching
+Object store of adapter
+weights
+Base weights resident in
+HBM Streamed response
+Hot adapter cache in HBM
+adapter acme v3 adapter globex v1 adapter default
+Figure 8.2 — Multi-adapter serving
+The routing is where it goes wrong. Four things must be right. The tenant identifier has to come from the
+authenticated session, never from the request body, or one customer can address another&#x27;s adapter. The
+registry must pin an explicit version — acme:v3, not acme:latest — so a retrain does not silently change be‐
+haviour mid-incident. Cold adapters need an eviction policy and a load path that does not stall the batch: LRU
+eviction with a per-tenant pin for your largest accounts, and a documented cold-load penalty of tens to a few
+hundred milliseconds. And every tenant needs a fallback to the base model with the prompted system prompt,
+so a corrupt or missing adapter degrades instead of erroring.
+Throughput is not free: mixed-adapter batches run slower than uniform ones, typically a modest single-digit to
+low-double-digit percentage penalty depending on how many distinct adapters are in flight. Budget for it, and
+consider adapter-affinity routing so a given replica serves a small set of adapters.
+</p><h3 id="what-it-costs-and-the-break-even-279">What it costs, and the break-even</h3><p>
+Here is the argument that actually decides the question. Use symbols, then substitute today&#x27;s numbers from
+the provider&#x27;s pricing page — never quote a price from memory in an interview, quote a method.
+Assume a request of 2,000 input and 300 output tokens, volume requests per month.
+Prompted frontier arm, marginal cost per request:
+242</p></section><section id="page-243"><small>Page 243</small><p>Chapter 8. Fine-tuning and Model Adaptation
+Fine-tuned self-hosted arm: essentially fixed. Two 80 GB replicas for availability at an hourly rate per month, plus amortised one-off cost.
+gives
+Cost line Prompted frontier Fine-tuned small model, self-hosted Fine-tuned, provider-hosted
+adapter
+Training none one-off GPU hours, hours to a day one-off, priced per training
+token
+Data labelling and
+cleaning
+none usually the largest one-off, weeks of
+human time
+same
+Serving per token, scales with
+volume
+fixed per replica-hour, independent of
+volume
+per token, sometimes plus
+hourly hosting
+Engineering to build days 3 to 6 weeks for a real stack days
+Evaluation one golden set golden set plus regression suite plus
+human review
+same as self-hosted
+Ongoing prompt iteration retrain, on-call, base deprecation, drift retrain, base deprecation
+Marginal cost at 10x
+volume
+10x roughly flat until you add replicas 10x, at a lower rate
+Now the break-even. Let be total fixed monthly cost: hosting, plus one-off engineering and labelling
+amortised over the horizon you will actually keep this thing, plus a maintenance retainer.
+where is the fine-tuned arm&#x27;s marginal per-request cost, near zero when self-hosted below saturation.
+Substitute plausible placeholders and re-run with real numbers: GPU on-demand on the order of a few dollars
+per hour, so two replicas land around $4,000 to $6,000 per month; $60,000 of engineering and labelling
+amortised over twelve months adds $5,000; a maintenance retainer of two engineer-days a month adds
+roughly $2,000. $F \approx $12{,}000$ per month. If works out to roughly one cent per request at frontier
+rates, then
+Two things follow. First, below break-even, fine-tuning is a hobby. At 2,000 requests a day you are paying
+$12,000 a month to avoid a $600 API bill, and you have added a pager. Second, notice that 40,000 requests a
+day against a fleet that could serve millions means your GPUs sit at a few percent utilisation at the break-even
+point — you are buying capacity, not consumption. The economics only become compelling well above break-
+even, or when the fixed cost is shared: forty customer adapters on one multi-adapter fleet divides forty ways
+and moves break-even to a volume any real deployment clears. That, not accuracy, is the strongest financial
+case for fine-tuning in an FDE context.
+Three multipliers change the answer regardless of volume: a hard data-residency requirement makes the
+frontier arm cost infinity; a latency requirement the frontier model cannot meet does the same; and a
+prompted arm that burns 12,000 tokens of few-shot examples per call, where the fine-tune needs 400, can
+shift by an order of magnitude in fine-tuning&#x27;s favour.
+243</p></section><section id="page-244"><small>Page 244</small><p>Chapter 8. Fine-tuning and Model Adaptation
+</p><h3 id="lifecycle-the-part-candidates-forget-280">Lifecycle: the part candidates forget</h3><p>
+A fine-tune is not an artefact, it is a subscription to maintenance.
+•
+Base model deprecation. Providers retire base models on notice periods measured in months. When the
+base goes, your adapter goes with it, and adapters do not transfer across base versions. You need the
+training data, the config and the pipeline still runnable, or you are re-doing the project. Ask, at design
+time, what the deprecation notice period is and put the retrain in the roadmap before it is an emergency.
+•
+Drift. The task moves — new product SKUs, a new ticket taxonomy, a policy change — and the fine-tune
+keeps confidently applying last quarter&#x27;s world. Monitor the primary metric on a rolling sample of
+production traffic, not just on the frozen golden set, and watch the rate of outputs that fall outside the
+known label set.
+•
+Versioning. Adapters must be versioned alongside the prompt and the retrieval index, because they were
+tuned together. A single deployment manifest that pins adapter version, system prompt hash and index
+snapshot is the only way an incident is debuggable.
+•
+Reproducibility. Record the exact training set hash, base model identifier, hyperparameters, library
+versions and random seed. If you cannot rebuild the checkpoint you shipped, you cannot bisect a regres‐
+sion.
+•
+Rollback. Rolling back an adapter must be a config change with the base-model prompted path as the
+floor, and it must be tested. If rollback requires a retrain, you do not have rollback.
+deployment: ticket-triage
+adapter:
+id: acme
+version: v3
+base_model: small-instruct-family-v2
+training_data_sha256: 9c1f0a...
+trained_at: 2026-07-14
+seed: 17
+system_prompt_sha256: 4be2d1...
+retrieval_index: kb-2026-07-11
+fallback:
+mode: base_model_prompted
+system_prompt_sha256: 4be2d1...
+Interview probe. The provider announces the base model behind your customer&#x27;s adapter is deprecated in 90
+days. Walk me through the next 90 days. Strong answer. Confirm the successor base and whether adapters mi‐
+grate — they do not, so plan a retrain. Verify the training set and pipeline are reproducible; if they are not, that is
+the first week. Retrain on the successor, evaluate against the frozen golden set and the regression suite, and also
+re-run the prompted baseline on the successor, because a better base sometimes makes the fine-tune unneces‐
+sary. Shadow the new adapter on live traffic, then cut over behind a flag with the old path warm. Tell the customer
+in week one, not week eleven. Red flag. Candidate assumes the adapter can be re-pointed at the new base.
+</p><h3 id="ownership-and-governance-281">Ownership and governance</h3><p>
+In a customer deployment the technical question is the easy half. Before any training data moves, get written
+answers to:
+•
+Whose data is it, and may it be used for training at all? Contracts frequently permit processing for ser‐
+vice delivery but prohibit model training. Personal data adds a purpose-limitation problem: consent to
+handle a support ticket is not consent to embed it in weights.
+244</p></section><section id="page-245"><small>Page 245</small><p>Chapter 8. Fine-tuning and Model Adaptation
+•
+•
+•
+•
+Does the provider&#x27;s training path meet the customer&#x27;s terms? Enterprise API terms typically say the pro‐
+vider does not train on your inputs, but a fine-tuning service does train on them, by definition, on your
+behalf. Confirm where the resulting weights live, who can access them, retention on cancellation, and
+whether the data crosses a region boundary.
+Is the artefact deliverable? If the adapter is hosted by a provider, the customer usually cannot take the
+weights. If you self-host an open-weight base, they can — and then you need to know whether the base
+licence permits redistribution, and whether the adapter is a work for hire or your IP.
+Cross-customer contamination. If you trained on customer A&#x27;s data, customer B must never touch that
+adapter. This is the strongest argument for per-tenant adapters over one blended model, and it is why the
+multi-adapter routing must be authenticated.
+Extraction and memorisation. Weights can regurgitate training data. If the corpus contained secrets or
+personal data, say so and test for it.
+The contractual conversation that follows is short and should be led by you, not discovered by legal: &quot;Training
+on your tickets makes the model materially better. It also means your data shapes an artefact. Here is where
+the weights sit, here is who can call them, here is what happens to them if you leave, and here is what we can
+and cannot hand over. If any of that is unacceptable, we stay with the prompted architecture and lose maybe
+four points of accuracy.&quot;
+</p><h3 id="continued-pretraining-briefly-282">Continued pretraining, briefly</h3><p>
+Continued pretraining — running more next-token training on a large unlabelled domain corpus, typically
+billions of tokens of legal filings, clinical notes or a proprietary codebase — changes what the model knows
+and how it represents the domain, rather than how it behaves on one task. It can help when the domain
+vocabulary is genuinely alien to the base model, and it is almost always followed by instruction tuning to
+restore usable behaviour.
+It is rarely an FDE&#x27;s call. It costs orders of magnitude more compute than adapter tuning, requires an ML team
+with a data pipeline and a real evaluation programme, risks catastrophic forgetting of general instruction
+following, and takes months rather than days. The right FDE move is to recognise the shape — &quot;this is a
+continued pretraining question, not a fine-tuning question&quot; — quantify what retrieval and adapter tuning get
+you first, and escalate it to the research organisation with evidence rather than attempting it in a pilot.
+</p><h3 id="the-interview-answer-judgement-not-enthusiasm-283">The interview answer: judgement, not enthusiasm</h3><p>
+The failure mode in interviews is eagerness. &quot;We could fine-tune it&quot; signals you have not costed anything. The
+answer that lands has a shape: state the cheaper thing you would try first, state the specific evidence that
+would make you change your mind, state the cost, state the maintenance liability. Three scenarios where the
+right answer differs:
+•
+•
+A design partner wants better accuracy on contract clause extraction, currently 78 percent with a
+frontier model and RAG, 3,000 documents a month. Do not fine-tune. At 3,000 requests a month you
+are three orders of magnitude below break-even. The 22 percent failures are almost certainly retrieval and
+schema problems; go error-taxonomy first, fix chunking and the output schema, add targeted few-shot
+exemplars for the two clause types that dominate the errors.
+A deployed product classifies 4 million support messages a month into 60 categories, latency budget
+300 ms, and the frontier bill is the largest line item. Fine-tune a small model. Volume is far above
+break-even, the task is narrow and stable, the labels already exist in the ticketing system, the latency
+245</p></section><section id="page-246"><small>Page 246</small><p>•
+Chapter 8. Fine-tuning and Model Adaptation
+budget rules out a large model, and a prompted small model will not hold 60 categories reliably. Keep the
+frontier arm as the fallback for low-confidence cases.
+A bank needs the system on-premises, no data leaves the VPC, moderate volume, and a house style
+the base model will not hold. Fine-tune, but for the deployment constraint and the style, not for the
+accuracy. The cost argument is irrelevant because the frontier arm is not permitted. Scope the work as a
+serving project — GPU capacity, warm start, rollback, who retrains it in a year — because that, not the
+training, is what the bank will live with.
+Interview probe. How do you decide between per-customer adapters and one shared fine-tune across all cus‐
+tomers? Strong answer. One shared model if the task is the same everywhere and the differences are surface —
+then all customers benefit from all data, assuming contracts allow pooling, and you have one thing to maintain.
+Per-customer adapters when the label taxonomy, house style or regulatory posture differ, or when contracts forbid
+pooling. Multi-adapter serving makes per-customer affordable, so the decision comes down to contracts and
+taxonomy divergence, not hardware. I would start shared, measure per-customer error, and split only the
+customers whose error is materially worse. Red flag. Candidate proposes per-customer fine-tunes for ten cus‐
+tomers without noticing they have just created ten retraining, evaluation and deprecation obligations.
+</p><h3 id="eight-fine-tuning-interview-questions-284">Eight fine-tuning interview questions</h3><p>
+Q. How do you build the held-out set for a fine-tune, and why does grouping matter?
+Split before training, freeze the file, hash it, and never regenerate it. Group by document, customer, case or
+time period rather than by row, because multiple rows from the same source are near-duplicates and a random
+split leaks them across the boundary, turning your eval into a memorisation test. A time-based split is the most
+honest for a system that will face future data.
+Q. Your fine-tune matches the prompted baseline. Ship it or not?
+Not. It has the same quality with strictly more maintenance liability: retraining, deprecation exposure and a
+second artefact to version. Ship it only if it wins on something other than quality — latency, cost at volume, or
+a deployment constraint like on-premises hosting — and say which.
+Q. Give me the memory footprint of a 13B model in bf16 with 40 concurrent 4k-token sessions.
+Weights are GB. With, say, 40 layers, 8 KV heads and head dim 128 in fp16, KV is
+bytes per token, so 4k tokens is roughly 0.65 GB per session and 40 sessions is
+about 26 GB. Total around 52 GB plus several GB of activations and overhead, so it fits on an 80 GB card with
+modest headroom, and the headroom is what you lose first when someone raises the context limit.
+Q. When is quantisation the wrong answer?
+When you have not evaluated it. Weight quantisation to int8 is usually near-free in quality; 4-bit is not,
+especially for structured output and long-context reasoning, and the degradation is unevenly distributed across
+your task&#x27;s hard cases. Re-run the golden set and the regression suite on the quantised artefact and treat it as a
+different model, because it is one.
+Q. What is the warm-start problem and how do you handle it?
+A new replica must fetch tens of gigabytes of weights, load them to HBM and warm the graph capture and
+caches before serving, taking minutes. Traffic spikes arrive in seconds. Handle it with warm headroom sized to
+your spike shape, weights pre-baked into the node image or on local NVMe, autoscaling triggered on queue
+depth or TTFT rather than GPU utilisation, and a queue with a documented shed policy for the gap.
+Q. How do you version an adapter alongside the rest of the system?
+246</p></section><section id="page-247"><small>Page 247</small><p>Chapter 8. Fine-tuning and Model Adaptation
+One deployment manifest pinning adapter version, base model identifier, system prompt hash, retrieval index
+snapshot and evaluation run ID. Adapters resolve by explicit version, never latest. The manifest is the roll‐
+back unit, and the base-model prompted path is the floor you can always fall back to.
+Q. The customer asks for the fine-tuned weights at the end of the engagement. What do you say?
+That depends on where it was trained, and you should know before they ask. Provider-hosted adapters are
+generally not exportable; a self-hosted adapter on an open-weight base usually is, subject to the base licence
+and to whether the contract assigns the artefact to them or to you. Also flag that weights trained on their data
+can memorise it, so handing them over is a data-handling event, and that an adapter is worthless to them
+without the base version it was trained against.
+Q. How would you detect that a deployed fine-tune has drifted?
+Score a rolling sample of production traffic with the same judge used at launch and chart it weekly against the
+launch number. Watch input-side signals too: the rate of inputs whose embeddings fall outside the training
+distribution, the rate of predictions in the lowest-confidence band, and the rate of outputs that do not match
+the expected schema or label set. Drift usually shows in the input distribution before it shows in the metric.
+</p><h3 id="chapter-8-checklist-285">Chapter 8 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Freeze the held-out set before training, hash it, and group the split by document or customer, not by row.
+A fine-tune&#x27;s number is meaningless without the prompted baseline run through the identical harness.
+Always run a regression suite outside the fine-tuning distribution; narrow tuning quietly breaks instruction
+following, refusals and adjacent schemas.
+A better metric can mean a worse product: blind human comparison on 50 paired outputs is the cheapest
+insurance.
+Managed adapter hosting is the right default; self-hosting is a systems project you should scope as one.
+Memory: weights are params times bytes-per-param; KV cache is , and it is the KV
+cache that caps concurrency.
+Multi-adapter serving over one base is what makes per-customer fine-tuning affordable; authenticate the
+tenant, pin adapter versions, fall back to the base.
+Break-even is fixed monthly cost divided by the per-request saving; state it as a number, and say plainly
+that below it fine-tuning is a hobby.
+Base model deprecation is a scheduled retrain, not a surprise; keep the training data, config and seed
+reproducible or you have no rollback.
+Settle data ownership, training permission, artefact deliverability and cross-tenant isolation in writing
+before any data moves.
+Continued pretraining is a research-team decision; recognise it, quantify the cheaper options, escalate with
+evidence.
+The strong answer always names the cheaper thing you would try first and the evidence that would change
+your mind.
+247</p></section><footer><a href="../chapter-7-evaluation/">← Previous chapter</a><a href="../chapter-9-customer-data-access-quality-and-integration/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

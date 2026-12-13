@@ -1,0 +1,1053 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 16. Sorting</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 16. Sorting</h1><a href="../../The-Coding-Interview-Guide.pdf#page=439">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#what-interviewers-actually-ask-663">What interviewers actually ask</a><a href="#the-five-algorithms-worth-knowing-664">The five algorithms worth knowing</a><a href="#what-your-language-actually-uses-665">What your language actually uses</a><a href="#stability-precisely-666">Stability, precisely</a><a href="#the-comparison-lower-bound-667">The comparison lower bound</a><a href="#custom-comparators-the-skill-you-use-most-668">Custom comparators, the skill you use most</a><a href="#when-the-comparator-is-not-an-ordering-669">When the comparator is not an ordering</a><a href="#sorting-as-a-precondition-670">Sorting as a precondition</a><a href="#partial-sorting-and-selection-671">Partial sorting and selection</a><a href="#problem-set-672">Problem set</a><a href="#p1-meeting-rooms-feasibility-easy-673">P1. Meeting rooms feasibility — Easy</a><a href="#p2-relative-sort-against-a-reference-order-easy-674">P2. Relative sort against a reference order — Easy</a><a href="#p3-custom-sort-a-string-by-a-given-character-order-easy-675">P3. Custom sort a string by a given character order — Easy</a><a href="#p4-sort-by-frequency-then-by-value-medium-676">P4. Sort by frequency then by value — Medium</a><a href="#p5-merge-intervals-medium-677">P5. Merge intervals — Medium</a><a href="#p6-h-index-medium-678">P6. H-index — Medium</a><a href="#p7-sort-colours-in-one-pass-medium-679">P7. Sort colours in one pass — Medium</a><a href="#p8-largest-number-from-concatenated-integers-medium-680">P8. Largest number from concatenated integers — Medium</a><a href="#p9-implement-merge-sort-medium-681">P9. Implement merge sort — Medium</a><a href="#three-techniques-that-beat-a-general-sort-682">Three techniques that beat a general sort</a><a href="#cyclic-sort-index-as-hash-683">Cyclic sort: index as hash</a><a href="#the-negation-marking-variant-684">The negation-marking variant</a><a href="#counting-sort-bucket-sort-radix-sort-685">Counting sort, bucket sort, radix sort</a><a href="#the-bucket-by-count-idiom-686">The bucket-by-count idiom</a><a href="#quickselect-687">Quickselect</a><a href="#choosing-a-selection-strategy-688">Choosing a selection strategy</a><a href="#problems-689">Problems</a><a href="#p9-missing-number-in-a-range-easy-690">P9. Missing number in a range — Easy</a><a href="#p10-all-numbers-disappeared-from-an-array-easy-691">P10. All numbers disappeared from an array — Easy</a><a href="#p11-set-mismatch-easy-692">P11. Set mismatch — Easy</a><a href="#p12-find-the-duplicate-number-medium-693">P12. Find the duplicate number — Medium</a><a href="#p13-find-all-duplicates-in-an-array-medium-694">P13. Find all duplicates in an array — Medium</a><a href="#p14-top-k-frequent-elements-medium-695">P14. Top k frequent elements — Medium</a><a href="#p15-sort-characters-by-frequency-medium-696">P15. Sort characters by frequency — Medium</a><a href="#p16-kth-largest-element-in-an-array-medium-697">P16. Kth largest element in an array — Medium</a><a href="#p17-first-missing-positive-hard-698">P17. First missing positive — Hard</a><a href="#p18-maximum-gap-between-successive-elements-hard-699">P18. Maximum gap between successive elements — Hard</a><a href="#p19-wiggle-sort-hard-700">P19. Wiggle sort — Hard</a><a href="#questions-interviewers-actually-ask-701">Questions interviewers actually ask</a><a href="#chapter-16-checklist-702">Chapter 16 checklist</a></nav></details></aside><article><section id="page-439"><small>Page 439</small><p>Chapter 16. Sorting
+Chapter 16. Sorting
+This chapter delivers the sorting knowledge an interview actually tests: the complexity and stability of five
+algorithms, one clean merge sort implementation, fluent use of custom comparators, and the habit of asking
+&quot;does sorting first make this easy?&quot; before anything else. Sorting appears in some form in a large fraction of
+coding rounds, usually not as the question but as the first line of the answer. What is deliberately excluded:
+correctness proofs, shell sort, bogo sort, external and parallel sorting, and any hand-written quicksort partition
+scheme beyond the one you need to explain pivot choice. Cyclic sort and the counting-based family get their
+own treatment in the second half of this chapter, and merge-sort-based counting problems belong to Chapter
+23.
+</p><h3 id="what-interviewers-actually-ask-663">What interviewers actually ask</h3><p>
+Four things, in descending order of frequency.
+1.
+2.
+3.
+4.
+Sort as a preprocessing step. You call the library sort, then run a linear scan, two pointers or a greedy
+loop. This is the overwhelming majority of sorting content in interviews.
+A custom comparator. Sort by a key, by several keys with mixed directions, or by a derived value. Getting
+this right quickly, in the idiom of your language, is the single most-used sorting skill.
+Recall questions. &quot;What is the complexity of quicksort in the worst case?&quot; &quot;Is merge sort stable?&quot; &quot;What
+does Python&#x27;s sorted use?&quot; These are thirty-second questions used to calibrate you.
+Implement one. Occasionally merge sort, less often quicksort. Almost never heap sort, which is a heap
+question in disguise and belongs to Chapter 9.
+Nobody will ask you to implement bubble sort as a serious exercise. If you are asked, it is a warm-up and you
+should write it in ninety seconds and move on.
+</p><h3 id="the-five-algorithms-worth-knowing-664">The five algorithms worth knowing</h3><p>
+Merge sort splits the array in half, sorts each half recursively, and merges the two sorted halves in linear time.
+The recurrence T(n) = 2T(n/2) + O(n) gives O(n log n) in every case, best and worst alike. It needs O(n)
+auxiliary space for the merge buffer, and it is stable if the merge takes from the left run on ties. It is the
+algorithm to reach for when you need a guarantee, when you are sorting a linked list (where the merge is
+pointer surgery and the space drops to O(log n) for the recursion), and whenever a problem asks you to
+count something during the merge.
+Quicksort picks a pivot, partitions the array into elements below and above it, and recurses on both sides.
+Average case O(n log n) with a small constant, worst case O(n^2) when the pivot repeatedly lands at an ex‐
+treme — which is exactly what happens with a first-element pivot on already-sorted input, the classic trap. It
+sorts in-place with O(log n) stack space, and it is not stable because partitioning swaps distant elements.
+The fixes for the worst case are the ones to name: random pivot, median-of-three, or introsort&#x27;s approach of
+counting recursion depth and falling back to heap sort past 2 log n.
+Heap sort builds a max-heap in O(n) then repeatedly swaps the root to the end and sifts down. Guaranteed
+O(n log n), truly in-place at O(1) extra space, not stable, and with worse cache behaviour than quicksort,
+which is why libraries use it as a fallback rather than a default.
+439</p></section><section id="page-440"><small>Page 440</small><p>Chapter 16. Sorting
+Insertion sort is O(n^2) in general but O(n + d) where d is the number of inversions, so it is near-linear on
+nearly-sorted data and beats everything on inputs of a dozen elements because it has almost no overhead.
+Stable and in-place. This is why every production sort switches to it for small subarrays.
+Counting sort (and its cousin bucket sort) skips comparisons entirely: tally each value, then emit values in or‐
+der. O(n + k) time and O(k) space for a value range of size k. It wins when k is small relative to n — ages,
+letters, scores out of 100 — and is useless when k is unbounded.
+Algorithm Average Worst Extra
+space
+Stable Wins when
+Merge sort O(n log
+n)
+O(n log
+n)
+O(n) Yes Guarantee needed, stability needed, linked lists, counting
+during merge
+Quicksort O(n log
+n)
+O(n^2) O(log n) No In-place array sort, best constant factor
+Heap sort O(n log
+n)
+O(n log
+n)
+O(1) No Hard memory limit plus a hard time guarantee
+Insertion
+sort
+O(n^2) O(n^2) O(1) Yes n under about 16, or nearly sorted input
+Counting
+sort
+O(n + k) O(n + k) O(k) Yes Small integer value range k
+</p><h3 id="what-your-language-actually-uses-665">What your language actually uses</h3><p>
+Python&#x27;s list.sort and sorted use Timsort: a hybrid that finds existing ascending or descending runs in the
+data, extends short runs with binary insertion sort, and merges runs under a stack invariant. Consequences
+you should state out loud: it is stable, it is O(n log n) worst case, and it is O(n) on already-sorted or reverse-
+sorted input because the whole array is one run. Java uses Timsort for Arrays.sort on objects and Collec‐
+tions.sort, for the same reason — stability is part of the published contract for objects.
+Java&#x27;s Arrays.sort on primitives is a dual-pivot quicksort, which is in-place and fast but not stable. That is
+fine because two equal int values are indistinguishable, so stability is unobservable. Saying this distinction
+unprompted is the kind of detail that separates a strong answer from a rehearsed one. C++ std::sort is in‐
+trosort: quicksort with a heap sort fallback and insertion sort for small ranges, not stable; std::stable_sort
+is a merge sort that allocates.
+Interview probe. What algorithm does your language&#x27;s sort use, and is it stable? Strong answer. Python and
+Java-for-objects use Timsort, which is stable and runs in linear time on data that is already mostly sorted because
+it detects runs. Java&#x27;s primitive sort is dual-pivot quicksort and is not stable, but that is unobservable for
+primitives. C++ std::sort is introsort and is not stable; std::stable_sort is if I need it. Red flag. Candidate
+says &quot;the library uses quicksort&quot; and then relies on stability for a multi-key sort in the same answer.
+</p><h3 id="stability-precisely-666">Stability, precisely</h3><p>
+A sort is stable if elements that compare equal keep their original relative order. It matters for exactly one
+reason in interviews: it lets you build a multi-key sort out of repeated single-key passes.
+Suppose records are (name, department) and you want them sorted by department ascending, and within a
+department by name ascending. With a stable sort you can do two passes in reverse key order: sort by name
+440</p></section><section id="page-441"><small>Page 441</small><p>Chapter 16. Sorting
+first, then sort by department. The department pass preserves the name ordering inside each department
+because those records compare equal on department. Do it in the other order and the second pass destroys the
+first.
+records: list[tuple[str, str]] = [(&quot;zoe&quot;, &quot;eng&quot;), (&quot;amy&quot;, &quot;ops&quot;), (&quot;bob&quot;, &quot;eng&quot;)]
+records.sort(key=lambda r: r[0]) # secondary key first
+records.sort(key=lambda r: r[1]) # primary key last, stability carries the rest
+# [(&quot;bob&quot;, &quot;eng&quot;), (&quot;zoe&quot;, &quot;eng&quot;), (&quot;amy&quot;, &quot;ops&quot;)]
+In Python you would normally write a single tuple key instead, and you should. The two-pass form matters
+when a key cannot be expressed in a tuple — mixed ascending and descending on non-numeric keys is the
+usual case — and it is the answer to &quot;why do you care about stability?&quot;
+</p><h3 id="the-comparison-lower-bound-667">The comparison lower bound</h3><p>
+Any sort that only learns about the data by comparing pairs of elements must distinguish n! possible input or‐
+derings. Each comparison yields one bit, so a decision tree of depth d distinguishes at most 2^d outcomes,
+and you need 2^d \ge n!, giving d \ge \log_2(n!) \approx n \log_2 n by Stirling. Hence Omega(n log
+n) comparisons in the worst case for any comparison sort. Counting sort, bucket sort and radix sort are not
+comparison sorts — they use the value itself as an index — so the bound does not apply to them, which is how
+they reach O(n + k).
+Interview probe. Can you sort faster than O(n log n)? Strong answer. Not with a comparison sort — the de‐
+cision-tree argument gives an Omega(n log n) lower bound. You can beat it if you are allowed to use the values
+as array indices, which is what counting and radix sort do, at the cost of O(k) space and a bounded value range.
+Red flag. Candidate claims radix sort is O(n) unconditionally, without mentioning the number of digits or the
+value range.
+</p><h3 id="custom-comparators-the-skill-you-use-most-668">Custom comparators, the skill you use most</h3><p>
+The Python idiom is a key function, not a comparator. A key function is called once per element and the
+results are compared, which is O(n) calls rather than O(n log n).
+people: list[dict[str, object]] = [{&quot;name&quot;: &quot;amy&quot;, &quot;age&quot;: 30, &quot;score&quot;: 9.5}]
+people.sort(key=lambda p: p[&quot;age&quot;]) people.sort(key=lambda p: (p[&quot;age&quot;], p[&quot;name&quot;])) people.sort(key=lambda p: (-p[&quot;score&quot;], p[&quot;name&quot;])) people.sort(key=lambda p: len(str(p[&quot;name&quot;]))) # single key
+# two keys, both ascending
+# score descending, name ascending
+# derived value
+Mixed directions are easy when the descending key is numeric — negate it. When it is not numeric, either use
+two stable passes in reverse key order, or wrap the comparison in functools.cmp_to_key, which is slower but
+general.
+Two language traps worth naming, both cross-referenced in Chapter 3:
+•
+Java: writing (a, b) -&gt; a.value - b.value overflows for large or negative values and silently produces
+a wrong order and, since Java 7, an IllegalArgumentException from Timsort&#x27;s contract check. Use In‐
+teger.compare(a.value, b.value) or Comparator.comparingInt.
+441</p></section><section id="page-442"><small>Page 442</small><p>•
+Chapter 16. Sorting
+C++: std::sort requires a strict weak ordering. The comparator must return false when the two argu‐
+ments are equivalent, so write a &lt; b, never a &lt;= b. Using &lt;= reads past the end of the array and is un‐
+defined behaviour, not merely a wrong answer.
+</p><h3 id="when-the-comparator-is-not-an-ordering-669">When the comparator is not an ordering</h3><p>
+A comparator you invent must be a total order: irreflexive on equals, antisymmetric, and above all transitive.
+Comparators like &quot;sort by absolute difference from a moving reference&quot; or &quot;a before b if they share a prefix&quot; are
+not transitive and will produce garbage or crash. The one famous case where the natural comparison looks
+illegal but is not is building the largest number from a list of integers: compare a and b by whether the string
+a + b exceeds b + a. This is a valid total order — the proof is that it is exactly lexicographic comparison of
+the infinite repetitions of a and of b, which is transitive. Problem P8 uses it.
+</p><h3 id="sorting-as-a-precondition-670">Sorting as a precondition</h3><p>
+This is the real reason the chapter exists. Sorting turns an unordered set into a structure with three usable
+properties: neighbours are similar, one scan sees every value in order, and you can binary search. That unlocks:
+•
+•
+•
+•
+•
+•
+two pointers — pair sums, three-sum, closest pair, container problems
+binary search — membership, lower and upper bound, search on the answer
+greedy — earliest deadline first, smallest cost first, activity selection
+interval work — merging, overlap detection, room allocation
+duplicate grouping — equal elements become adjacent, so one pass finds them
+order statistics — median, percentiles, k-th smallest by index
+left run with pointer i
+right run with pointer j
+left at i less or
+equal right at j
+append left at i and
+advance i
+append right at j and
+advance j
+one run exhausted so
+copy the other tail
+output buffer
+Figure 16.1 — Sorting as a precondition
+442</p></section><section id="page-443"><small>Page 443</small><p>Chapter 16. Sorting
+The cost-benefit rule: paying O(n log n) to enable an O(n) technique is almost always worth it, because the
+alternative is usually O(n^2). The exception is when a hash map already gives you O(n) overall — two-sum
+on an unsorted array is the canonical case, where sorting is a strict downgrade. Ask yourself which of the three
+ordering properties you actually need. If the answer is &quot;none, I just need lookup&quot;, do not sort.
+Interview probe. You sorted to solve this. Could you do it without sorting? Strong answer. Only if I need mem‐
+bership rather than order — then a hash set is O(n). Here I need adjacency of near-equal values, which a hash
+map cannot give me, so the O(n log n) is the real lower bound for my approach. Red flag. Candidate sorts re‐
+flexively and then uses only in checks on the sorted array.
+</p><h3 id="partial-sorting-and-selection-671">Partial sorting and selection</h3><p>
+When you need only the k largest or k smallest, a full sort is wasteful. The ladder, in the order an interviewer
+wants to hear it:
+Approach Time Space Note
+Full sort then
+slice
+O(n log n) O(1) in-
+place
+Always correct, say it first
+Heap of size k O(n log k) O(k) Best when k is small or the data streams
+Quickselect O(n) average, O(n^2)
+worst
+O(1) Best when k is large and all data is in memory; result is un‐
+ordered
+Quickselect is partition-once-and-recurse-on-one-side; its expected linear time comes from the geometric series
+n + n/2 + n/4 + .... Randomise the pivot and say so. Heaps are Chapter 9.
+</p><h3 id="problem-set-672">Problem set</h3><p>
+</p><h3 id="p1-meeting-rooms-feasibility-easy-673">P1. Meeting rooms feasibility — Easy</h3><p>
+Pattern. sort then linear scan
+Frequency. Very common · large-cap tech, calendar and scheduling products, mid-size product companies
+Problem. Given n intervals [start, end), decide whether one person can attend all of them, that is, whether
+any two overlap.
+Brute force. Compare every pair for overlap: O(n^2) time, O(1) space. Fine at n = 100, dead at n = 10^5.
+Insight. After sorting by start time, the only interval that can overlap a given one is its immediate predecessor.
+Solution.
+def can_attend_all(intervals: list[tuple[int, int]]) -&gt; bool:
+if len(intervals) &lt; 2:
+return True
+ordered = sorted(intervals, key=lambda iv: iv[0])
+for prev, curr in zip(ordered, ordered[1:]):
+if curr[0] &lt; prev[1]:
+return False
+return True
+443</p></section><section id="page-444"><small>Page 444</small><p>Chapter 16. Sorting
+Complexity. Time O(n log n), space O(n) for the sorted copy or O(1) if you sort in place. The sort domin‐
+ates.
+Edge cases. Empty and single interval; touching intervals [1,2] and [2,3] do not overlap with half-open se‐
+mantics — confirm this with the interviewer.
+Follow-ups.
+•
+How many rooms are needed? Sort starts and ends separately and sweep, or use a min-heap of end times.
+•
+What if intervals arrive as a stream?
+</p><h3 id="p2-relative-sort-against-a-reference-order-easy-674">P2. Relative sort against a reference order — Easy</h3><p>
+Pattern. rank map comparator
+Frequency. Common · large-cap tech, data platform teams
+Problem. Given arr and order, where order has distinct values, sort arr so that elements appearing in or‐
+der come first in that order, and the remaining elements follow in ascending order.
+Brute force. For each element, call order.index(v): O(n * m). It works, but the linear scan inside the com‐
+parator is the thing to eliminate.
+Insight. Turn the reference order into a dict from value to rank, then sort by a tuple key. This is the rank
+map template, and P3 is the same template applied to characters:
+rank = {value: position for position, value in enumerate(order)}
+data.sort(key=lambda v: rank.get(v, SENTINEL_FOR_UNRANKED))
+Solution.
+def relative_sort(arr: list[int], order: list[int]) -&gt; list[int]:
+if not arr:
+return []
+rank: dict[int, int] = {value: i for i, value in enumerate(order)}
+unranked = len(order)
+return sorted(arr, key=lambda v: (rank[v], 0) if v in rank else (unranked, v))
+Complexity. Time O(n log n + m), space O(n + m). The tuple key handles both groups in one pass.
+Edge cases. Empty arr; values in arr absent from order; duplicates in arr.
+Follow-ups.
+•
+•
+If values are bounded, counting sort gives O(n + k) — see the second half of this chapter.
+What if order contains values not present in arr?
+</p><h3 id="p3-custom-sort-a-string-by-a-given-character-order-easy-675">P3. Custom sort a string by a given character order — Easy</h3><p>
+Pattern. rank map comparator
+Frequency. Common · large-cap tech, systems teams
+Problem. Given a permutation-like string order of distinct characters and a string s, return a permutation of
+s whose characters appear in the relative order given by order. Characters of s not in order may appear
+anywhere.
+Brute force. Bucket the characters of s by identity and emit buckets in the order given: O(n + m) and per‐
+fectly acceptable. The comparator version is shorter and is what most interviewers expect.
+444</p></section><section id="page-445"><small>Page 445</small><p>Chapter 16. Sorting
+Insight. Identical to P2&#x27;s rank map, with stability doing the work for unranked characters: they keep their
+original relative order, which is a nice property to point out.
+Solution.
+def custom_string_sort(order: str, s: str) -&gt; str:
+if not s:
+return &quot;&quot;
+rank: dict[str, int] = {c: i for i, c in enumerate(order)}
+unranked = len(order)
+return &quot;&quot;
+.join(sorted(s, key=lambda c: rank.get(c, unranked)))
+Complexity. Time O(n log n), space O(n). The bucket version is O(n + 26) and strictly better; say so if
+asked, but the comparator answers the question being tested.
+Edge cases. Empty s; order empty; characters of s missing from order.
+Follow-ups.
+•
+•
+Do it in O(n) with counting.
+What if order may contain duplicates? Then it is not a valid order; ask.
+</p><h3 id="p4-sort-by-frequency-then-by-value-medium-676">P4. Sort by frequency then by value — Medium</h3><p>
+Pattern. multi-key comparator
+Frequency. Very common · large-cap tech, analytics and search teams
+Problem. Sort an integer array so that elements appear in increasing order of frequency; elements with the
+same frequency appear in decreasing order of value.
+Brute force. Count frequencies with a dictionary, group values, sort the groups, then expand. Correct but three
+passes of bookkeeping and easy to get wrong under time pressure.
+Insight. Both criteria are numeric, so a single tuple key expresses them with the descending direction encoded
+as a negation.
+Solution.
+from collections import Counter
+def frequency_then_value_sort(nums: list[int]) -&gt; list[int]:
+if len(nums) &lt; 2:
+return list(nums)
+freq: Counter[int] = Counter(nums)
+return sorted(nums, key=lambda v: (freq[v], -v))
+Complexity. Time O(n log n), space O(n) for the counter and output. Counting is O(n) and the sort domin‐
+ates.
+Edge cases. Empty and single-element input; all elements equal; negative values — negation still orders cor‐
+rectly.
+Follow-ups.
+•
+Same problem for strings, where you cannot negate the key: use two stable passes in reverse key order, or
+cmp_to_key.
+•
+Return only the k most frequent elements: heap of size k in O(n log k).
+445</p></section><section id="page-446"><small>Page 446</small><p>Chapter 16. Sorting
+</p><h3 id="p5-merge-intervals-medium-677">P5. Merge intervals — Medium</h3><p>
+Pattern. sort then scan
+Frequency. Very common · every large technology company
+Problem. Given a list of [start, end] intervals, merge all overlapping intervals and return the result.
+Brute force. Repeatedly scan for any overlapping pair and merge it, restarting after each merge: O(n^3) worst
+case and hard to argue correct.
+Insight. Sort by start. Then a new interval either extends the current merged block or begins a new one —
+never anything else, because every later interval starts at or after the current start.
+Solution.
+def merge_intervals(intervals: list[list[int]]) -&gt; list[list[int]]:
+if len(intervals) &lt; 2:
+return [list(iv) for iv in intervals]
+ordered = sorted(intervals, key=lambda iv: iv[0])
+merged: list[list[int]] = [list(ordered[0])]
+for start, end in ordered[1:]:
+if start &lt;= merged[-1][1]:
+merged[-1][1] = max(merged[-1][1], end)
+else:
+merged.append([start, end])
+return merged
+Complexity. Time O(n log n), space O(n). The scan is O(n); the sort dominates.
+Edge cases. Empty input; one interval; fully nested intervals, which is why max is required rather than plain
+assignment; touching intervals [1,4] and [4,5], which merge under &lt;=.
+Follow-ups.
+•
+•
+Insert one interval into an already-sorted non-overlapping list in O(n).
+Total covered length, or the maximum number of concurrent intervals.
+</p><h3 id="p6-h-index-medium-678">P6. H-index — Medium</h3><p>
+Pattern. sort then scan, then counting
+Frequency. Common · large-cap tech, research-adjacent teams
+Problem. Given citation counts for n papers, return the largest h such that at least h papers have at least h
+citations each.
+Brute force. For each candidate h from n down to 0, count papers with at least h citations: O(n^2).
+Insight. Sort descending; then the number of papers with at least citations[i] citations is i + 1, so the an‐
+swer is the largest i + 1 with citations[i] &gt;= i + 1. Because h can never exceed n, you can replace the
+sort with a counting pass and get O(n) — the follow-up they will ask for.
+Solution.
+def h_index_sorted(citations: list[int]) -&gt; int:
+ordered = sorted(citations, reverse=True)
+h = 0
+while h &lt; len(ordered) and ordered[h] &gt;= h + 1:
+h += 1
+return h
+446</p></section><section id="page-447"><small>Page 447</small><p>Chapter 16. Sorting
+def h_index_counting(citations: list[int]) -&gt; int:
+n = len(citations)
+if n == 0:
+return 0
+buckets = [0] * (n + 1)
+for c in citations:
+buckets[min(c, n)] += 1
+seen = 0
+for h in range(n,
+-1,
+-1):
+seen += buckets[h]
+if seen &gt;= h:
+return h
+return 0
+Complexity. Sorted version: time O(n log n), space O(n). Counting version: time O(n), space O(n), and
+clamping at n is what bounds the bucket array.
+Edge cases. Empty list; all zeros, answer 0; a single paper with a million citations, answer 1.
+Follow-ups.
+•
+•
+Citations already sorted ascending: binary search for the crossing point in O(log n).
+Streaming citations, answer after each arrival.
+</p><h3 id="p7-sort-colours-in-one-pass-medium-679">P7. Sort colours in one pass — Medium</h3><p>
+Pattern. three-way partition, Dutch national flag
+Frequency. Very common · large-cap tech, systems and infrastructure teams
+Problem. An array contains only the values 0, 1 and 2. Sort it in place, in one pass, using constant extra space.
+Brute force. Call the library sort: O(n log n), one line, and it fails the stated constraint. Counting the three
+values and overwriting is O(n) but takes two passes and is the answer to beat.
+Insight. With exactly three distinct values you can maintain three regions — settled zeros at the front, settled
+twos at the back, ones in the middle — using three pointers. A general sort cannot exploit the tiny value
+range; this does, which is why it beats O(n log n) here.
+Solution.
+def sort_colors(nums: list[int]) -&gt; None:
+low, i, high= 0, 0, len(nums) - 1
+while i &lt;= high:
+if nums[i] == 0:
+nums[low], nums[i] = nums[i], nums[low]
+low += 1
+i += 1
+elif nums[i] == 2:
+nums[i], nums[high] = nums[high], nums[i]
+high-= 1
+else:
+i += 1
+Complexity. Time O(n), space O(1). Each iteration either advances i or shrinks high, so the loop runs at
+most 2n times.
+Edge cases. Empty and single-element arrays; all one colour; the subtle one is that i must not advance after
+a swap with high, because the value pulled in from the back has not been examined yet. Getting that wrong is
+the standard bug.
+447</p></section><section id="page-448"><small>Page 448</small><p>Chapter 16. Sorting
+Follow-ups.
+•
+•
+Generalise to k colours: counting sort in O(n + k).
+This partition is exactly the three-way partition that makes quicksort robust against many duplicate keys.
+</p><h3 id="p8-largest-number-from-concatenated-integers-medium-680">P8. Largest number from concatenated integers — Medium</h3><p>
+Pattern. pairwise comparator
+Frequency. Common · large-cap tech, quantitative and trading firms
+Problem. Given a list of non-negative integers, arrange them so that their concatenation forms the largest
+possible number. Return it as a string.
+Brute force. Try all n! permutations and keep the largest string. Infeasible beyond n = 10.
+Insight. The order is decided pairwise: a should come before b exactly when the string a + b is greater than
+b + a. Sorting by descending numeric value fails on [3, 30], and sorting by string descending fails on [30,
+3]; only the concatenation test is right. It is a valid total order because it is equivalent to comparing the
+infinite repetitions of a and b lexicographically, which is transitive.
+Solution.
+from functools import cmp_to_key
+def largest_number(nums: list[int]) -&gt; str:
+if not nums:
+return &quot;0&quot;
+parts= [str(n) for n in nums]
+def compare(a: str, b: str) -&gt; int:
+if a + b &gt; b + a:
+return -1
+if a + b &lt; b + a:
+return 1
+return 0
+parts.sort(key=cmp_to_key(compare))
+if parts[0] == &quot;0&quot;:
+return &quot;0&quot;
+return &quot;&quot;
+.join(parts)
+Complexity. Time O(n log n * L) where L is the maximum number length, since each comparison
+concatenates strings; space O(n * L). The comparator cost, not the number of comparisons, is what to men‐
+tion.
+Edge cases. All zeros must return &quot;0&quot;, not &quot;000&quot; — this is the check candidates forget. Single element; very
+long numbers that overflow 64-bit integers, which is why the result is a string.
+Follow-ups.
+•
+•
+Why is a key function insufficient here? Because the order is not induced by any per-element value; the
+comparison is genuinely pairwise.
+Smallest number instead: flip the comparator, and strip leading zeros.
+</p><h3 id="p9-implement-merge-sort-medium-681">P9. Implement merge sort — Medium</h3><p>
+Pattern. divide and conquer
+Frequency. Common · large-cap tech, infrastructure and compiler teams
+448</p></section><section id="page-449"><small>Page 449</small><p>Chapter 16. Sorting
+Problem. Sort an integer array using merge sort. Do not call the library sort.
+Brute force. There is none to improve on here; the exercise is whether you write the merge cleanly and
+handle the tails. The merge step recurs in Chapter 23, so write it as a separate function you can reuse.
+Insight. Merging two sorted runs is a two-pointer scan, and taking from the left run on ties is what makes the
+whole sort stable.
+Solution.
+def merge_runs(left: list[int], right: list[int]) -&gt; list[int]:
+out: list[int] = []
+i, j= 0, 0
+while i &lt; len(left) and j &lt; len(right):
+if left[i] &lt;= right[j]: # &lt;= preserves stability
+out.append(left[i])
+i += 1
+else:
+out.append(right[j])
+j += 1
+out.extend(left[i:])
+out.extend(right[j:])
+return out
+def merge_sort(nums: list[int]) -&gt; list[int]:
+if len(nums) &lt;= 1:
+return list(nums)
+mid = len(nums) // 2
+return merge_runs(merge_sort(nums[:mid]), merge_sort(nums[mid:]))
+Complexity. Time O(n log n) in all cases from T(n) = 2T(n/2) + O(n); space O(n) for the buffers plus
+O(log n) recursion depth.
+Edge cases. Empty and single-element arrays terminate the recursion; duplicates are handled by the &lt;=; the
+tail copies are mandatory and forgetting one silently truncates the output.
+Follow-ups.
+•
+Make it in-place over index ranges with one shared scratch buffer, which is what a real implementation
+does.
+•
+•
+Bottom-up iterative merge sort, doubling the run width, which removes the recursion.
+Merge sort a linked list in O(1) extra space beyond recursion — a frequent variant.
+</p><h3 id="three-techniques-that-beat-a-general-sort-682">Three techniques that beat a general sort</h3><p>
+Comparison sorting is the default and it is O(n log n). Three techniques break that bound or dodge it en‐
+tirely, each on a specific precondition. They are worth separating from general sorting because interviewers
+use them as filters: the problem looks like it needs a sort, and the follow-up constraint — O(n) time, or O(1)
+extra space — is there to see whether you recognise that it does not.
+Technique Precondition Time Extra space
+cyclic sort n values from a contiguous range of size about n O(n) O(1)
+counting / bucket sort small known value range, or bucketable distribution O(n + k) O(k)
+quickselect you need one order statistic, not the whole order O(n) average O(1)
+449</p></section><section id="page-450"><small>Page 450</small><p>Chapter 16. Sorting
+</p><h3 id="cyclic-sort-index-as-hash-683">Cyclic sort: index as hash</h3><p>
+Recognition signal, memorise it verbatim: the array holds n values drawn from a known contiguous range,
+almost always 1..n or 0..n-1, possibly with one value missing, duplicated or swapped. When that holds, the
+value is an index. You do not need a hash set to record &quot;I have seen 4&quot; — you record it by putting 4 where 4
+belongs.
+The template places each element by swapping it home:
+def cyclic_sort(nums: list[int]) -&gt; None:
+&quot;&quot;&quot;Sort a permutation of 1..n in place. Duplicates are tolerated.&quot;&quot;&quot;
+i = 0
+n = len(nums)
+while i &lt; n:
+home = nums[i] - 1 # value v belongs at index v - 1
+if 0 &lt;= home &lt; n and nums[home] != nums[i]:
+nums[i], nums[home] = nums[home], nums[i]
+else:
+i += 1
+Two details carry the whole pattern. First, i advances only when no swap happens, so the loop is a while,
+not a for. Second, the guard compares values ( nums[home] != nums[i]), not indices. Comparing home != i
+loops forever on duplicates, because a duplicate can never reach its own slot.
+Interview probe. There is a swap inside the loop. Why is this O(n) and not O(n^2)? Strong answer. Every swap
+sends at least one value to its final index, and a value once home is never moved again. So there are at most n
+swaps in the entire run, plus at most n increments of i. Total work is O(n), amortised over the loop, with O(1)
+extra space.
+3 1 5 4 2 -- i=0 send 3
+home
+5 1 3 4 2 -- i=0 send 5
+home
+2 1 3 4 5 -- i=0 send 2
+home
+1 2 3 4 5 -- i=0 already
+home
+1 2 3 4 5 -- i walks to
+the end
+Figure 16.2 — Cyclic sort: index as hash
+450</p></section><section id="page-451"><small>Page 451</small><p>Chapter 16. Sorting
+Three swaps, then i walks the rest of the array doing nothing.
+Everything the family unlocks is one scan after this sort: the missing number, the duplicate number, all
+missing numbers, all duplicates, the corrupt pair and first missing positive. They are not six problems,
+they are one technique plus six read-out loops. A hash set solves all of them and is a correct first answer, but it
+costs O(n) space and the interviewer will immediately add &quot;now do it in O(1) extra space&quot; — that sentence is
+the tell.
+</p><h3 id="the-negation-marking-variant-684">The negation-marking variant</h3><p>
+When the values are strictly positive and you are allowed to mutate the array, you can mark &quot;value v was
+seen&quot; by negating the element at index v - 1, and read the marks back with a second pass. It is a single pass
+forward plus a single pass back, with no swap loop, so it is shorter to write and easier to get right under
+pressure. Prefer it when you only need presence information — the disappeared numbers, all duplicates. Prefer
+swapping when you need the array actually ordered afterwards, or when the values may be non-positive or
+out of range so that negation would collide with real data. Both destroy the input; if the problem says read-
+only, neither is available.
+</p><h3 id="counting-sort-bucket-sort-radix-sort-685">Counting sort, bucket sort, radix sort</h3><p>
+Recognition signal: the value range k is small and known — ages, ASCII characters, scores 0 to 100, colours
+0 to 2 — or the values are spread over a range you can divide into buckets.
+Counting sort tallies, then converts tallies to end positions, then places from the back:
+def counting_sort(nums: list[int], k: int) -&gt; list[int]:
+&quot;&quot;&quot;Sort values in 0..k-1. Stable.&quot;&quot;&quot;
+if len(nums) &lt;= 1:
+return list(nums)
+count = [0] * k
+for v in nums:
+count[v] += 1
+for v in range(1, k):
+count[v] += count[v- 1] out = [0] * len(nums)
+for v in reversed(nums): count[v] -= 1
+out[count[v]] = v
+return out
+# cumulative: count[v] = end slot of v
+# reverse pass is what makes it stable
+Time O(n + k), space O(k) plus the output. It beats O(n log n) only while k is O(n); sorting three-digit
+values is fine, sorting 32-bit integers with k = 2^32 is not. The cumulative-count placement with the reverse
+pass is what makes it a stable sort — needed the moment you are sorting records by a key rather than bare
+integers. Writing the tally back out ascending is simpler but not stable, so mention which one you wrote.
+Bucket sort generalises it: split the range into n buckets, drop each value into its bucket, sort each bucket,
+concatenate. It is O(n) only when the input is roughly uniform so buckets stay O(1)-sized; adversarial input
+puts everything in one bucket and you are back to the inner sort&#x27;s cost. Bucket sort&#x27;s one genuinely common
+interview appearance is the maximum-gap problem below, where the buckets are chosen so that you never sort
+inside a bucket at all.
+Radix sort is counting sort applied digit by digit from the least significant digit, relying on each pass being
+stable, giving O(d * (n + b)) for d digits in base b. Say that sentence if asked, and move on: I have never
+451</p></section><section id="page-452"><small>Page 452</small><p>Chapter 16. Sorting
+seen a candidate required to implement it, and reaching for it unprompted usually signals you are avoiding the
+actual question.
+</p><h3 id="the-bucket-by-count-idiom-686">The bucket-by-count idiom</h3><p>
+This is the part that pays. To get the top k frequent elements, count frequencies, then bucket by frequency:
+buckets[f] is the list of elements occurring f times. Frequencies are bounded by n, so there are n + 1 buck‐
+ets, and reading them from the high end gives you elements in descending frequency in O(n).
+Approach Time Space Use when
+sort by count O(n log n) O(n) you also need a full ranking
+size- k heap, Chapter 9 O(n log k) O(k) k is small, or the input is a stream
+bucket by count O(n) O(n) all data in memory and k is close to n
+Say both out loud. The heap is the expected answer when k is small or the data streams; buckets win when k
+is large relative to n, and they are the only way to say &quot;linear&quot; honestly.
+</p><h3 id="quickselect-687">Quickselect</h3><p>
+Recognition signal: the kth smallest or largest, with no requirement that anything else end up sorted.
+Derive it from quicksort. Quicksort partitions around a pivot, then recurses into both sides. After a partition
+the pivot sits at its final sorted index p. If p == k you are done; if k &lt; p the answer is in the left part only;
+otherwise the right. Recursing into one side turns T(n) = 2T(n/2) + n into T(n) = T(n/2) + n, which sums
+to 2n: O(n) average, and O(1) extra space if you loop instead of recursing.
+The worst case is O(n^2), when every pivot is extreme — sorted input with a first-element pivot does exactly
+that. The standard mitigation is a random pivot, which makes the bad case a matter of luck rather than input.
+Median-of-medians gives a deterministic O(n) guarantee; state that it exists, state that its constant factor is
+bad enough that nobody uses it, and do not implement it unless explicitly asked.
+The bugs live in the partition, so write it deliberately. Lomuto with a random pivot swapped to the end:
+import random
+def partition(nums: list[int], lo: int, hi: int) -&gt; int:
+&quot;&quot;&quot;Lomuto partition on a random pivot. Returns the pivot&#x27;s final index.&quot;&quot;&quot;
+r = random.randint(lo, hi)
+nums[r], nums[hi] = nums[hi], nums[r]
+pivot= nums[hi]
+store = lo
+for i in range(lo, hi):
+if nums[i] &lt; pivot:
+nums[store], nums[i] = nums[i], nums[store]
+store += 1
+nums[store], nums[hi] = nums[hi], nums[store]
+return store
+Invariant: everything in nums[lo:store] is &lt; pivot, everything in nums[store:i] is &gt;= pivot. The final
+swap puts the pivot at store, which is its sorted position.
+452</p></section><section id="page-453"><small>Page 453</small><p>Chapter 16. Sorting
+Red flag. Candidate writes if nums[i] &lt;= pivot with all-equal input and then claims average O(n). With &lt;=
+every element moves left, the pivot lands at hi, and an array of identical values degrades to O(n^2). Use strict &lt;,
+or three-way partitioning if duplicates are heavy.
+</p><h3 id="choosing-a-selection-strategy-688">Choosing a selection strategy</h3><p>
+Constraint the interviewer emphasised Choose Cost
+need everything ordered full sort O(n log n)
+streaming, or k much smaller than n, input read-only size- k heap O(n log k) time, O(k) space
+one order statistic, array in memory, mutation allowed quickselect O(n) average, O(1) space
+small known value range, or ranking by frequency counting or bucket O(n + k)
+worst-case guarantee demanded, no randomness allowed heap, or median-of-medians O(n log k) / O(n)
+Quickselect mutates and gives no worst-case guarantee. If either matters, the heap is the better engineering
+answer even though it is asymptotically worse — say that trade-off out loud.
+</p><h3 id="problems-689">Problems</h3><p>
+</p><h3 id="p9-missing-number-in-a-range-easy-690">P9. Missing number in a range — Easy</h3><p>
+Pattern. cyclic sort, index as hash
+Frequency. Very common · big tech phone screens, fintech, all levels
+Problem. nums holds n distinct values from 0..n. Return the one that is missing.
+Brute force. Sort and scan, O(n log n); or a hash set, O(n) time and O(n) space.
+Insight. Value equals index here, so place each value at its own index and the one index whose value disagrees
+is the answer.
+Solution.
+def missing_number(nums: list[int]) -&gt; int:
+n = len(nums)
+i = 0
+while i &lt; n:
+home = nums[i] if home &lt; n and nums[home] != nums[i]:
+nums[i], nums[home] = nums[home], nums[i]
+# range is 0..n, so value maps to index directly
+else:
+i += 1
+for i in range(n):
+if nums[i] != i:
+return i
+return n
+Complexity. Time O(n), space O(1). At most n swaps dominate.
+Edge cases. Empty array returns 0. Missing value is n itself, caught by the final return n. Value n never has
+a home index, hence the home &lt; n guard.
+453</p></section><section id="page-454"><small>Page 454</small><p>Chapter 16. Sorting
+Follow-ups.
+•
+•
+•
+Sum formula: n * (n + 1) // 2 - sum(nums). Shorter, but overflows in a fixed-width language.
+XOR of all indices and all values. No overflow, and the one interviewers like best here.
+Two numbers missing: sum and XOR both stop working cleanly; cyclic sort keeps working unchanged.
+</p><h3 id="p10-all-numbers-disappeared-from-an-array-easy-691">P10. All numbers disappeared from an array — Easy</h3><p>
+Pattern. cyclic sort, negation marking
+Frequency. Very common · big tech screens
+Problem. nums has n values in 1..n, some appearing twice and some not at all. Return every value in 1..n
+that does not appear. O(1) extra space, output excluded.
+Brute force. A boolean array of size n, O(n) space.
+Insight. The values are positive and the array is mutable, so the sign bit at index v - 1 is a free &quot;seen&quot; flag.
+Solution.
+def find_disappeared_numbers(nums: list[int]) -&gt; list[int]:
+for v in nums:
+home = abs(v) - 1
+if nums[home] &gt; 0:
+nums[home] = -nums[home]
+return [i + 1 for i, v in enumerate(nums) if v &gt; 0]
+Complexity. Time O(n), space O(1). Two passes.
+Edge cases. Duplicates negate the same slot twice — the &gt; 0 check prevents flipping it back. Always use
+abs(v) when reading a value that may already be marked.
+Follow-ups.
+•
+•
+Restore the array afterwards: one pass taking absolute values.
+Read-only input: you are forced back to O(n) space, and you should say so.
+</p><h3 id="p11-set-mismatch-easy-692">P11. Set mismatch — Easy</h3><p>
+Pattern. cyclic sort, index as hash
+Frequency. Common · big tech screens, data engineering
+Problem. A set 1..n had one value duplicated over another, losing that other. Return the duplicated value
+and the missing one.
+Brute force. Count with a dictionary, O(n) space.
+Insight. After cyclic sorting, exactly one index i is wrong, and it holds both answers: nums[i] is the duplicate
+and i + 1 is the missing value.
+Solution. This is the template from the top of the chapter with a two-value read-out.
+def find_error_nums(nums: list[int]) -&gt; tuple[int, int]:
+cyclic_sort(nums)
+for i, v in enumerate(nums):
+if v != i + 1:
+return v, i + 1
+return -1,
+-1
+454</p></section><section id="page-455"><small>Page 455</small><p>Chapter 16. Sorting
+Complexity. Time O(n), space O(1).
+Edge cases. n == 1 cannot be corrupt. The duplicate lands at the missing value&#x27;s index, never anywhere else.
+Follow-ups.
+•
+•
+Do it arithmetically with the sum and the sum of squares. Correct, and overflow-prone.
+Negation marking gives the duplicate directly and the missing value in the second pass.
+</p><h3 id="p12-find-the-duplicate-number-medium-693">P12. Find the duplicate number — Medium</h3><p>
+Pattern. cyclic sort, or fast and slow pointers
+Frequency. Very common · big tech onsites, systems teams
+Problem. n + 1 values in 1..n, exactly one value repeated any number of times. Return it.
+Brute force. Sort and look for neighbours, O(n log n); or a hash set, O(n) space.
+Insight. Cyclic sort halts when a value&#x27;s home slot already holds that value — that value is the duplicate. If the
+array must stay read-only, treat i -&gt; nums[i] as a linked list: n + 1 slots pointing into 1..n guarantee a
+cycle whose entrance is the duplicate.
+Solution.
+def find_duplicate_cyclic(nums: list[int]) -&gt; int:
+i = 0
+while i &lt; len(nums):
+home = nums[i] - 1
+if nums[i] != i + 1:
+if nums[home] == nums[i]:
+return nums[i]
+nums[i], nums[home] = nums[home], nums[i]
+else:
+i += 1
+return -1
+def find_duplicate_readonly(nums: list[int]) -&gt; int:
+slow = fast = nums[0]
+while True:
+slow = nums[slow]
+fast = nums[nums[fast]]
+if slow == fast:
+break
+slow = nums[0]
+while slow != fast:
+slow = nums[slow]
+fast = nums[fast]
+return slow
+Complexity. Both O(n) time, O(1) space. The cycle version is the expected answer when the statement says
+the array must not be modified — and that clause is usually in the statement, so learn it.
+Edge cases. The duplicate may appear many times. Index 0 is never part of the cycle, which is what makes
+nums[0] a safe start.
+Follow-ups.
+•
+Binary search on the answer, counting values &lt;= mid, in O(n log n) — the fallback if you cannot recall
+Floyd.
+•
+Prove the cycle exists: n + 1 pointers into n targets, pigeonhole.
+455</p></section><section id="page-456"><small>Page 456</small><p>Chapter 16. Sorting
+</p><h3 id="p13-find-all-duplicates-in-an-array-medium-694">P13. Find all duplicates in an array — Medium</h3><p>
+Pattern. cyclic sort, negation marking
+Frequency. Common · big tech screens
+Problem. n values in 1..n, each appearing once or twice. Return all values appearing twice, in O(1) extra
+space.
+Brute force. A counter dictionary, O(n) space.
+Insight. Same marking pass as P10, read out from the other side: a slot already negative when you reach it
+means its index has been visited before.
+Solution.
+def find_all_duplicates(nums: list[int]) -&gt; list[int]:
+out: list[int] = []
+for v in nums:
+home = abs(v) - 1
+if nums[home] &lt; 0:
+out.append(abs(v))
+else:
+nums[home] = -nums[home]
+return out
+Complexity. Time O(n), space O(1) beyond the output.
+Edge cases. Empty input. Forgetting abs on v is the classic bug — the loop variable may itself have been neg‐
+ated.
+Follow-ups.
+•
+•
+The swap-based version, which also leaves the array sorted.
+Values appearing up to three times: negation stops working, cyclic sort still does.
+</p><h3 id="p14-top-k-frequent-elements-medium-695">P14. Top k frequent elements — Medium</h3><p>
+Pattern. bucket by count
+Frequency. Very common · big tech onsites, search and ads teams
+Problem. Given nums and k, return the k most frequent values in any order.
+Brute force. Count, then sort the counts, O(n log n).
+Insight. A frequency is an integer in 1..n, so it can be an array index. Bucket by frequency and walk the
+buckets downward.
+Solution.
+from collections import Counter
+def top_k_frequent(nums: list[int], k: int) -&gt; list[int]:
+if not nums or k &lt;= 0:
+return []
+buckets: list[list[int]] = [[] for
+_
+in range(len(nums) + 1)]
+for value, freq in Counter(nums).items():
+buckets[freq].append(value)
+out: list[int] = []
+for freq in range(len(nums), 0,
+-1):
+for value in buckets[freq]:
+out.append(value)
+456</p></section><section id="page-457"><small>Page 457</small><p>Chapter 16. Sorting
+if len(out) == k:
+return out
+return out
+Complexity. Time O(n), space O(n). Counting dominates; the bucket walk is O(n) total because the buckets
+hold n items at most.
+Edge cases. k equal to the number of distinct values. Ties beyond k — the problem normally guarantees the
+answer is unique; ask if it does not.
+Follow-ups.
+•
+•
+The size- k heap version from Chapter 9, O(n log k) — preferred for streams or tiny k.
+Quickselect on the (value, count) pairs, O(distinct) average.
+</p><h3 id="p15-sort-characters-by-frequency-medium-696">P15. Sort characters by frequency — Medium</h3><p>
+Pattern. bucket by count
+Frequency. Common · big tech screens
+Problem. Reorder a string so equal characters are adjacent and groups appear in decreasing frequency.
+Brute force. Count, sort items by count, join, O(n log n) — accepted, but the follow-up asks for linear.
+Insight. Identical to P14: the bucket index is the frequency, and the emission repeats each character that many
+times.
+Solution.
+from collections import Counter
+def frequency_sort(s: str) -&gt; str:
+if not s:
+return &quot;&quot;
+buckets: list[list[str]] = [[] for
+_
+for ch, freq in Counter(s).items():
+buckets[freq].append(ch)
+parts: list[str] = []
+for freq in range(len(s), 0,
+-1):
+for ch in buckets[freq]:
+parts.append(ch * freq)
+return &quot;&quot;
+.join(parts)
+in range(len(s) + 1)]
+Complexity. Time O(n), space O(n). The alphabet is bounded, so the count map is O(1) in practice.
+Edge cases. Empty string. Mixed case and digits are distinct characters unless stated otherwise.
+Follow-ups.
+•
+•
+Reorganise the string so no two adjacent characters are equal — that one needs a heap, not buckets.
+Stable ordering within a frequency group: insert by first-seen order.
+</p><h3 id="p16-kth-largest-element-in-an-array-medium-697">P16. Kth largest element in an array — Medium</h3><p>
+Pattern. quickselect
+Frequency. Very common · big tech onsites, every level
+Problem. Return the kth largest element of nums — the kth in sorted-descending order, not the kth distinct
+value.
+457</p></section><section id="page-458"><small>Page 458</small><p>Chapter 16. Sorting
+Brute force. Sort descending and index, O(n log n). Perfectly acceptable to state, then improve.
+Insight. The kth largest is the (n - k)th smallest, and one partition tells you which side it is on. Recurse into
+that side only.
+Solution.
+def find_kth_largest(nums: list[int], k: int) -&gt; int:
+if not nums:
+raise ValueError(&quot;empty input&quot;)
+target= len(nums) - k lo, hi = 0, len(nums) - 1
+while lo &lt; hi:
+p = partition(nums, lo, hi) if p == target:
+return nums[p]
+if p &lt; target:
+lo = p + 1
+else:
+hi = p- 1
+return nums[lo]
+# index in ascending order
+# random-pivot Lomuto, defined above
+Complexity. Time O(n) expected, O(n^2) worst case, space O(1) — the loop replaces the recursion, so there
+is no stack.
+Edge cases. k == 1 and k == n. Duplicate-heavy input: strict &lt; in the partition keeps it correct. The input is
+mutated; copy first if the caller cares.
+Follow-ups.
+•
+•
+•
+Why randomise the pivot? Because sorted input plus a fixed pivot is the quadratic case.
+Streaming version: a size- k min-heap, Chapter 9.
+Median-of-medians for a deterministic bound — describe it, do not code it.
+Interview probe. Your quickselect is O(n) on average but O(n^2) in the worst case. Would you ship it in a
+request path? Strong answer. Not without a guard. Random pivots make the quadratic case improbable rather
+than impossible, and an adversary who can choose the input plus a seedable RNG can still force it. In a latency-
+sensitive service I would use a size- k heap for a hard O(n log k) bound, or introselect — quickselect that falls
+back to heapselect after a depth limit, which is what C++ nth_element implementations do.
+</p><h3 id="p17-first-missing-positive-hard-698">P17. First missing positive — Hard</h3><p>
+Pattern. cyclic sort, index as hash
+Frequency. Common · big tech onsites, infrastructure teams
+Problem. An unsorted array of arbitrary integers. Return the smallest positive integer absent from it, in O(n)
+time and O(1) extra space.
+Brute force. Sort and scan, O(n log n); or a hash set of positives and probe 1, 2, 3, ..., O(n) space.
+Insight. The answer is in 1..n+1, always. Anything outside 1..n is irrelevant, so cyclic sort the in-range
+values and ignore the rest.
+Solution.
+def first_missing_positive(nums: list[int]) -&gt; int:
+n = len(nums)
+i = 0
+while i &lt; n:
+458</p></section><section id="page-459"><small>Page 459</small><p>Chapter 16. Sorting
+home = nums[i] - 1
+if 0 &lt;= home &lt; n and nums[home] != nums[i]:
+nums[i], nums[home] = nums[home], nums[i]
+else:
+i += 1
+for i in range(n):
+if nums[i] != i + 1:
+return i + 1
+return n + 1
+Complexity. Time O(n), space O(1).
+Edge cases. Empty array returns 1. All negatives returns 1. A full permutation 1..n returns n + 1. Duplicates
+and huge values are skipped by the range guard.
+Follow-ups.
+•
+•
+Why is the answer bounded by n + 1? Pigeonhole: n slots cannot cover 1..n+1.
+Read-only variant: no known O(n) time and O(1) space solution; say so rather than inventing one.
+This is the hardest member of the family and genuinely hard to derive cold in thirty minutes. Memorise the
+loop body; it is nine lines and it recurs.
+</p><h3 id="p18-maximum-gap-between-successive-elements-hard-699">P18. Maximum gap between successive elements — Hard</h3><p>
+Pattern. bucket sort, pigeonhole
+Frequency. Occasional · big tech onsites, quant and systems teams
+Problem. Return the largest difference between consecutive elements of the sorted form of nums, in linear
+time and linear space. Fewer than two elements gives 0.
+Brute force. Sort and scan adjacent pairs, O(n log n). State it, then say the linear requirement rules it out.
+Insight. With n values spanning lo..hi, the average gap is (hi - lo) / (n - 1). Make that the bucket
+width: by pigeonhole, at least one of the n - 1 interior buckets is empty, so the maximum gap never falls in‐
+side a bucket. Only the maximum of one bucket against the minimum of the next can produce it, so each
+bucket needs to store just those two numbers.
+Solution.
+def maximum_gap(nums: list[int]) -&gt; int:
+n = len(nums)
+if n &lt; 2:
+return 0
+lo, hi = min(nums), max(nums)
+if lo == hi:
+return 0
+width = max(1, (hi- lo) // (n- 1))
+count = (hi- lo) // width + 1
+bucket_min: list[int | None] = [None] * count
+bucket_max: list[int | None] = [None] * count
+for v in nums:
+b = (v- lo) // width
+bucket_min[b] = v if bucket_min[b] is None else min(bucket_min[b], v)
+bucket_max[b] = v if bucket_max[b] is None else max(bucket_max[b], v)
+best = 0
+previous_max= lo
+for b in range(count):
+if bucket_min[b] is None:
+continue
+best = max(best, bucket_min[b] - previous_max)
+459</p></section><section id="page-460"><small>Page 460</small><p>Chapter 16. Sorting
+previous_max= bucket_max[b]
+return best
+Complexity. Time O(n), space O(n). Two linear passes plus a pass over O(n) buckets.
+Edge cases. All values equal returns 0. Two elements returns their difference. width clamped to at least 1 for
+tight ranges.
+Follow-ups.
+•
+•
+Why is a bucket&#x27;s internal spread never the answer? Because it is at most width, and some empty bucket
+forces a gap of more than width.
+Radix sort also gives O(n) here and is a legitimate alternative answer.
+</p><h3 id="p19-wiggle-sort-hard-700">P19. Wiggle sort — Hard</h3><p>
+Pattern. quickselect plus three-way placement
+Frequency. Occasional · big tech onsites, senior loops
+Problem. Reorder nums so that nums[0] &lt; nums[1] &gt; nums[2] &lt; nums[3] ..., strictly. Duplicates are al‐
+lowed in the input; assume a valid arrangement exists.
+Brute force. Sort, split into a lower and an upper half, and interleave them taking each half from its high end
+— O(n log n) time, O(n) space. Taking from the high end is what keeps equal medians apart. This is the
+answer most interviewers accept; offer it first, then say you can do the selection in linear time.
+Insight. You never need the halves sorted, only split at the median. Quickselect finds the median in O(n), and
+a three-way partition over a virtual index map that visits odd positions first and then even ones writes the
+greater half into the peaks in one pass.
+Solution.
+def wiggle_sort(nums: list[int]) -&gt; None:
+n = len(nums)
+if n &lt; 2:
+return
+median = find_kth_largest(nums[:], (n + 1) // 2) # quickselect from P16
+def slot(i: int) -&gt; int:
+return (1 + 2 * i) % (n | 1) # 1, 3, 5, ... then 0, 2, 4, ...
+i, j, k = 0, 0, n- 1
+while j &lt;= k:
+if nums[slot(j)] &gt; median:
+nums[slot(i)], nums[slot(j)] = nums[slot(j)], nums[slot(i)]
+i += 1
+j += 1
+elif nums[slot(j)] &lt; median:
+nums[slot(j)], nums[slot(k)] = nums[slot(k)], nums[slot(j)]
+k -= 1
+else:
+j += 1
+Complexity. Time O(n) expected, space O(1) if you select in place. The quickselect dominates.
+Edge cases. Length 0 or 1 is already valid. Many copies of the median is exactly the case the virtual index map
+handles — it drives equal values as far apart as the layout allows. If more than half the values are equal, no
+valid arrangement exists.
+460</p></section><section id="page-461"><small>Page 461</small><p>Chapter 16. Sorting
+Follow-ups.
+•
+•
+Why n | 1? It forces an odd modulus so the map is a bijection over all indices for both parities of n.
+The easier variant, nums[0] &lt;= nums[1] &gt;= nums[2] ..., needs neither selection nor sorting: one pass
+swapping any adjacent pair that violates the required direction.
+Red flag. Candidate sorts and then interleaves the halves front-to-back instead of from the high end. It passes on
+distinct values and fails on input like four 1s and four 2s, where equal medians land adjacent. Always test a
+duplicate-heavy case before declaring done.
+</p><h3 id="questions-interviewers-actually-ask-701">Questions interviewers actually ask</h3><p>
+Q. When do I choose cyclic sort over a hash set?
+Use a hash set for the first pass of the conversation — it is correct and instant to write. Switch to cyclic sort the
+moment the constraint is O(1) extra space, which is the standard follow-up on this whole family. The precon‐
+dition is that the values form a near-permutation of a contiguous range and the array is mutable.
+Q. Why compare values rather than indices in the cyclic-sort guard?
+Because duplicates exist. nums[home] != nums[i] stops when the home slot already holds the same value,
+which is exactly the duplicate detection you want. home != i never becomes true for a duplicate, and the loop
+spins forever.
+Q. Is counting sort ever slower than quicksort in practice?
+Yes, whenever k is large relative to n. Allocating and scanning a million-entry count array to sort a thousand
+values is slower and uses far more memory than an O(n log n) sort. The rule of thumb is k = O(n).
+Q. Can quickselect be made worst-case linear?
+Yes, with median-of-medians pivot selection, giving a deterministic O(n). Its constant factor is poor enough
+that production code uses introselect instead — quickselect with a recursion-depth limit that falls back to
+heapselect. Name both, implement neither unless asked.
+Q. Bucket-by-count or a heap for top k?
+Buckets when everything is in memory and k may be large: O(n) time, O(n) space. A heap when the data
+arrives as a stream or k is much smaller than n: O(n log k) time, O(k) space. Chapter 9 covers the heap
+form; the frequency counting step is identical in both.
+Q. What do I do if the interviewer says the array is read-only?
+Say it out loud, because it eliminates cyclic sort, negation marking and quickselect in one stroke. What
+remains is fast and slow pointers for the duplicate-number problem, binary search on the answer for counting-
+style questions, or accepting O(n) extra space.
+</p><h3 id="chapter-16-checklist-702">Chapter 16 checklist</h3><p>
+•
+•
+•
+Cyclic sort signal: n values from a contiguous range of about size n — value equals index, so place by
+swapping.
+The cyclic-sort loop is a while, advances i only when no swap occurs, and guards on values not indices.
+It is O(n) because each swap places one value permanently; at most n swaps happen in total.
+461</p></section><section id="page-462"><small>Page 462</small><p>•
+•
+•
+•
+•
+•
+•
+•
+•
+Chapter 16. Sorting
+One template answers the missing number, all missing numbers, the duplicate, all duplicates, set mismatch
+and first missing positive.
+Negation marking replaces swapping when values are positive, the array is mutable, and you only need
+presence.
+First missing positive: range-guard the swap, answer is bounded by n + 1. Memorise it.
+Read-only duplicate number is fast and slow pointers on i -&gt; nums[i], not cyclic sort.
+Counting sort is O(n + k) and stable only with cumulative counts plus a reverse placement pass.
+Bucket by frequency for top k frequent and frequency-sorted strings: O(n), versus O(n log k) for the
+heap.
+Maximum gap uses average-gap-width buckets plus pigeonhole; only cross-bucket gaps can win.
+Quickselect is quicksort recursing one side: O(n) average, O(n^2) worst, O(1) space, random pivot, strict
+&lt; in the partition.
+Pick full sort, heap, quickselect or counting from the constraint the interviewer stressed, and say why you
+rejected the others.
+462</p></section><footer><a href="../chapter-15-prefix-sums-and-difference-arrays/">← Previous chapter</a><a href="../chapter-17-intervals-and-sweep-line/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

@@ -1,0 +1,1255 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 30. Booking and High-Contention Inventory</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 30. Booking and High-Contention Inventory</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=830">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#s34-design-a-high-contention-ticket-booking-system-985">S34. Design a high-contention ticket booking system</a><a href="#requirements-986">Requirements</a><a href="#scale-estimates-987">Scale estimates</a><a href="#api-988">API</a><a href="#data-model-989">Data model</a><a href="#high-level-design-990">High-level design</a><a href="#deep-dives-991">Deep dives</a><a href="#deep-dive-1-the-virtual-waiting-room-992">Deep dive 1: the virtual waiting room</a><a href="#deep-dive-2-seat-holds-atomic-transitions-and-release-993">Deep dive 2: seat holds, atomic transitions and release</a><a href="#deep-dive-3-bots-scalpers-and-per-identity-limits-994">Deep dive 3: bots, scalpers and per-identity limits</a><a href="#failure-modes-and-bottlenecks-995">Failure modes and bottlenecks</a><a href="#trade-offs-996">Trade-offs</a><a href="#follow-ups-they-ask-997">Follow-ups they ask</a><a href="#s35-design-hotel-or-stay-booking-998">S35. Design hotel or stay booking</a><a href="#requirements-999">Requirements</a><a href="#scale-estimates-1000">Scale estimates</a><a href="#api-1001">API</a><a href="#data-model-1002">Data model</a><a href="#high-level-design-1003">High-level design</a><a href="#deep-dive-the-date-range-availability-model-1004">Deep dive: the date-range availability model</a><a href="#deep-dive-approximate-search-and-the-two-re-validations-1005">Deep dive: approximate search and the two re-validations</a><a href="#deep-dive-channel-manager-synchronisation-1006">Deep dive: channel-manager synchronisation</a><a href="#failure-modes-and-bottlenecks-1007">Failure modes and bottlenecks</a><a href="#trade-offs-1008">Trade-offs</a><a href="#follow-ups-they-ask-1009">Follow-ups they ask</a><a href="#s36-design-a-scheduling-service-1010">S36. Design a scheduling service</a><a href="#requirements-1011">Requirements</a><a href="#scale-estimates-1012">Scale estimates</a><a href="#api-1013">API</a><a href="#data-model-1014">Data model</a><a href="#high-level-design-1015">High-level design</a><a href="#deep-dive-computing-free-slots-1016">Deep dive: computing free slots</a><a href="#deep-dive-the-staleness-window-and-the-booking-write-1017">Deep dive: the staleness window, and the booking write</a><a href="#time-zones-and-daylight-saving-1018">Time zones and daylight saving</a><a href="#failure-modes-and-bottlenecks-1019">Failure modes and bottlenecks</a><a href="#trade-offs-1020">Trade-offs</a><a href="#follow-ups-they-ask-1021">Follow-ups they ask</a><a href="#s37-design-an-airline-reservation-system-1022">S37. Design an airline reservation system</a><a href="#requirements-1023">Requirements</a><a href="#scale-estimates-1024">Scale estimates</a><a href="#data-model-1025">Data model</a><a href="#high-level-design-1026">High-level design</a><a href="#deep-dive-two-inventories-over-the-same-seats-1027">Deep dive: two inventories over the same seats</a><a href="#deep-dive-one-reservation-two-carriers-1028">Deep dive: one reservation, two carriers</a><a href="#trade-offs-1029">Trade-offs</a><a href="#follow-ups-they-ask-1030">Follow-ups they ask</a><a href="#s38-design-restaurant-reservation-1031">S38. Design restaurant reservation</a><a href="#trade-offs-1032">Trade-offs</a><a href="#how-to-design-any-reservation-system-1033">How to design any reservation system</a><a href="#hold-then-confirm-stated-generally-1034">Hold-then-confirm, stated generally</a><a href="#where-the-source-of-truth-lives-1035">Where the source of truth lives</a><a href="#contention-level-to-mechanism-1036">Contention level to mechanism</a></nav></details></aside><article><section id="page-830"><small>Page 830</small><p>Chapter 30. Booking and High-Contention Inventory
+Chapter 30. Booking and High-Contention
+Inventory
+Booking systems look like CRUD until you notice that two people want the same row at the same millisecond,
+and that the row is a specific seat rather than a count. This chapter takes the extreme case first.
+</p><h3 id="s34-design-a-high-contention-ticket-booking-system-985">S34. Design a high-contention ticket booking system</h3><p>
+Asked at. Ticketing and events, travel and hospitality, large e-commerce, payments · Common
+What they are really testing. Whether you recognise that the load shape — months of near-zero traffic, then
+a million people in one second — is an admission-control problem before it is a database problem, and
+whether you can make a seat-level atomic transition safe without pretending that a transaction will save you.
+</p><h3 id="requirements-986">Requirements</h3><p>
+Functional.
+1.
+2.
+Browse events: search by artist, city and date; see an event page with price tiers and a section map. This
+path is read-only and heavily cacheable.
+Select specific seats: the user opens a section, sees the per-seat availability map, and picks seat identities —
+row H seat 14 — not &quot;two tickets&quot;.
+3.
+Hold selected seats exclusively for a short window while the user completes checkout, with a visible count‐
+down.
+4.
+5.
+6.
+Purchase: charge the card, issue the tickets, and make the seats permanently unavailable exactly once.
+Enforce per-identity purchase limits across the whole event, not per order.
+Under overload, admit a controlled rate of users into the selection and checkout flow and tell everyone
+else, honestly, where they stand.
+Seat-level rather than quantity-level granularity is the requirement that makes this hard. If inventory were a
+counter, DECR on one key with 57,000 available units would end the design discussion in five minutes.
+Because the unit is an identity, there is no aggregate to decrement: contention concentrates on the few
+hundred seats everybody wants, and every one of those seats is its own tiny consensus problem.
+Non-functional. Correctness beats availability on the seat state: a seat sold twice is a legal and reputational
+incident, a seat that is briefly unbuyable is an annoyance. So seat transitions must be linearizable per event;
+everything else — search, section counts, the &quot;12,000 people ahead of you&quot; number — is eventually consistent
+and may be seconds stale. Availability target 99.95% monthly overall, but the on-sale minute is what gets
+measured: 99.9% of admitted users must get a p99 under 300 ms on hold attempts. Order records are durable
+with no data loss tolerance. Scale: 300 events on sale concurrently on a Friday morning, one of them with a
+million shoppers.
+Out of scope. Ticket delivery and rotating barcodes, venue access control, tax and fee calculation, the seat-
+map authoring tools, fraud chargeback handling. Resale and dynamic pricing are follow-ups at the end. I
+would confirm this split with the interviewer before drawing anything.
+830</p></section><section id="page-831"><small>Page 831</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="scale-estimates-987">Scale estimates</h3><p>
+One arena on-sale, all assumptions stated.
+Quantity Assumption Result
+Sellable seats 60,000-seat arena, 5% held for artist, venue and production 57,000 seats
+Shoppers 1.2M pre-registered fans, 85% arrive within 2 minutes of on-sale 1.0M shoppers
+Orders available 2.5 seats per order average 22,800 orders
+Contention ratio 1.0M shoppers over 57,000 seats 17 shoppers per seat, 44 per order
+Arrival peak half the shoppers arrive in the first 10 seconds 50,000 arrivals per second
+Naive seat-map load 1.0M shoppers polling one 6 KB section map every 2 s 500k QPS, 3.0 GB/s
+Admitted concurrency load test says selection plus checkout holds up to this 10,000 concurrent
+Session length 180 s from admission to purchase or abandonment s
+Admission rate Little&#x27;s law, 55 users per second
+Order rate 55 per s at 40% conversion 22 orders per second
+Sell-out time 22,800 orders at 22 per second 1,036 s, about 17 minutes
+Seat state size 64 B per seat times 57,000 3.6 MB per event
+All live events 300 concurrent on-sales at 3.6 MB 1.1 GB of seat state
+Durable order data 22,800 orders at 1 KB plus 57,000 items at 200 B 34 MB per event
+Three numbers decide the architecture. 44 shoppers per order sold means at least 97.7% of requests must
+end in a refusal, so refusing must be cheap, fast and polite — a refusal that costs a database round trip and a
+spinner is 44 times more expensive than a success. 50,000 arrivals per second against a purchase flow that
+survives 10,000 concurrent sessions is a 5x-to-500x overload depending on how long you let people linger,
+which is not something autoscaling fixes in the ten seconds you have. And 22 orders per second is the punch‐
+line: the thing you are actually building handles twenty-two writes a second. All the engineering is in keeping
+the other 999,978 requests away from it.
+Rule of thumb. When peak demand exceeds serviceable supply by more than about 5x, stop tuning the serving
+path and start controlling the entry. Below 5x, queue and shed. Above it, the queue is the product.
+</p><h3 id="api-988">API</h3><p>
+GET /v1/events?q=&amp;city=&amp;from=&amp;to= GET /v1/events/{eid}/sections GET /v1/events/{eid}/sections/{sid}/seats -&gt; event summaries, CDN cached 60 s
+-&gt; [{section_id, price, available_count}] 5 s TTL
+-&gt; bitmap of seat states, 2 s TTL
+POST /v1/events/{eid}/queue GET /v1/events/{eid}/queue/now-serving {fan_id, attestation} -&gt; {ticket_no, queue_jwt}
+-&gt; {served_upto, rate, sale_state} CDN 5 s TTL
+POST /v1/events/{eid}/holds {admission_jwt, seat_ids[], idempotency_key}
+-&gt; 201 {hold_id, expires_at} | 409 {taken[], sugges‐
+ted[]}
+POST /v1/holds/{hold_id}/purchase DELETE /v1/holds/{hold_id} -&gt; 204
+{payment_token, idempotency_key} -&gt; {order_id, state}
+831</p></section><section id="page-832"><small>Page 832</small><p>Chapter 30. Booking and High-Contention Inventory
+POST /holds is the only high-contention write. It takes a set of seats and is all-or-nothing: a partial hold of
+three seats out of four is useless to a family, and returning partial success doubles the state you have to un‐
+wind.
+</p><h3 id="data-model-989">Data model</h3><p>
+•
+events(event_id PK, venue_id, onsale_at, sale_state, admission_rate) — small, cached every‐
+where.
+•
+•
+•
+•
+seats(event_id, seat_id, section, row, num, price_tier, state) — partition key event_id, be‐
+cause every hold, every read and every reconciliation is scoped to one event, and an event never needs a
+cross-partition transaction. Roughly 60k rows per partition, which is small.
+orders(order_id PK, event_id, fan_id, state, amount, created_at) — partition by order_id hash
+for write spread, secondary index on fan_id for &quot;my tickets&quot;.
+order_items(order_id, event_id, seat_id, price) with a unique index on (event_id, seat_id)
+over non-cancelled rows. This index is the last line of defence: if every layer above it fails, the second sale
+of seat H14 gets a constraint violation instead of a court case.
+fan_event_purchases(fan_id, event_id, seats_bought) — the per-identity limit ledger.
+The hot seat state does not live in Postgres during the sale. It lives in a per-event in-memory seat map,
+described below, and Postgres is the ledger of record that the seat map is reconciled against.
+</p><h3 id="high-level-design-990">High-level design</h3><p>
+Start with the simplest thing: one API service, one Postgres, SELECT ... FOR UPDATE on the seat rows inside
+the checkout transaction. This is correct, and it is the right answer for a cinema with 200 seats and 400
+shoppers. It breaks at this scale in a specific way, so build up from it.
+832</p></section><section id="page-833"><small>Page 833</small><p>Fans
+CDN and edge API gateway with token
+check
+Waiting room and token
+dispenser
+Order service
+Postgres orders ledger Payment gateway Seat map read API
+Seat service
+Reconciler and expiry
+sweeper
+Redis seat map sharded
+by event
+Figure 30.1 — High-level design
+833
+Kafka sale events</p></section><section id="page-834"><small>Page 834</small><p>Chapter 30. Booking and High-Contention Inventory
+One read. A fan opens the event page. Search results and the static section geometry come from the CDN. Per-
+section availability counts come from the read API with a 5-second TTL — 200 sections at 20 bytes is a 4 KB
+response. Opening a section fetches a per-seat bitmap for that section only, about 300 seats in 6 KB, with a 2-
+second TTL. The seat map the fan sees is advisory. The hold attempt is authoritative.
+One write. The fan is admitted, picks four seats and posts a hold. The gateway validates the admission token,
+the seat service runs one atomic compare-and-set over those four seat fields in the event&#x27;s Redis hash, and
+returns a hold_id with a 120-second expiry. The fan enters card details, the client extends the hold once to
+300 seconds, and posts the purchase. The order service writes an order row in state PENDING with the seat ids,
+authorises the card using hold_id as the idempotency key, flips the order to PAID, then compare-and-sets the
+seats from HELD by hold_id to SOLD. Kafka carries the sale event to the read model, email, and analytics.
+</p><h3 id="deep-dives-991">Deep dives</h3><p>
+</p><h3 id="deep-dive-1-the-virtual-waiting-room-992">Deep dive 1: the virtual waiting room</h3><p>
+This is the answer the interviewer is waiting for, and the part most candidates hand-wave. A waiting room is
+not a nicer error page: it is a device that converts an unservable spike into a stream at a rate you choose.
+Mechanics without a queue data structure. The naive implementation puts a million entries in a sorted set
+and pops from the head. You do not need it. On arrival, INCR queue:{eid} returns a monotonic ticket number
+. Sign {eid, n, fan_id, joined_at} into a JWT and hand it to the client; store nothing per user. A token
+dispenser — one leader per event, elected via the coordination service from Chapter 9 — advances a single
+integer served_upto at the admission rate and publishes it. The client polls now-serving, computes position
+= n - served_upto, and when n &lt;= served_upto it exchanges the queue JWT for an admission token: a
+second JWT, 15-minute expiry, bound to fan_id, single-use via a nonce recorded in Redis so a screenshot of
+somebody else&#x27;s token buys nothing.
+The polling arithmetic is why this shape wins. One million clients polling every 10 seconds is 100,000 RPS, but
+the object is 40 bytes and identical for everyone, so a 5-second CDN TTL collapses it to one origin fetch per
+POP per 5 seconds — around 20 RPS at the origin across 100 POPs. Compare that with 500,000 QPS and 3
+GB/s if those same users were inside the seat map. The waiting room removes four orders of magnitude of
+load, and the entire waiting-room page is static.
+Deriving the rate rather than guessing it. The admission rate is not a taste decision. Measure the concur‐
+rency the downstream flow sustains at your p99 target — 10,000 sessions here — measure the mean session
+residence time from a rehearsal, and set . At $L = 10{,}000$ and s that is 55 admissions
+per second. Then make it a closed loop: the dispenser reads seat-service p99 latency, checkout error rate and
+payment-gateway latency every second, and applies additive-increase, multiplicative-decrease — plus 2 per
+second while healthy, halve on p99 above 300 ms. This is the token bucket from Chapter 8 with the refill rate
+under feedback control. Publish sale_state alongside so that when 57,000 seats are gone the dispenser stops
+and 950,000 people are told &quot;sold out&quot; rather than admitted into an empty room, which is where the
+reputational damage actually happens.
+Fairness policy. Strict arrival-order FIFO is what users expect and what you can explain, but at millisecond
+resolution it rewards whoever has the shortest path to your edge and a script that fires before a human can
+move a mouse. The alternative, and what Ticketmaster&#x27;s Smart Queue and most verified-fan on-sales actually
+do, is a lottery: everyone who joins between min and min gets a random draw, order fixed once at
+min. Latency advantage disappears; so does the incentive to hammer at the exact instant, which flattens
+the 50,000-per-second arrival spike into a 12-minute join window. The cost is that you must tell people clearly
+that arriving early does not help, or every support channel will melt.
+834</p></section><section id="page-835"><small>Page 835</small><p>Chapter 30. Booking and High-Contention Inventory
+Interview probe. Your waiting room admits 55 users per second. A million people are waiting. What do you tell
+the person at position 900,000?
+Strong answer. The truth, computed: 57,000 seats at 22 orders per second sell out in about 17 minutes, so
+anyone beyond roughly position 60,000 will not get a seat. I show an estimated wait derived from served_upto
+and the measured rate, and when the dispenser sees inventory exhausted it flips sale_state to sold_out and
+every waiting client converts to a &quot;join the waitlist&quot; page. Holding 900,000 people in a queue for a sale that is
+already over is the worst outcome: it burns their time and my capacity for zero revenue.
+Red flag. Candidate says the queue will &quot;drain eventually&quot; and never checks it against the 17-minute sell-out
+number, or shows a spinner with no position at all.
+</p><h3 id="deep-dive-2-seat-holds-atomic-transitions-and-release-993">Deep dive 2: seat holds, atomic transitions and release</h3><p>
+A seat is a four-state machine, and the only interesting edge is the one two people race for.
+AVAILABLE HELD with hold id and
+expires at
+SOLD
+BLOCKED for comps and
+production
+Figure 30.2 — Deep dives
+AVAILABLE -&gt; HELD is a successful hold, HELD -&gt; AVAILABLE is release, expiry or a failed purchase, HELD -&gt;
+SOLD is a confirmed payment, and SOLD is terminal in the sale — a refund creates a new inventory event
+rather than reversing this edge, because a refunded seat may need to re-enter at a different price.
+Why in-memory compare-and-set beats a row lock here. Store the seat map as one Redis hash per event,
+field per seat, value state|holder|expires_at|version, 64 bytes each — 3.6 MB per event, 1.1 GB across
+300 live events, sharded by event_id so a multi-seat hold never crosses slots. The hold is one Lua script: read
+the four fields, verify all four are available or are expired holds, write all four, return the winner or the list of
+conflicts. Redis executes it single-threaded and atomically. Cost is 15–30 µs of server time, so one node does
+30k–60k of these per second, and a loser learns it lost in one round trip, about 1 ms.
+Now the Postgres version, honestly. SELECT ... FOR UPDATE on four seat rows inside a transaction is also
+correct. The problem is not throughput in aggregate, it is throughput per contended row: the lock is held for
+the transaction duration, roughly 3–5 ms with commit and network, so one hot seat serialises at 200–330
+attempts per second, and every loser blocks rather than failing. With 10,000 admitted users converging on the
+500 best seats, waiters pile up, the connection pool of 500 is exhausted in under a second, and the whole API
+— including the read path and the order writes — stalls behind seat contention. FOR UPDATE NOWAIT or SKIP
+LOCKED fixes the blocking and is a perfectly defensible answer at 10x lower contention; I would say so out
+loud. What it does not fix is that I have put my most bursty, most abusive workload on the same box as my
+payment ledger. Keeping them separate — hot state in Redis, money in Postgres — is worth more than the mi‐
+croseconds.
+Choosing the hold TTL, with arithmetic. A hold is inventory taken off the market. If a fraction of holds are
+abandoned and each abandoned hold lasts seconds, then each sold seat wastes seconds of
+availability. At and s that is 900 wasted seconds per seat, which stretches a 17-minute sale into
+something like half an hour of false &quot;sold out&quot; screens while people who would buy see nothing. At s it
+is 180 s. So: 120-second hold for seat selection, one extension to 300 seconds granted when card entry begins,
+835</p></section><section id="page-836"><small>Page 836</small><p>Chapter 30. Booking and High-Contention Inventory
+hard cap at one extension. The hold must outlive the payment authorisation — a 3-second auth against a 300-
+second remaining hold is comfortable — and the extension must happen before the charge, never after.
+Expiry is lazy, not swept. Never make a background job the source of truth for expiry: if it dies you silently
+lose inventory. Every read and every CAS treats HELD with expires_at &lt; now as available, so correctness
+needs no timer at all. The sweeper exists only to keep the cached section counts and the read model honest,
+and to emit metrics. Redis 7.4 hash-field TTLs can do some of this natively, but explicit expires_at is easier to
+reason about and lets the reconciler see what expired.
+Reconciling the seat map with the durable order. Two stores, so there is a window. The sequence is: write
+orders row PENDING with the seat ids and hold_id; authorise the card with hold_id as the idempotency key
+(Chapter 12); commit PAID; CAS seats HELD by hold_id -&gt; SOLD. Order the steps so the failure you are left
+with is always the recoverable one. If the process dies before the CAS, you have a paid order and seats that
+will expire back to available — the reconciler, driven off the Kafka sale stream and a 30-second sweep of PAID
+orders younger than 15 minutes whose seats are not SOLD, re-applies the CAS idempotently. If that CAS fails
+because the seat has since been sold to someone else, the unique index on (event_id, seat_id) blocks the
+second order_items insert, and the resolution is policy, not code: the earlier PAID order keeps the seat, the
+later one is refunded automatically within minutes and offered comparable or upgraded seats. Budget for a
+handful of these per major on-sale and automate the apology.
+The rule is that Postgres is the ledger and Redis is a cache with teeth. If they disagree, the ledger wins, and the
+seat map can be rebuilt from order_items plus live holds in about a second for 57,000 seats.
+Interview probe. Redis loses its primary 4 minutes into the sale and the replica is 1 second behind. What now?
+Strong answer. One second of lost holds means seats that Redis now thinks are available but that someone is
+checking out, so double-sell risk. I flip the dispenser to zero admissions, which freezes new entrants but does not
+touch users mid-checkout, rebuild the seat map from order_items plus PENDING orders in the ledger, then re‐
+sume. A 60-to-90-second pause with an honest banner is vastly cheaper than reselling occupied seats. AOF with
+everysec bounds the loss; the unique index catches whatever slips through.
+Red flag. Candidate reaches for a distributed lock across Redis nodes to make the seat map safe. Locking does
+not fix lost writes, and a lock service in the hot path adds a second thing that can fail at 50,000 arrivals per
+second.
+</p><h3 id="deep-dive-3-bots-scalpers-and-per-identity-limits-994">Deep dive 3: bots, scalpers and per-identity limits</h3><p>
+Treat the purchase limit as a functional requirement with a number, not as an anti-abuse nice-to-have. The
+venue contract usually specifies it, the US BOTS Act makes circumventing it unlawful, and the business metric
+for an on-sale is unique fans served, not tickets moved. If a broker farm with 5,000 accounts takes 20% of a
+57,000-seat house, you served 20% fewer real fans and you will read about it.
+Enforce at three points, cheapest first:
+Point Check Mechanism Why here
+Queue
+join
+one ticket number per
+verified fan per event
+pre-registration code, SETNX fan:{eid}:{fan_id} keeps 5,000 bot accounts from
+becoming 5,000 queue positions
+Hold at most 8 seats held
+concurrently per fan
+counter in the same Lua script as the CAS stops inventory denial by mass-
+holding
+Pur‐
+chase
+cumulative seats per
+fan per event across or‐
+ders
+INCRBY pre-check plus conditional update on
+fan_event_purchases inside the order transaction
+Redis can lose the counter, so the
+ledger re-validates before the
+charge
+836</p></section><section id="page-837"><small>Page 837</small><p>Chapter 30. Booking and High-Contention Inventory
+The Redis counter is the fast reject and the SQL update is the truth; only doing the fast one means a failover
+resets everybody&#x27;s limit mid-sale. Cluster identities offline on shared payment instrument, device fingerprint
+and shipping address — payment instrument is the highest-signal and cheapest edge to enforce, because a
+broker can mint email addresses for free but not cards. Put a CAPTCHA or proof-of-work at queue join only,
+once per session, never per request: at 50,000 arrivals per second a per-request challenge is its own outage.
+Residential-proxy detection and behavioural scoring are a dedicated abuse-team problem; name them, say
+they are an arms race, and do not spend interview time there.
+In practice. Verified-fan pre-registration is the single most effective control shipped in this space, and it works
+mostly because it moves identity verification days earlier — out of the one second when you have no capacity to
+do anything clever.
+</p><h3 id="failure-modes-and-bottlenecks-995">Failure modes and bottlenecks</h3><p>
+•
+•
+•
+•
+•
+Payment gateway is the first hard ceiling. 22 authorisations per second is comfortable against a 500-per-
+second contract, but at 3 seconds per call that is 66 in flight, so the order service must be async and must
+have a circuit breaker: on gateway p99 above 5 s, switch to authorise-later with the hold extended, or
+halve the admission rate. Do not let 10,000 sessions queue on a third party.
+A hold that is never released. With lazy expiry this cannot lose inventory permanently, but a bug in the
+expiry comparison can. Alarm on the invariant available + held + sold + blocked = total per event
+every 10 seconds, and on any seat HELD with expires_at more than 60 seconds in the past.
+The same seat sold twice. Detected by the unique index, resolved by earliest- PAID-wins plus automatic
+refund and upgrade offer. Track it as an SLO with an error budget; a few per big on-sale is survivable, a
+percentage point is not.
+Read path stampede. When a large block is released mid-sale, every cached section map expires at once.
+Use the request coalescing and jittered TTLs from Chapter 7; a 5-second stale count is invisible to users
+because the hold attempt gives them the authoritative answer.
+Waiting room is a single point of failure by design. If the dispenser leader dies, clients keep the last
+served_upto from the CDN and stop advancing — the sale pauses rather than floods, which is the correct
+failure direction. Re-elect in under 5 seconds and never let a new leader move served_upto backwards.
+Calibration: a mid-level candidate names a queue. A senior candidate derives the admission rate from
+downstream capacity and handles hold expiry correctly. A staff candidate talks about the ledger, the unique
+index, the fairness policy and the abuse economics, and says which failure they would accept.
+837</p></section><section id="page-838"><small>Page 838</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="trade-offs-996">Trade-offs</h3><p>
+Decision Chose Gave up Would choose otherwise when
+Overload
+strategy
+virtual waiting room with
+controlled admission
+simplicity, and users
+who hate queues
+peak is under 5x capacity — then plain load
+shedding with retry-after
+Seat state
+store
+Redis hash per event with
+Lua CAS
+one store to operate,
+and durability of holds
+contention is low, or the team has no Redis
+operational muscle — use SELECT FOR UPDATE SKIP
+LOCKED
+Hold TTL 120 s with one extension to
+300 s
+relaxed checkout for
+slow users
+inventory is abundant, or checkout involves manual
+steps
+Queue order‐
+ing
+randomised draw across a
+join window
+the FIFO fairness users
+intuitively expect
+regulator or client demands demonstrable arrival or‐
+der
+Seat map
+freshness
+cached, up to 5 s stale some wasted hold at‐
+tempts on taken seats
+small venues, where per-seat push over a websocket
+is affordable
+Consistency
+stance
+linearizable per event seat
+state, eventual elsewhere
+cross-event global in‐
+ventory views
+inventory is genuinely shared across events, as with
+festival passes
+</p><h3 id="follow-ups-they-ask-997">Follow-ups they ask</h3><p>
+•
+•
+•
+•
+•
+Best-available instead of picking a seat. Much easier: precompute a per-section priority list of contiguous
+seat runs by quality score, then have the Lua script walk the list and CAS the first run of size it can win.
+One round trip, no user think-time, so no abandonment waste and no contention on a single hot seat. If
+you can steer 80% of buyers here, effective throughput roughly doubles — which is exactly why real
+systems default to it and make seat picking the opt-in path.
+Dynamic pricing. Price becomes a function of a section&#x27;s remaining inventory and sell-through rate,
+recomputed every 30–60 seconds and cached with the section map. The hard requirement is that the price
+quoted at hold time is the price charged: capture the price into the hold and the PENDING order, and never
+re-price a live hold. Interviewers probe this as a fairness and trust question, not a maths question.
+Resale. A resale listing is a SOLD seat re-entering as AVAILABLE with a different owner and price, which is
+why HELD -&gt; SOLD is terminal and the ledger is append-only. The new problems are escrow of funds until
+the barcode transfers, and preventing a seller from listing a seat they have already transferred — solve with
+a conditional state transition on the ticket, not on the seat.
+A tour on-sale, 40 dates at once. Shard the seat maps by event_id so events do not contend, but share
+one queue across the tour if fans are choosing between dates, otherwise a fan joins 40 queues and your
+admission maths is meaningless.
+Why not just make the queue the whole system? Because the queue only shapes arrival. A user admitted
+at second 300 still races 9,999 others for the same front-row block, so you need both the admission control
+and the atomic transition. Candidates who offer one and not the other get exactly half the credit.
+</p><h3 id="s35-design-hotel-or-stay-booking-998">S35. Design hotel or stay booking</h3><p>
+Asked at. Travel marketplaces and OTAs, large e-commerce, property-tech startups · Common
+What they are really testing. Whether you can reason about inventory whose unit is an interval rather than a
+point. A seat is either taken or not; five nights in a room is a conjunction of five independent facts that must
+all hold at the same instant. Candidates who model this as &quot;one row per booking&quot; and then hand-write overlap
+checks in application code get found out in the first follow-up.
+838</p></section><section id="page-839"><small>Page 839</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="requirements-999">Requirements</h3><p>
+Functional.
+1.
+Search stays by map bounds or place, check-in and check-out dates, guest count, and filters such as price,
+2.
+3.
+4.
+5.
+6.
+rating and amenities.
+Listing detail with a per-night price and total for the selected range.
+Hold the range during checkout, then book it atomically.
+Cancel under a stated policy with the correct refund.
+Host-side calendar: block dates, set per-night price and minimum stay.
+Channel-manager sync so the same room sold on several sites stays consistent.
+Non-functional. Search p99 under 300 ms and explicitly approximate. The booking write is the only strongly
+consistent path: no double booking, ever, for any night. Availability writes are strongly consistent per listing;
+the search index is eventually consistent with a bounded lag you will quote. 99.99% on booking, 99.9% on
+search.
+Out of scope. Payment capture and payout mechanics, reviews, messaging, fraud, and the pricing model itself.
+I would confirm with the interviewer, and I would say the two-phase hold from S34 applies unchanged to the
+money leg.
+</p><h3 id="scale-estimates-1000">Scale estimates</h3><p>
+Quantity Assumption Result
+Listings 7M active —
+Booking horizon 500 nights ahead 7M × 500 = 3.5B night rows
+Night row size 40 B payload plus index 140 GB plus ~160 GB index, ~300 GB
+Searches 300M per day, 3x peak 3.5k QPS average, 10k peak
+Bookings 1.5M per day, 3x peak 17 writes/s average, 50 peak
+Dynamic pricing reprice next 180 nights daily for 7M listings 1.26B upserts/day = 15k/s sustained
+Three numbers decide the design. Bookings are 17 per second — trivial, so per-listing pessimistic locking is
+affordable in a way it never is for a concert. Searches are 200x bookings, so search cannot touch the transac‐
+tional store. Pricing upserts are 900x bookings, so the night table&#x27;s write load is dominated by price changes,
+not by sales, and that is the number that sizes your database. If 15k/s of upserts is uncomfortable, materialise
+prices only for the next 90 nights and compute the tail from rules at read time, trading CPU on the detail page
+for half the write volume.
+</p><h3 id="api-1001">API</h3><p>
+•
+•
+•
+•
+•
+GET /search?bbox=…&amp;checkin=…&amp;checkout=…&amp;guests=2&amp;cursor=… returns approximate results with
+total_is_estimate: true.
+GET /listings/{id}/availability?from=…&amp;to=… returns per-night status, price and minimum stay, read
+from the source of truth.
+POST /holds with {listing_id, checkin, checkout, guests} returns {hold_id, expires_at}.
+POST /reservations with {hold_id, payment_token, idempotency_key}.
+DELETE /reservations/{id} applies the cancellation policy and returns the refund breakdown.
+839</p></section><section id="page-840"><small>Page 840</small><p>•
+Chapter 30. Booking and High-Contention Inventory
+PUT /hosts/{id}/calendar and the inbound POST /channels/ari for availability, rates and inventory
+messages.
+</p><h3 id="data-model-1002">Data model</h3><p>
+Table Key Notes
+listing PK listing_id, partition by listing_id host, geo cell, amenities, unit count
+list‐
+ing_night
+PK (listing_id, night_date), partition by
+listing_id
+units_total, units_booked, price_cents, min_stay,
+held_until
+hold PK hold_id, index (listing_id, checkin) range, expires_at, checkout session
+reservation PK reservation_id, unique idempotency_key [checkin, checkout), status, policy snapshot
+search_doc listing_id in the geo index geo point, price aggregate, 500-bit availability bitmap
+Partitioning by listing_id is the whole trick: a five-night query is five adjacent entries in one partition&#x27;s
+clustered index, so it is one seek and a short scan, and the booking transaction never spans shards.
+</p><h3 id="high-level-design-1003">High-level design</h3><p>
+Client
+Listing detail API Reservation service
+Availability service
+Pricing engine Host calendar service Channel connector
+Search API
+Nights store
+Index builder
+Geo search index
+Figure 30.3 — S35. Design hotel or stay booking
+A read: the client sends map bounds and dates to the search API, which queries the geo index with a
+bounding-box filter plus an availability-bitmap filter and a price-range filter, returns the top 200 by relevance
+score, and labels the count an estimate. When the user opens a listing, the detail API asks the availability
+service, which reads the five night rows from the nights store directly — 1 ms, no cache — so the detail page is
+always truthful even when search was not.
+840</p></section><section id="page-841"><small>Page 841</small><p>Chapter 30. Booking and High-Contention Inventory
+A write: the reservation service opens one transaction against the listing&#x27;s partition, re-checks the nights,
+decrements them, inserts the reservation, and commits. The nights store emits change data capture rows; the
+index builder folds them into the search document&#x27;s bitmap and price aggregate. Part I covers change data
+capture and the outbox pattern; the only thing specific here is that the bitmap is a derived, lossy summary and
+is allowed to be wrong for tens of seconds.
+</p><h3 id="deep-dive-the-date-range-availability-model-1004">Deep dive: the date-range availability model</h3><p>
+Two models are defensible, and the interviewer wants to hear you compare them rather than assert one.
+Row per listing per night. The range invariant collapses into a set of point invariants, each already enforced
+by the row&#x27;s primary key. Availability is one statement:
+SELECT count(*) FROM listing_night
+WHERE listing_id= :id AND night_date &gt;= :checkin AND night_date &lt; :checkout
+AND units_booked &lt; units_total
+AND (held_until IS NULL OR held_until &lt; now());
+-- caller asserts count = datediff(checkout, checkin)
+and booking is one more, with the row count as the guard:
+UPDATE listing_night SET units_booked= units_booked + 1
+WHERE listing_id= :id AND night_date &gt;= :checkin AND night_date &lt; :checkout
+AND units_booked &lt; units_total
+AND (held_until IS NULL OR held_until= :hold OR held_until &lt; now());
+-- if rows_affected &lt;&gt; nights: ROLLBACK, return 409
+Note the half-open interval [checkin, checkout). The checkout night is not occupied, which is what lets one
+guest leave on the 5th and another arrive on the 5th. Getting this wrong costs you one night of inventory per
+booking — on 1.5M bookings a day at an average $150 nightly rate that is a $225M-a-year modelling bug, and
+interviewers do ask about it.
+Note also held_until evaluated in the predicate rather than trusted from a reaper. A background job still
+sweeps expired holds so the search bitmap recovers, but correctness does not depend on the sweeper running;
+a stalled reaper degrades discoverability, not consistency.
+units_total and units_booked rather than a boolean status generalises for free. Airbnb sells one unit per
+listing; a hotel sells a room type with 40 identical units, and the same row shape handles both. Add CHECK
+(units_booked &lt;= units_total) so even a bug cannot oversell, and deliberate overbooking becomes an ex‐
+plicit units_total = physical_units × 1.05 decision with a documented walk policy, not an accident.
+One row per reservation with a range-exclusion constraint. In PostgreSQL:
+ALTER TABLE reservation ADD CONSTRAINT no_overlap
+EXCLUDE USING gist (listing_id WITH =, daterange(checkin, checkout, &#x27;[)&#x27;) WITH &amp;&amp;)
+WHERE (status = &#x27;confirmed&#x27;);
+The database enforces the invariant and you store 1.5M rows a day instead of 3.5B. It is elegant and it is a
+genuinely good answer for coarse inventory — meeting rooms, equipment rental, a single-unit vacation
+cottage. It loses three things you need at this scale: per-night price and minimum stay have nowhere to live,
+the &quot;how many nights are open in August&quot; aggregate that feeds search becomes a computation over ranges
+instead of a scan, and multi-unit room types need a counting constraint that GiST exclusion does not express.
+It is also PostgreSQL-specific, so it does not survive a move to a horizontally partitioned store.
+841</p></section><section id="page-842"><small>Page 842</small><p>Chapter 30. Booking and High-Contention Inventory
+Interview probe. Two guests are in checkout at the same time. One wants June 1 to 5, the other June 4 to 8.
+What happens? Strong answer. They conflict on exactly one night, June 4, and with row-per-night that falls out of
+the model with no special code: the second UPDATE touches four rows instead of five, the row-count guard fails,
+the transaction rolls back and the second guest gets a 409 naming the unavailable night. Partial overlap is the
+case that breaks hand-written overlap checks, and it is the case I would write the test for first. Red flag. Candid‐
+ate reads availability, then writes in a separate transaction, and defends it with &quot;the window is only a few
+milliseconds&quot;. At 17 bookings per second globally the window is almost never hit, which is exactly why this bug
+ships and then bites on the one high-demand listing that matters.
+</p><h3 id="deep-dive-approximate-search-and-the-two-re-validations-1005">Deep dive: approximate search and the two re-validations</h3><p>
+The geo index cannot be transactionally consistent with the nights store — different engine, different
+partitioning, asynchronous pipeline, 5 to 30 seconds of lag. Suppose you tried to make search exact by
+verifying each result against the source of truth: 10k searches/s × 20 results = 200k availability reads/s, four
+times your peak pricing write load and thirteen thousand times your booking rate, spent so that a result set
+nobody will book is provably fresh. That arithmetic is the argument. Search is a recall device; correctness lives
+at booking.
+So the search document carries a 500-bit availability bitmap, one bit per night — 63 bytes per listing, 440 MB
+across 7M listings, small enough to sit in memory on every index node. A date-range filter becomes a mask-
+and-compare. The index builder refreshes the bitmap from change data capture. Quantify the residual error: at
+17 bookings/s and 30 s of lag, roughly 500 listing-nights are stale at any moment out of 3.5B, so the chance a
+given search result is secretly gone is on the order of per night — negligible in aggregate, and concen‐
+trated entirely on the popular listings, which is precisely where users will notice it.
+Re-validate twice. Once on the detail page, from the nights store, so the total price and availability the user
+commits to are real. Once inside the booking transaction, which is the only check that is actually authoritative.
+Everything between them is advisory.
+The map bounds query is a bounding-box lookup over geohash or S2 cells, and the trap is unbounded fan-out:
+a box over central Tokyo covers 40k listings. Cap the candidate set, rank by a relevance score that mixes price,
+rating and personalisation, return 200, and report the count as an estimate. Dynamic pricing per night means
+the &quot;price under $200&quot; filter needs a per-listing aggregate — minimum and median nightly price over the
+queried window — because filtering on a total you have not computed yet is impossible. Accept that the filter
+is approximate too, and re-price exactly on the detail page.
+</p><h3 id="deep-dive-channel-manager-synchronisation-1006">Deep dive: channel-manager synchronisation</h3><p>
+This is the hard consistency question in the domain, and naming it as hard scores well. One physical room is
+sold simultaneously on your site, Booking, Expedia and a metasearch partner, and none of those systems will
+call your API synchronously on the guest&#x27;s critical path.
+Model Double-sell risk Cost
+Pooled with synchron‐
+ous check
+None Requires every channel to call you inline; OTAs refuse on latency
+grounds
+Allocated per channel None Strands inventory: 5 rooms split 3 and 2 means one channel sells out
+while the other holds two empty
+Pooled with pushed
+updates
+Proportional to push lag
+times sell rate
+Standard industry practice, needs a stop-sell policy
+842</p></section><section id="page-843"><small>Page 843</small><p>Chapter 30. Booking and High-Contention Inventory
+Real systems run pooled-with-push and switch to a close-out near the boundary. A 200-room hotel selling 60
+rooms a day across four channels sells about 0.6 rooms per channel per hour; with 30 s of push lag the odds of
+two channels selling the same room are tiny — until units_total - units_booked = 1, and the last unit is
+contested on a large fraction of high-season nights. So: pool while three or more units remain, and issue a
+stop-sell to all channels except the direct one when the count reaches one. You lose a little distribution on the
+last room; you avoid walking a guest, which costs $200 to $400 plus a review.
+Two protocol details matter. Availability, rates and inventory messages must carry a per-property monotonic‐
+ally increasing sequence number, and you apply last-writer-wins on that sequence, never on a wall-clock
+timestamp — out-of-order delivery from a channel manager will otherwise resurrect stale availability and re-
+open a sold night. And when the channel connector is down, fail closed: close out the channels rather than let
+them sell against a snapshot you can no longer refresh.
+In practice. The largest source of hotel overbooking is not a race in the booking transaction; it is a channel
+manager that dropped an update, plus deliberate overbooking against a no-show rate of roughly 8%. Saying that
+out loud tells the interviewer you have thought about the business, not only the mutex.
+</p><h3 id="failure-modes-and-bottlenecks-1007">Failure modes and bottlenecks</h3><p>
+The nights store&#x27;s write load fails first, at pricing volume, not booking volume — the fix is materialising fewer
+nights and computing the tail from rules. A viral listing creates a hot partition of reads on the detail page;
+cache the night rows behind a 1 s TTL, and accept that the booking transaction still reads through. Index-
+builder lag turns into booking-time 409s; alarm on lag, not on error rate, because the error rate is the
+symptom. Cancellations must release nights in the same transaction that changes the reservation state, or you
+leak inventory silently — the reconciliation job that recomputes units_booked from confirmed reservations
+should run nightly and alert on any drift.
+</p><h3 id="trade-offs-1008">Trade-offs</h3><p>
+Decision Chosen Gave up Choose otherwise when
+Inventory
+model
+Row per listing per night 3.5B rows and 15k/s of
+upserts
+Coarse single-unit inventory with no per-night
+price: use a range-exclusion constraint
+Search
+freshness
+Approximate, bitmap-filtered Some booking-time re‐
+jections
+Inventory is scarce and every rejection is costly
+Hold mech‐
+anism
+held_until on night rows,
+checked in the predicate
+Extra write on the night
+rows per hold
+Very high contention: move holds to Redis with a
+TTL, as in S34
+Channel in‐
+ventory
+Pooled with push, close out the
+last unit
+Last-room distribution
+breadth
+Walk cost is trivially absorbed: stay pooled to
+zero
+Overbooking Explicit multiplier on units_total Occasional walks Marketplace with independent hosts: never over‐
+book
+</p><h3 id="follow-ups-they-ask-1009">Follow-ups they ask</h3><p>
+•
+Minimum stay and gap rules? min_stay per night row, checked against the arrival night only; &quot;no one-
+night gaps&quot; is a host rule enforced at booking by inspecting the two adjacent nights, and it is a good reason
+to keep night rows rather than ranges.
+•
+How do you price a range? Sum the per-night prices, then apply length-of-stay and weekly discounts and
+fees. Snapshot the breakdown onto the reservation, because a guest disputing a charge six months later
+needs the price as of booking time.
+843</p></section><section id="page-844"><small>Page 844</small><p>•
+•
+•
+Chapter 30. Booking and High-Contention Inventory
+Cancellation policies? Store the policy identifier and its refund schedule snapshot on the reservation.
+Evaluate refunds against the policy captured at booking, never the host&#x27;s current policy.
+Flexible-date search across a month? That is 30 range queries per listing. Serve it entirely from the
+bitmap with a sliding-window popcount, and never from the nights store.
+Multi-room bookings? One reservation, N unit decrements in the same transaction, all-or-nothing. Cross-
+property trips become a saga with compensating cancellations.
+</p><h3 id="s36-design-a-scheduling-service-1010">S36. Design a scheduling service</h3><p>
+Asked at. SaaS productivity companies, HR and recruiting platforms, mid-size startups · Occasional
+What they are really testing. Interval arithmetic, time-zone correctness, and how you behave at an integra‐
+tion boundary you do not control. Scale is not the point here, and a candidate who spends fifteen minutes
+sharding has misread the question.
+</p><h3 id="requirements-1011">Requirements</h3><p>
+Functional. Hosts define recurring weekly availability windows plus date-specific overrides; the service
+subtracts busy events from one or more connected external calendars; invitees see bookable slots in their own
+zone; booking writes an event to the host&#x27;s calendar and sends confirmations; buffers, minimum notice and
+daily caps are honoured; team events support round-robin and collective assignment; reschedule and cancel.
+Non-functional. Slot listing p99 under 300 ms. The slot list is a cache and may be briefly wrong; the booking
+write is the authoritative check. Bookings created through this service must never overlap each other for the
+same host. Overlaps with events created directly in the external calendar are mitigated, not eliminated, and
+you should say so plainly.
+Out of scope. Video-conference provisioning, payments, and the marketing site.
+</p><h3 id="scale-estimates-1012">Scale estimates</h3><p>
+Quantity Assumption Result
+Connected calendars 10M —
+Slot page views 30M per day, 4x peak 350 QPS average, 1.4k peak
+Bookings 3M per day 35 writes/s
+Naive polling every 5 min 10M ÷ 300 s 33k provider calls/s, 2.9B per day
+Webhooks plus 6-hour safety poll 10M ÷ 21600 s 460 calls/s
+Fast poll for 50k hot calendars every 60 s 50k ÷ 60 s 830 calls/s
+That polling row is the whole argument for webhooks. No provider grants a 2.9B-call-per-day quota, and you
+would be rate-limited into a 30-minute staleness window — which is exactly the window in which double
+bookings happen. Webhooks plus incremental sync tokens plus a slow reconciliation poll lands under 1.5k
+calls/s, three orders of magnitude cheaper.
+</p><h3 id="api-1013">API</h3><p>
+•
+•
+•
+GET /hosts/{slug}/event-types/{id}/slots?from=…&amp;to=…&amp;tz=Europe/Berlin
+POST /bookings with {event_type_id, start_utc, invitee, answers, idempotency_key}
+POST /calendar-connections and POST /webhooks/{provider} for provider push
+844</p></section><section id="page-845"><small>Page 845</small><p>Chapter 30. Booking and High-Contention Inventory
+•
+PATCH /bookings/{id} for reschedule and cancel
+</p><h3 id="data-model-1014">Data model</h3><p>
+Table Key Notes
+event_type PK event_type_id duration, increment, buffer_before, buffer_after,
+min_notice, daily cap
+availability_rule (host_id, weekday) start_local, end_local, zone_id as an IANA name
+date_override (host_id, local_date) closed, or replacement windows
+calen‐
+dar_connection
+(host_id, provider) sync_token, channel_id, channel_expires_at
+busy_block (host_id, start_utc) end_utc, source, external_id, partition by host_id
+booking PK booking_id, unique idem‐
+potency_key
+[start_utc, end_utc), host, status
+Everything partitions by host_id. A slot computation reads one host&#x27;s rules and busy blocks and never leaves
+the partition, which is why this system runs happily on a single PostgreSQL primary with read replicas long
+past the point where a candidate reaches for Cassandra.
+</p><h3 id="high-level-design-1015">High-level design</h3><p>
+Invitee browser
+Scheduling API
+Provider webhook
+endpoint
+Booking service
+Sync worker
+Slot engine
+Notifier
+Provider calendar API
+Busy blocks store
+Availability store
+Figure 30.4 — S36. Design a scheduling service
+A read: the invitee opens a booking page, the API asks the slot engine for a fortnight of slots, and the engine
+expands rules, subtracts busy blocks, and returns instants in UTC that the browser renders in the invitee&#x27;s
+zone. A write: the booking service re-runs the slot computation for that single instant, does one synchronous
+free-busy call to the provider for just that window, inserts the booking under a per-host overlap constraint,
+writes the provider event, and enqueues notifications.
+845</p></section><section id="page-846"><small>Page 846</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="deep-dive-computing-free-slots-1016">Deep dive: computing free slots</h3><p>
+Expand recurring rules over the requested window in the host&#x27;s local zone, convert each occurrence to a UTC
+instant, then do all interval arithmetic in UTC. Union the busy blocks from every connected calendar, inflate
+each by the buffers, merge overlaps in , subtract, and slice.
+from datetime import datetime, timedelta
+Interval = tuple[datetime, datetime] # half-open, timezone-aware UTC
+def merge(ivs: list[Interval]) -&gt; list[Interval]:
+out: list[Interval] = []
+for s, e in sorted(ivs):
+if out and s &lt;= out[-1][1]:
+out[-1] = (out[-1][0], max(out[-1][1], e))
+else:
+out.append((s, e))
+return out
+def subtract(free: list[Interval], busy: list[Interval]) -&gt; list[Interval]:
+result: list[Interval] = []
+for s, e in free:
+cur = s
+for bs, be in busy: # busy is merged and sorted
+if be &lt;= cur or bs &gt;= e:
+continue
+if bs &gt; cur:
+result.append((cur, min(bs, e)))
+cur = max(cur, be)
+if cur &gt;= e:
+break
+if cur &lt; e:
+result.append((cur, e))
+return result
+def slots(windows: list[Interval], busy: list[Interval], duration: int,
+buf_before: int, buf_after: int, increment: int,
+min_notice: int, now: datetime) -&gt; list[datetime]:
+padded= merge([(bs- timedelta(minutes=buf_before),
+be + timedelta(minutes=buf_after)) for bs, be in busy])
+dur, step= timedelta(minutes=duration), timedelta(minutes=increment)
+earliest = now + timedelta(minutes=min_notice)
+out: list[datetime] = []
+for s, e in subtract(merge(windows), padded):
+t = s
+while t + dur &lt;= e:
+if t &gt;= earliest:
+out.append(t)
+t += step
+return out
+Buffers as interval inflation rather than as a separate rule is the simplification worth calling out: a 15-minute
+trailing buffer is indistinguishable from a busy event that runs 15 minutes longer, so one code path handles
+both. Daily caps are a post-filter over the produced slots plus a re-check at booking.
+Team events are the same machinery. A collective event needs everyone free, so union all hosts&#x27; busy blocks
+and subtract once. Round-robin needs at least one host free, so union the per-host open ranges for display,
+and then pick the assignee at booking time — the host with the fewest bookings in the window, among those
+still free at that instant. Deciding the assignee at display time means the answer is already stale by the time the
+invitee clicks, and it leaks the team&#x27;s calendar structure through the slot list.
+846</p></section><section id="page-847"><small>Page 847</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="deep-dive-the-staleness-window-and-the-booking-write-1017">Deep dive: the staleness window, and the booking write</h3><p>
+Here is the double booking. The host&#x27;s assistant creates an event directly in Google Calendar at time webhook normally arrives within 2 seconds, but under a retry backlog it arrives at . The
+s. The invitee books
+at s. Your slot engine had no idea. Four defences, cheapest first.
+1.
+2.
+3.
+4.
+Own bookings live in your database. A conditional insert under a per-host non-overlap constraint — the
+same range-exclusion constraint discussed for stays, on (host_id, tsrange(start_utc, end_utc)) —
+eliminates the service-versus-itself race completely and costs nothing. This is the single highest-value line
+of the design, because two invitees racing for the last 10:00 slot is the common case, not the assistant.
+A synchronous freshness check at booking. Before committing, query the provider&#x27;s free-busy endpoint
+for that one window. It costs 100 to 300 ms, and at 35 bookings/s it is 35 calls/s against a quota you
+already have. That shrinks the exposure from webhook lag, tens of seconds, to the length of one request.
+With a 300 ms window and realistic per-host event creation rates the residual collision probability per
+booking is on the order of ; quote that number and accept it.
+Detect and repair. The next incremental sync sees the conflict. Do not silently leave two events on top of
+each other: flag it, notify host and invitee, and offer a reschedule link.
+Idempotency. The invitee&#x27;s form submission carries an idempotency key so a retried POST does not create
+two events and two calendar invites.
+Interview probe. Your webhook subscription to Google expires every 7 days and a renewal fails. What does the
+user see? Strong answer. Nothing, for a while, which is the danger. Busy blocks silently stop updating and every
+slot the host is actually busy for stays bookable. So channel_expires_at is a first-class column with a renewal
+job at half the TTL, an alert on any connection whose last successful sync is older than its expected interval, and
+a slow reconciliation poll that catches missed pushes regardless. If a connection is stale beyond a threshold,
+degrade honestly — narrow the bookable window or show a warning — rather than serving slots you cannot
+vouch for. Red flag. Candidate says &quot;we use webhooks so we always have fresh data&quot;. Webhooks are an optim‐
+isation over polling, not a consistency guarantee; every push system needs a reconciling poll behind it.
+</p><h3 id="time-zones-and-daylight-saving-1018">Time zones and daylight saving</h3><p>
+This is where real implementations bleed, and interviewers who have built one will probe it.
+Store availability rules as local wall-clock time plus an IANA zone identifier, never as a UTC offset. Offsets
+change twice a year, and zone rules change by legislation with weeks of notice. Store bookings as a UTC
+instant plus the zone the invitee chose, for display only.
+•
+A 09:00–17:00 rule in Europe/London is 09:00–17:00 UTC in January and 08:00–16:00 UTC in July.
+Cache UTC windows across the March transition and you offer an hour that does not exist and hide an
+hour that does.
+•
+•
+Spring forward: in America/New_York, 02:00–03:00 local does not exist on that Sunday. A window of
+01:30–03:30 contains one real hour, not two, and a naive generator emits a 02:15 slot that cannot be con‐
+verted to an instant at all. Use the zone library&#x27;s gap handling and decide explicitly whether to skip or shift.
+Fall back: 01:30 occurs twice. Pick the earlier offset deterministically and document it, or the same slot is
+bookable twice.
+•
+•
+Advance a recurrence by one calendar day in local time and then convert, never by adding 86,400 seconds.
+The rule to state: calendar arithmetic in local time, duration arithmetic on UTC instants.
+Pin and ship tzdata updates. A container image with a year-old tz database is a real outage waiting for the
+next country that moves its clocks with three weeks&#x27; notice.
+847</p></section><section id="page-848"><small>Page 848</small><p>Chapter 30. Booking and High-Contention Inventory
+Minimum notice interacts with zones too. &quot;At least 4 hours&#x27; notice&quot; is a duration on instants and is safe; &quot;no
+bookings before tomorrow&quot; is a calendar-date rule in the host&#x27;s zone and is not.
+Rule of thumb. If a scheduling bug report arrives in late March or late October, assume daylight saving before you
+assume a race condition. Write the test suite against a fixed clock at each transition boundary in at least three
+zones, including one on the southern hemisphere and one with a 30-minute offset such as Asia/Kolkata.
+</p><h3 id="failure-modes-and-bottlenecks-1019">Failure modes and bottlenecks</h3><p>
+The provider API is your bottleneck and your single point of failure: rate limiting during a sync storm delays
+busy blocks and directly raises the double-booking rate, so give sync a token bucket per provider and per host
+with backpressure, and never let a sync backlog block the booking path. If the provider is down entirely, still
+allow booking from your own database and queue the calendar write with retries — an invitee who cannot
+book is worse than a calendar event that lands 40 seconds late. Slot computation is CPU-bound per host; cache
+the computed slot list for 30 to 60 seconds keyed by host, event type and window, and invalidate on any busy-
+block change for that host.
+</p><h3 id="trade-offs-1020">Trade-offs</h3><p>
+Decision Chosen Gave up Choose otherwise when
+External sync Webhooks plus 6-hour reconcili‐
+ation poll
+Operational complexity of
+subscription renewal
+Provider has no push API: poll, and
+shorten the window for hot calendars only
+Booking check Own-database constraint plus one
+synchronous free-busy call
+100 to 300 ms of booking
+latency
+Provider quota is tight: rely on the con‐
+straint and repair after the fact
+Rule storage Local time plus IANA zone Must recompute UTC win‐
+dows per request
+Never store offsets; there is no case for it
+Round-robin
+assignment
+Decide at booking time Invitee cannot choose a
+person
+Invitee choice is the product: expose per-
+host pages instead
+Slot list fresh‐
+ness
+30 to 60 s cache Occasional rejected slot
+click
+Very low volume: compute per request and
+skip the cache
+</p><h3 id="follow-ups-they-ask-1021">Follow-ups they ask</h3><p>
+•
+•
+•
+•
+•
+Two invitees click the same slot simultaneously. The overlap constraint lets exactly one commit; the
+loser gets a 409 and a refreshed slot list, not an error page.
+Group events with 30 seats. Now the unit is a counted resource rather than an exclusive interval — the
+units_total and units_booked pattern from S35 applies directly.
+Reschedule. Insert the new interval and cancel the old one in one transaction so the host is never double-
+booked mid-move, and keep the booking identifier stable so notification threading survives.
+Fair round-robin when one host is on holiday. Weight by bookings in a trailing window rather than life‐
+time count, and exclude hosts whose calendars are stale beyond the sync threshold rather than assuming
+they are free.
+How would you test this? A fixed-clock property test that generates random rules, busy blocks and zones
+and asserts that no produced slot overlaps any busy block and that every slot round-trips through the zone
+conversion unchanged.
+848</p></section><section id="page-849"><small>Page 849</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="s37-design-an-airline-reservation-system-1022">S37. Design an airline reservation system</h3><p>
+Asked at. Travel and distribution platforms, large e-commerce, enterprise-systems teams · Occasional, but a
+differentiator when it appears
+What they are really testing. Whether you can find the domain model before you reach for machinery. Airline
+inventory is the cleanest example in this book of a system where the correct data model — fare classes as
+counters layered over physical seats — is worth more than any amount of locking cleverness. Then: whether
+you can make a booking atomic across two companies you do not control.
+</p><h3 id="requirements-1023">Requirements</h3><p>
+Functional. Search itineraries for an origin, destination and date, including one-stop and interline connec‐
+tions. Hold and then confirm a reservation for one or more segments. Issue tickets against a confirmed
+reservation after payment. Assign seats as a later, separate step. Reaccommodate booked passengers when a
+schedule changes.
+Non-functional. Booking write path linearizable per flight — never sell the 196th seat on a 195-seat authoriz‐
+ation. Shopping path may serve stale availability; target p99 under 400 ms. Inventory store durability is
+absolute; a lost booking is a legal and financial event, not a UX annoyance. Availability 99.99% for booking,
+99.9% acceptable for shopping.
+Out of scope. Revenue management — the pricing science that decides how many seats each class gets. I
+would confirm with the interviewer that I consume those authorizations as an input rather than compute
+them. Also parked: crew and aircraft rostering, baggage, loyalty accrual.
+</p><h3 id="scale-estimates-1024">Scale estimates</h3><p>
+Assume one large carrier: 6,000 departures per day, average 180 seats, a 330-day booking window.
+Quantity Arithmetic Result
+Live flight-departures on
+sale
+6,000 per day × 330 days 2.0M
+Class inventory counters 2.0M × 26 one-letter fare classes 51M rows, ~5 GB at 100 B
+Bookings per day 6,000 × 180 × 0.85 load ÷ 1.4 segments per book‐
+ing
+655k, 7.6 per second average, ~40 per
+second peak
+Shopping QPS look-to-book ratio in airline distribution is roughly
+1000 to 1
+7,600 per second average, 40k peak
+Two numbers decide the architecture. First, inventory is small: 51M counters is a few gigabytes, so the au‐
+thoritative store is a modestly sized partitioned database, not a big-data problem. A compressed availability
+snapshot — one byte of status per class per departure — is 2.0M × 26 = 52 MB, which fits in one process&#x27;s
+RAM. That is why the industry has broadcast cached availability for decades. Second, shopping outnumbers
+booking by 1000 to 1, so shopping and booking are different systems with different consistency stances.
+849</p></section><section id="page-850"><small>Page 850</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="data-model-1025">Data model</h3><p>
+Entity Key and partition key Notes
+flight_departure flight_no + date Schedule, equipment, cabin capacity, overbooking authorization
+class_inventory flight_no + date + class_code authorized, sold, held. Partition by flight_no + date
+segment_hold hold_id, indexed by flight key expires_at, class, party size
+reservation pnr_id Passengers, segment list, state machine
+seat_map flight_no + date One document, per-seat occupant, version
+ticket ticket_no One coupon per segment, payment reference
+Everything about one departure shares the partition key flight_no + date. That single choice buys the
+whole design: all contention for a flight lands in one partition, so a multi-counter decrement is one local
+transaction, and two different flights never contend.
+</p><h3 id="high-level-design-1026">High-level design</h3><p>
+850</p></section><section id="page-851"><small>Page 851</small><p>Traveller or agency
+Shopping API Booking API
+Inventory service Reservation store Interline saga
+orchestrator
+Inventory store
+partitioned by flight
+and date
+Partner carrier
+inventory
+Itinerary cache
+Change data capture
+Availability snapshot 52
+MB in RAM
+Figure 30.5 — High-level design
+851
+Payment authorisation Seat map service</p></section><section id="page-852"><small>Page 852</small><p>Chapter 30. Booking and High-Contention Inventory
+A search for JFK to BLR on a date is not a database query, it is a graph problem. Suppose 30 departures leave
+JFK on that day toward 8 viable connecting hubs, and 40 arrive into BLR from those hubs. Raw candidate
+pairs are 30 × 40 = 1,200; filter by minimum connect time and same-terminal rules and perhaps 300 survive.
+Multiply by flexible dates of plus or minus three days and you are evaluating 8,400 candidates, each of which
+must then be priced against fare rules. At 7,600 shopping QPS that is roughly 64M candidate evaluations per
+second. No live system does that.
+So the itinerary cache is precomputed: for each origin-destination pair and departure date, a materialized list
+of viable itineraries with a priced answer, refreshed on schedule changes and repriced on a slower cycle.
+Availability is then overlaid at read time from the 52 MB snapshot, which lags the authoritative counters by
+the change-data-capture delay — call it 2 seconds at p99. The booking write re-reads the authoritative
+counters and can reject.
+Rule of thumb. When the look-to-book ratio exceeds about 100 to 1, precompute the search answer and treat
+availability as a late overlay. Below that, query the source.
+</p><h3 id="deep-dive-two-inventories-over-the-same-seats-1027">Deep dive: two inventories over the same seats</h3><p>
+The insight candidates miss is that a fare class is not a section of the aircraft. A 180-seat economy cabin might
+be authorized as Y 180, B 120, M 90, Q 40. Those sum to 430 over 180 physical seats, on purpose. Classes are
+nested: selling one Q seat decrements Q, and M, and B, and Y, and the cabin total, because a cheap passenger
+consumes a seat that could have held an expensive one. The binding constraint is the cabin, not any class.
+So the write is not one decrement, it is a set. In one transaction on the flight partition:
+UPDATE class_inventory
+SET sold = sold + 1
+WHERE flight_no= &#x27;AA292&#x27; AND date = &#x27;2026-11-14&#x27;
+AND class_code IN (&#x27;Q&#x27;,&#x27;M&#x27;,&#x27;B&#x27;,&#x27;Y&#x27;)
+AND sold + held + 1 &lt;= authorized;
+-- require 4 rows affected, else abort
+Because all four rows share a partition, this is an ordinary local transaction, not two-phase commit. Contention
+arithmetic: 40 bookings per second spread over 2.0M live departures is nothing — but a single flight the day
+before a holiday might take 5 bookings per second on a hot fare class. Five conflicting writers per second on
+one row is a plain transaction&#x27;s territory. This is the point to make out loud: airline booking looks like extreme
+contention and is not, because the partition key is naturally fine-grained.
+Overbooking is a deliberate policy with arithmetic, not a bug. Historical no-show rate 8% on this route. To fill
+180 seats you authorize . Should you sell the 196th? The contribution margin on a marginal
+fare is $250. A denied boarding costs $800 in vouchers and rebooking. Sell it if ,
+that is if that probability is under 31%. With 196 sold, expected shows are with standard de‐
+viation , so the chance of exceeding 180 is near 46% — too high. At 193 sold, expected
+shows 177.6, and the probability of exceeding 180 falls to about 22%, so 193 to 195 is the defensible band.
+Say the band, not a single number.
+Interview probe. Your inventory says 3 seats left in M but the cabin total says 0. Which wins? Strong answer.
+The cabin total, always. Class counters are sales authorizations; the physical capacity plus the overbooking
+allowance is the hard constraint, and it is checked in the same transaction as the class decrement. If they can
+disagree at read time, that is fine — availability is advisory. If they can disagree at write time, the model is broken.
+Red flag. Candidate models each fare class as a disjoint pool of seats. That both under-sells the aircraft and
+misses the whole point of the domain.
+852</p></section><section id="page-853"><small>Page 853</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="deep-dive-one-reservation-two-carriers-1028">Deep dive: one reservation, two carriers</h3><p>
+A JFK to BLR itinerary may be JFK to DOH on carrier A and DOH to BLR on carrier B. The passenger needs
+both or neither, and B&#x27;s inventory is behind an interline messaging interface with a 3-second p99 and no
+transactions you can enlist. There is no distributed transaction available, so this is a saga (Chapter 12).
+Client Saga orchestrator Own inventory Partner inventory
+create reservation for two segments
+hold leg one TTL 20 minutes
+hold ok
+hold leg two TTL 20 minutes
+reject sold out
+cancel hold leg one
+itinerary unavailable
+Figure 30.6 — Deep dive: one reservation, two carriers
+Order the steps by how expensive the compensation is. Holds are free to cancel, so take all holds first. Payment
+authorization is cheap to void within the authorization window, so it comes next. Ticketing is the step that is
+genuinely hard to undo — a ticket triggers settlement between carriers and refunds cost money and time — so
+it is last, and it is the step you make idempotent with an idempotency key derived from the PNR.
+The failure that matters: the partner accepts the hold but the response is lost. The orchestrator must not
+simply retry blind, or it books two seats. Every outbound interline request carries a caller-generated reference,
+and the recovery path is query-then-decide, not retry-then-hope. If the partner has no query interface — some
+do not — you accept a small rate of orphaned holds and reconcile daily against their inventory report.
+Quantify it: at 655k bookings per day, 12% interline, a 0.1% ambiguous-response rate is 79 orphans per day,
+which one operations engineer can clear. That honesty scores well.
+Seat assignment is deliberately not part of this saga. A seat is a distinct, identified resource on a separate
+aggregate, contention is per-seat rather than per-flight, and passengers pick different seats — so it is a
+conditional write on one cell of the seat map document, done minutes or months after the booking. Coupling
+it to booking would turn a low-contention problem into a high-contention one for no benefit.
+853</p></section><section id="page-854"><small>Page 854</small><p>Chapter 30. Booking and High-Contention Inventory
+</p><h3 id="trade-offs-1029">Trade-offs</h3><p>
+Decision Chose Gave up Choose otherwise when
+Availability in
+shopping
+Stale 52 MB snapshot, 2 s lag Some bookings fail at the last
+step
+Inventory is tiny and reads are cheap —
+then query the source
+Itinerary search Precomputed cache per origin-
+destination and date
+Freshness on new schedules;
+large cache build
+Look-to-book under 100 to 1
+Multi-carrier
+atomicity
+Saga with holds first, ticketing
+last
+True atomicity; orphaned
+holds exist
+Both legs are in one system — then one
+transaction
+Fare class
+model
+Nested counters over one
+physical capacity
+Simplicity of disjoint pools Never, for airlines. Disjoint pools are cor‐
+rect for ferries with fixed decks
+Seat selection Separate later step A guaranteed seat at booking
+time
+Premium cabins, where seat is part of the
+product
+</p><h3 id="follow-ups-they-ask-1030">Follow-ups they ask</h3><p>
+•
+•
+•
+•
+A flight is cancelled. What happens? A schedule-change event fans out to every PNR holding that seg‐
+ment. Reaccommodation is a batch process that reruns the itinerary search per passenger under the
+original fare&#x27;s rules, writes new holds, and notifies. It is write-heavy and bursty: one cancelled widebody is
+300 PNRs, one bad weather day is 40,000, so it runs on a queue with load shedding on the notification tail,
+never inline.
+How do you stop agencies from holding inventory to block competitors? TTL on every hold, plus per-
+agency hold quotas and a hold-to-book ratio that throttles abusers. This is business logic, but interviewers
+like that you noticed the incentive.
+Payment holds? Authorize, do not capture, until the ticket is issued. Authorizations expire in about 7 days;
+if ticketing is deferred longer, you re-authorize.
+Why not one global lock per flight? You effectively have one, at the partition. The point is that it is per
+flight, so 2.0M flights give you 2.0M independent locks for free.
+</p><h3 id="s38-design-restaurant-reservation-1031">S38. Design restaurant reservation</h3><p>
+Asked at. Consumer marketplaces, local-services platforms · Occasional
+What they are really testing. Whether you notice that the inventory unit is not a slot. Candidates who model
+7:00, 7:15, 7:30 as rows have already lost; the resource is a table over an interval whose length you are estim‐
+ating.
+Requirements in brief. Search by city, party size, date and time window. Book, modify, cancel. Combine tables
+for large parties. Waitlist when full. Handle no-shows. Parked: menus, reviews, POS integration.
+Scale numbers that matter. 60k restaurants, 20 tables average, so 1.2M tables and a 60-day window. If you
+modelled 15-minute slots over a 10-hour day that is 40 slots × 1.2M tables × 60 days = 2.9 billion rows, most
+of them meaningless. Modelled as intervals, a 4-top over a 6-hour dinner service with a 90-minute turn holds
+at most 4 reservations, so real inventory is 60k × 20 × 4 × 60 = 288M reservation slots across the entire
+window — and only about 2.4M bookings per day actually occur, 28 per second average.
+854</p></section><section id="page-855"><small>Page 855</small><p>Chapter 30. Booking and High-Contention Inventory
+Entity Key Notes
+table restaurant_id + table_id Seats min and max, joinable-with set
+combo restaurant_id + combo_id Precomputed joinable table sets with party range
+reservation restaurant_id + service_date + reservation_id Table set, start_at, est_end_at, state
+hold hold_id Table set, interval, expires_at
+Partition key is restaurant_id + service_date. One partition holds everything that can conflict.
+Diner app
+Booking API
+Hold with TTL 8 minutes Availability service
+Card hold for no-show
+policy
+Inventory store
+partitioned by
+restaurant and date
+Combo rules cache
+Cancellation events
+Waitlist notifier
+Figure 30.7 — S38. Design restaurant reservation
+Deep dive: table-time intervals and combining. Availability for a party of 2 at 19:30 asks: is there a table set
+whose seat range covers 2, with no overlapping reservation in [19:30, 19:30 + turn_time)? Turn time is es‐
+timated, not fixed — a 2-top turns in 75 minutes, a party of 8 in 150, and brunch turns faster than Saturday
+dinner. Get this wrong short and you double-book in practice while the database says you are fine; get it
+wrong long and you leave 15% of covers unsold. So turn time is a per-restaurant, per-party-size, per-daypart
+model fed by actual seated-to-departed timestamps, with a floor set by the restaurant.
+Party of 6 in a room with no 6-top becomes an allocation problem: combine a 4-top and a 2-top that are
+physically adjacent. Do not solve this as general bin packing at request time. Precompute the legal combos per
+restaurant once — a room with 20 tables has perhaps 35 legal combos — and at request time treat each
+855</p></section><section id="page-856"><small>Page 856</small><p>Chapter 30. Booking and High-Contention Inventory
+combo as a resource. Allocation policy is greedy: assign the smallest set that fits, preferring single tables over
+combos, so you do not burn two tables on a deuce. That is intentionally not globally optimal; say so, and say
+that the restaurant&#x27;s own floor manager overrides it nightly.
+No-shows and waitlists. Industry no-show rates run 10% to 20%. The lever is the same as overbooking, with
+different arithmetic: a lost 2-cover at $60 per head is $120 of revenue, so a $25-per-head card hold that cuts
+no-shows from 18% to 6% pays for itself on any table with waitlist demand. Waitlist is a subscription on the
+cancellation event stream for a restaurant-date-window, notified in signup order with a 10-minute exclusive
+claim window — never notify all 40 waiters at once, which is a self-inflicted thundering herd on one partition.
+Interview probe. A famous restaurant releases 30-days-out inventory at midnight. 5,000 people, 40 tables. What
+breaks? Strong answer. Every request hits one partition key, so the write path serializes on one row set and the
+read path melts the cache for one key. Ordinary conditional writes will hold correctness but the p99 will be
+seconds and 4,960 people get an error. This is the extreme end of the contention spectrum and it needs admis‐
+sion control in front: a virtual waiting room issuing 200 tokens per second, or a lottery if fairness matters more
+than speed.
+</p><h3 id="trade-offs-1032">Trade-offs</h3><p>
+Decision Chose Gave up Choose otherwise when
+Inventory
+unit
+Table over an estimated in‐
+terval
+Simplicity of fixed slots Venue genuinely has fixed seatings, like a tasting
+menu at 18:00 and 21:00
+Turn time Learned per restaurant and
+party size
+Predictability; needs a
+feedback loop
+Cold start — begin with restaurant-declared defaults
+Large parties Precomputed combos,
+greedy fit
+Optimal floor utilization Never at request time; leave optimization to a nightly
+re-pack
+No-show
+control
+Card hold on high-demand
+slots
+Some conversion loss at
+booking
+Low-demand slots, where any booking beats none
+Follow-ups. Modify a reservation: cancel-and-rebook inside one partition transaction, so you never release the
+table before you have the new one. Time-zone bugs: store service_date as the restaurant&#x27;s local business
+date, not UTC, or the 1 a.m. bookings land on the wrong night. Multi-channel: phone and walk-in bookings
+must write to the same inventory, otherwise the two channels double-book — this is the real operational
+failure in this domain, not concurrency.
+</p><h3 id="how-to-design-any-reservation-system-1033">How to design any reservation system</h3><p>
+This is the transferable part. Any inventory question — flights, hotels, concerts, parking, exam slots, GPU
+capacity, warehouse pick slots — reduces to four questions.
+1.
+2.
+3.
+What is the unit, and is it fungible or identified? A general-admission ticket is fungible, so a counter
+suffices. Seat 14A is identified, so you need a per-unit record. Fungible units allow sharded counters;
+identified units do not.
+What is the contention ratio at peak? Concurrent writers per unit per second. This single number picks
+your mechanism, and candidates who skip it either over-engineer or melt.
+How long must the customer hold it before committing, and who pays for a wasted hold? If holds are
+seconds, you may not need them. If they are minutes and inventory is scarce, holds are your main source of
+lost revenue and abuse.
+856</p></section><section id="page-857"><small>Page 857</small><p>4.
+Chapter 30. Booking and High-Contention Inventory
+Is overselling recoverable with money, or physically impossible? An airline can bump a passenger for
+$800. A surgical theatre cannot. Recoverable oversell permits optimistic designs and even deliberate
+overbooking; unrecoverable oversell forces a hard constraint in the write transaction.
+</p><h3 id="hold-then-confirm-stated-generally-1034">Hold-then-confirm, stated generally</h3><p>
+Every reservation system with a human in the loop is two-phase: a hold that reserves the unit without
+commitment, then a confirm that converts it. The non-negotiable requirement is that every hold carries an
+expiry that is enforced without the client&#x27;s cooperation. The client is the least reliable participant in the
+system — it closes the tab, loses signal, or is a bot.
+Enforce expiry two ways at once. Compute availability as capacity minus confirmed minus holds where ex‐
+pires_at &gt; now, so a stale hold stops blocking the instant it expires even if nothing has swept it. Then run a
+sweeper for hygiene, not for correctness. If your availability query needs the sweeper to have run, a sweeper
+outage becomes an inventory outage.
+</p><h3 id="where-the-source-of-truth-lives-1035">Where the source of truth lives</h3><p>
+The authoritative availability lives in the same store, and ideally the same partition, as the booking write.
+Everything else — the search index, the CDN-cached availability calendar, the mobile client&#x27;s optimistic view
+— is derived and stale by construction.
+From which follows the rule to state explicitly in the interview: search results are advisory; only the
+booking write is authoritative. The write path revalidates the constraint itself and is entitled to reject what
+search promised. Then budget the consequence: if your availability cache lags 2 seconds and the hot fare class
+takes 5 writes per second, roughly 10 in-flight bookings per class see a stale yes, and your booking-failure rate
+on hot flights is a percent or two. Design the UX for it, and alert when it rises — a climbing false-availability
+rate is the early warning that your cache lag has grown.
+</p><h3 id="contention-level-to-mechanism-1036">Contention level to mechanism</h3><p>
+Contention at peak Example Mechanism Cost
+Under 1 writer per unit per
+second
+Hotel room-night off
+season, Tuesday din‐
+ner
+Ordinary transaction, conditional UP‐
+DATE ... WHERE remaining &gt; 0
+None. Do not go further
+1 to 100 writers per unit
+per second
+Hot flight fare class,
+popular hotel date
+Conditional write on a version or count,
+bounded retries
+Retry amplification; needs a
+retry cap and jitter
+100 to 10k on one logical
+unit
+Flash sale, event gen‐
+eral admission
+Shard the counter into pools, reserve
+from one, rebalance when a pool emp‐
+ties
+False sold-outs near exhaus‐
+tion; needs a final unsharded
+sweep
+Demand exceeds supply
+by more than 10x at a
+known instant
+Stadium onsale, exam
+slot release, 30-days-
+out drop
+Admission-controlled queue issuing
+tokens, or a lottery, with an ordinary
+transaction behind it
+Queue infrastructure and a
+fairness policy you must
+defend publicly
+The progression is the answer. Start at row one and justify each step down with a number.
+857</p></section><section id="page-858"><small>Page 858</small><p>Chapter 30. Booking and High-Contention Inventory
+Fewer than one
+writer per unit
+per second at peak
+yes
+no
+Single transaction with
+a conditional update
+Under one hundred
+writers per unit
+per second
+yes
+no
+Conditional write with
+bounded retry
+Unit is fungible
+so the count can
+be split
+yes
+no
+Sharded counters with a
+final sweep
+Demand exceeds
+supply more than
+ten times at a
+known instant
+yes
+no
+Admission queue or
+lottery then a
+transaction
+Per unit conditional
+write on the identified
+resource
+Figure 30.8 — Contention level to mechanism
+Interview probe. Why not just use a queue for every booking? It always serializes correctly. Strong answer. Be‐
+cause it converts a 20 ms synchronous confirmation into an asynchronous one, and now the client must poll, the
+hold must exist before the queue, and you own a backlog that turns into a multi-minute lie about availability during
+a spike. Use a queue when contention on one key genuinely exceeds what a single partition can serialize, and say
+the number at which you would switch. Red flag. Candidate reaches for distributed locks, Redis or ZooKeeper,
+before establishing that the contention exceeds what one database partition handles. A well-chosen partition key
+eliminates most reservation concurrency problems for free, and a distributed lock without a fencing token is a
+correctness bug, not a solution.
+858</p></section><footer><a href="../chapter-29-commerce-payments-and-ledgers/">← Previous chapter</a><a href="../chapter-31-storage-and-collaboration/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

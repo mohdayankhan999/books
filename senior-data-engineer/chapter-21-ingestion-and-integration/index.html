@@ -1,0 +1,947 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 21. Ingestion and Integration</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 21. Ingestion and Integration</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=584">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-extract-contract-781">The extract contract</a><a href="#full-versus-incremental-extraction-782">Full versus incremental extraction</a><a href="#high-water-mark-extraction-in-full-783">High-water-mark extraction, in full</a><a href="#extracting-from-apis-784">Extracting from APIs</a><a href="#file-based-ingestion-785">File-based ingestion</a><a href="#database-extraction-mechanics-786">Database extraction mechanics</a><a href="#schema-drift-787">Schema drift</a><a href="#bronze-layer-discipline-788">Bronze layer discipline</a><a href="#three-ways-to-capture-change-789">Three ways to capture change</a><a href="#the-initial-snapshot-problem-790">The initial snapshot problem</a><a href="#the-change-event-contract-791">The change event contract</a><a href="#ordering-and-parallelism-792">Ordering and parallelism</a><a href="#deletes-793">Deletes</a><a href="#applying-cdc-to-a-lakehouse-794">Applying CDC to a lakehouse</a><a href="#scd2-from-the-same-stream-795">SCD2 from the same stream</a><a href="#schema-changes-in-the-stream-796">Schema changes in the stream</a><a href="#operational-realities-797">Operational realities</a><a href="#what-managed-connectors-actually-buy-you-798">What managed connectors actually buy you</a><a href="#build-versus-buy-decided-on-evidence-799">Build versus buy, decided on evidence</a><a href="#zero-etl-and-native-integrations-800">Zero-ETL and native integrations</a><a href="#reverse-etl-801">Reverse ETL</a><a href="#data-contracts-as-the-boundary-discipline-802">Data contracts as the boundary discipline</a><a href="#building-an-in-house-ingestion-framework-803">Building an in-house ingestion framework</a><a href="#multi-source-consistency-and-completeness-markers-804">Multi-source consistency and completeness markers</a><a href="#ingestion-interview-questions-805">Ingestion interview questions</a><a href="#chapter-21-checklist-806">Chapter 21 checklist</a></nav></details></aside><article><section id="page-584"><small>Page 584</small><p>Chapter 21. Ingestion and Integration
+Chapter 21. Ingestion and Integration
+Ingestion is where data stops being someone else&#x27;s problem and becomes yours, and it is the place where
+correctness is most often lost. Every downstream guarantee — a correct DAU count, a reconciled ledger, a
+backfill that reproduces last quarter — is inherited from the extract, and no modelling discipline in silver
+recovers a row that was never pulled. This part gives you the vocabulary to state an extract&#x27;s guarantees
+precisely, the failure modes of each extraction strategy, and the bronze discipline that makes downstream bugs
+replayable. Interviewers grade it hard because it separates people who have run a pipeline from people who
+have written a transformation. The question is never &quot;can you call an API&quot; — it is &quot;prove you did not silently
+drop rows.&quot;
+</p><h3 id="the-extract-contract-781">The extract contract</h3><p>
+Seven properties must be stated before any code. A candidate who cannot enumerate them for their own
+pipeline probably has a silent data-loss bug they have not found.
+•
+•
+Completeness. Every row for the window, or best effort? What detects a miss — a source count, a control
+total, a sequence-gap check?
+Ordering. Commit order, arrival order, or none? Ordering is realistically per key, and only if you carry a
+version.
+•
+•
+•
+•
+•
+Deduplication. Who removes duplicates, on what key plus version? At-least-once delivery with an idem‐
+potent merge is the normal answer; &quot;we don&#x27;t produce duplicates&quot; is not.
+Deletes. Hard deletes are invisible to every timestamp-based extract. Tombstones, a soft-delete flag, or
+periodic snapshot reconciliation — pick one.
+Lateness. How late can a record for 2026-08-30 arrive, and what happens then: restate the partition, side-
+bucket it, or drop it?
+Schema stability. What may the producer change without telling you, and what do you do when they do?
+Replayability. Can you rebuild any past window from data you hold, without asking the source to re-ex‐
+tract?
+Interview probe. Your nightly extract has run green for a year. How would you prove it is not losing rows? Strong
+answer. Green means exit code zero, not completeness. Reconcile independently: a source-computed count and
+control-total sum per business day, on a one- or two-day lag, compared to landed bronze partitions. Add a struc‐
+tural check that does not need a cooperative source — sequence-gap detection on a monotonic id, or a monthly
+full snapshot diffed against the incrementally built current state. Alert on drift, not on job status. Red flag. Candid‐
+ate says counts must match because the job uses transactions, or compares the target against itself.
+</p><h3 id="full-versus-incremental-extraction-782">Full versus incremental extraction</h3><p>
+A full snapshot is the strategy people apologise for and then keep, because it is correct by construction: it
+captures hard deletes, retyped values, and updates that bypassed the updated_at trigger. Use it when the
+table is genuinely small — a few million rows, minutes not hours — when there is no trustworthy change
+marker, or as periodic reconciliation over an incremental pipeline. Hourly incremental plus a weekly full
+snapshot that repairs drift is a defensible production shape.
+584</p></section><section id="page-585"><small>Page 585</small><p>Chapter 21. Ingestion and Integration
+Snapshots stop being correct when they are the only history. A daily overwrite of dim_customer destroys
+&quot;what segment was this customer in on 2026-03-14.&quot; Land each snapshot as its own immutable partition keyed
+by extract date and derive SCD Type 2 downstream.
+</p><h3 id="high-water-mark-extraction-in-full-783">High-water-mark extraction, in full</h3><p>
+-- Naive high-water-mark extract. Every clause here has a failure mode.
+SELECT order_id, customer_id, status, amount_cents, updated_at
+FROM orders
+WHERE updated_at &gt; :last_watermark;
+Clock skew. updated_at is often set by the application server. Two app hosts drifting 300 ms apart, or one
+NTP-corrected backwards, write rows out of order relative to each other; a row stamped below your water‐
+mark is invisible forever. A database-side default or trigger removes host skew but not the next problem.
+Commit order versus timestamp order. The killer, and it exists with one perfect clock. Timestamps are
+assigned at statement execution, not at commit. Transaction A stamps a row 10:00:00.100 and commits at
+10:00:07. B stamps 10:00:03 and commits at 10:00:04. Your extract runs at 10:00:05, sees B, advances the
+watermark to 10:00:03. A&#x27;s row commits two seconds later carrying an older timestamp — permanently below
+the watermark. Under read-committed the row was not even visible while A was open, so no reader isolation
+level saves you. Long transactions widen the hole arbitrarily.
+Non-indexed watermark column. updated_at is rarely in the primary key and often unindexed, so the
+extract degrades to a full scan every run, costs more than the snapshot it replaced, and evicts the source&#x27;s
+buffer cache.
+Ties at the boundary. With &gt; and second granularity, thousands of rows can share the boundary value and
+the ones committed after your read are skipped. With &gt;= you re-read them every run — harmless with de‐
+dupe, an infinite duplicate source without it. MySQL DATETIME without a fractional spec truncates to whole
+seconds.
+Mitigations, in increasing order of correctness:
+•
+•
+•
+Overlap window plus dedupe. Read from last_watermark - overlap, where overlap exceeds the longest
+source transaction plus clock skew. Fifteen minutes is a starting point; justify it by measuring max(now() -
+xact_start) on the source. Set the new watermark to max(updated_at) - safety_lag so the trailing
+edge is never trusted, then merge on primary key keeping the highest version.
+Monotonic sequence instead of a timestamp. Immune to clock skew, and gaps give you a free complete‐
+ness check. But a plain auto-increment is still assigned at insert time, so the commit-order gap remains,
+and it never advances on update — safe only for append-only tables.
+Read the commit log. CDC observes commits in commit order by construction and captures deletes, trad‐
+ing these problems for a different operational set. Part b covers it.
+585</p></section><section id="page-586"><small>Page 586</small><p>Chapter 21. Ingestion and Integration
+Source table with
+updated
+at
+_
+Select where updated
+_
+&gt;= last
+hwm minus
+_
+overlap
+at
+Raw batch containing
+overlap duplicates
+Bronze append immutable
+with batch
+id
+_
+new
+_
+hwm equals max
+updated
+at minus
+_
+safety_
+lag
+Dedupe by primary key
+keep max updated
+at
+_
+Commit watermark only
+after batch success
+Silver current state via
+MERGE
+Figure 21.1 — High-water-mark extraction, in full
+The watermark ordering is load-bearing. Persist it transactionally only after the bronze write is durable:
+advance-then-write gives silent loss on crash, write-then-advance gives at-least-once, which the dedupe
+already absorbs.
+586</p></section><section id="page-587"><small>Page 587</small><p>Chapter 21. Ingestion and Integration
+Strategy Captures deletes Ordering Primary failure mode Use when
+Full snapshot Yes, implicitly N/A Source load; no intra-day
+history
+Small dimensions, no change
+marker, reconciliation
+High-water-mark on
+updated_at
+No By timestamp, not
+commit
+Skew and late commits
+drop rows silently
+Large table with an indexed,
+trigger-maintained column
+Monotonic sequence
+or id range
+No Insert order Updates invisible; commit-
+order gap remains
+Append-only event tables
+Partition re-extract Within partition N/A Rows arriving outside the
+window
+Immutable date-partitioned
+sources
+Trigger-written out‐
+box
+Yes if the trigger
+fires on delete
+Commit order at
+the outbox
+Write amplification; trigger
+drift
+Source team cooperates but
+cannot enable CDC
+Log-based CDC Yes Commit order Operational complexity,
+slot growth
+Low latency plus delete fidelity
+API pull with incre‐
+mental param
+Rarely Vendor-defined Semantics undocumented
+and mutable
+Source is a SaaS system
+Interview probe. Why can a high-water-mark extract miss rows even with a single database clock and no skew?
+Strong answer. Timestamps are assigned at statement time, visibility at commit. A long transaction can commit a
+row stamped older than a watermark already advanced by a shorter transaction that started later. Mitigate with an
+overlap larger than the longest source transaction, a safety lag on the watermark, an idempotent merge, and log-
+based CDC where delete fidelity or latency matters. Red flag. Candidate answers &quot;use &gt;= instead of &gt;&quot; and
+stops, or claims serializable isolation on the reader fixes it.
+</p><h3 id="extracting-from-apis-784">Extracting from APIs</h3><p>
+Pagination
+style
+Shape Safe under concur‐
+rent writes
+Notes
+Offset or page
+number
+?offset=2000&amp;limit=500 No Inserts and deletes shift the window; rows
+skipped or repeated across pages
+Opaque cursor ?cursor=eyJpZCI6... Usually Server-defined; safe only if it encodes a stable
+position or snapshot
+Keyset ?up‐
+dated_after=...&amp;after_id=...
+Yes on the ordering
+key
+Needs a stable total order, typically (up‐
+dated_at, id)
+Prefer keyset. If only offset exists, page over a frozen window — updated_at between two fixed bounds — so
+concurrent writes land outside the range you are paging.
+Rate limits are a contract. Use a client-side token bucket sized below the published limit and honour Retry-
+After on 429 with jittered backoff; a bucket beats a fixed sleep because it permits a legal burst after idle time.
+import time
+from dataclasses import dataclass, field
+@dataclass
+class TokenBucket:
+capacity: float # burst size
+refill_per_sec: float # steady-state rate
+tokens: float = field(init=False)
+587</p></section><section id="page-588"><small>Page 588</small><p>Chapter 21. Ingestion and Integration
+updated_at: float = field(default_factory=time.monotonic)
+def __post_init__(self) -&gt; None:
+self.tokens = self.capacity
+def acquire(self, cost: float = 1.0) -&gt; None:
+while True:
+now = time.monotonic()
+self.tokens = min(self.capacity,
+self.tokens + (now- self.updated_at) * self.refill_per_sec)
+self.updated_at= now
+if self.tokens &gt;= cost:
+self.tokens -= cost
+return
+time.sleep((cost- self.tokens) / self.refill_per_sec)
+Failing at page 400 of 900 is the norm, not an edge case. Checkpoint the cursor after each page is durably
+written so a retry resumes. That requires idempotent writes: put each page at a deterministic key such as
+bronze/zendesk_tickets/extract_date=2026-08-30/batch=01J.../page=00417.json.gz, so the retry over‐
+writes. Random keys mean a retry duplicates everything before the failure.
+Vendor incremental parameters are routinely mis-specified — inclusive or exclusive, vendor-local timezone,
+minute granularity, silent on relationship changes such as adding a tag. Treat every one as approximate:
+overlap, dedupe, reconcile monthly against a full pull. Guard shape changes by landing raw JSON verbatim
+and parsing downstream, plus an ingestion-time assertion on required fields and types, so a vendor turning
+amount from a number into {&quot;value&quot;: 1200, &quot;currency&quot;: &quot;USD&quot;} alerts on day one rather than showing up
+as null revenue at quarter close.
+</p><h3 id="file-based-ingestion-785">File-based ingestion</h3><p>
+The landing zone is a prefix only the producer writes and only the ingestion job reads. Its purpose is to make
+arrival observable and atomic. Two reliable patterns: write to a staging prefix and copy or rename into the
+landing prefix on completion, or write anywhere and publish a manifest listing the files with checksums and
+row counts. The manifest is better at scale because it also carries completeness — you know a delivery is nine
+files, not &quot;however many were there when the job listed.&quot; A bare _SUCCESS trigger file is the degenerate mani‐
+fest: atomicity without detail.
+Duplicate delivery follows every producer retry. Deduplicate on stable identity — content hash, or (source,
+file_name, size, etag) — in an ingestion ledger, and skip files already marked processed. Never dedupe on
+file name alone if names repeat across days.
+Out-of-order and late are different. Out-of-order means part-003 lands before part-001 inside one delivery;
+the manifest fixes it because you wait for the set. Late means a file for event_date=2026-08-28 arrives on
+2026-09-01. Partition bronze by arrival date so late files never rewrite a sealed partition, derive event-date
+partitioning in silver where a merge can restate, set an explicit lateness bound, and quarantine stragglers past
+it for human triage. After processing, archive the file under a lifecycle policy and record one ledger row —
+path, etag, bytes, row count, batch id, start, end, status. That ledger answers &quot;which file produced this bad
+row&quot; without forensics.
+Detection scales differently. Polling with LIST is fine at thousands of objects and pathological at millions: Lis‐
+tObjectsV2 returns 1000 keys per call, so 5 million objects means 5000 sequential calls before you process a
+byte, and it degrades forever. Event notifications scale flat with delivery rate but are at-least-once and can be
+delayed, so pair them with a periodic reconciling list over a narrow date prefix. A manifest avoids both.
+588</p></section><section id="page-589"><small>Page 589</small><p>Chapter 21. Ingestion and Integration
+Interview probe. A partner drops files into your landing zone. Some days you process a file twice, some days you
+get half its rows. What is wrong? Strong answer. Half-rows means reading during the write — fix with staging-
+then-copy or a manifest published only when files are complete. Double processing means an at-least-once
+trigger against a non-idempotent job — add an ingestion ledger keyed on etag plus content hash, and write to
+deterministic output keys so retries overwrite. Partition bronze by arrival date so a late duplicate cannot rewrite a
+sealed partition. Red flag. Candidate proposes sleeping a few minutes after file creation to &quot;make sure the write
+finished.&quot;
+</p><h3 id="database-extraction-mechanics-786">Database extraction mechanics</h3><p>
+Extract from a read replica when one exists: it moves load and lock contention off the transactional path, at
+the cost of lag, so your safety lag must exceed observed p99 replication lag. Two replica-specific hazards: a
+long analytic query on a Postgres hot standby can die with ERROR: canceling statement due to conflict
+with recovery unless hot_standby_feedback is on, which bloats the primary instead; and a replica minutes
+behind produces a quietly incomplete &quot;current&quot; snapshot.
+Parallelism comes from key-range chunking, never LIMIT/OFFSET.
+-- Worker N of 16 takes a contiguous, index-friendly key range.
+SELECT order_id, customer_id, status, amount_cents, updated_at
+FROM orders
+WHERE order_id &gt;= :chunk_lo AND order_id &lt; :chunk_hi
+AND updated_at &gt;= :window_lo;
+Derive boundaries from sampled percentiles of the key, not equal width, or one worker gets 80 percent of the
+rows. Chapter 17 covers skew in depth.
+The consistency trap: sixteen workers issuing sixteen independent queries against a mutating table observe
+sixteen different points in time. A row updated between worker 3 finishing and worker 11 starting, or one that
+moves across a chunk boundary, appears twice or not at all, and children can land without parents. Fix it with
+one shared read point: pg_export_snapshot plus SET TRANSACTION SNAPSHOT, mysqldump --single-trans‐
+action or InnoDB&#x27;s START TRANSACTION WITH CONSISTENT SNAPSHOT, Oracle flashback, or a storage snapshot
+extracted offline. Where the engine cannot share a snapshot, parallelise only over immutable historical ranges
+and read the mutating tail single-threaded.
+Use repeatable read or snapshot isolation for the extract — a stable read without locks. Serializable adds abort
+risk and buys nothing read-only. On SQL Server avoid WITH (NOLOCK) despite its popularity: it permits missed
+and doubly-read rows during page splits, exactly the silent corruption you are eliminating; enable READ_COM‐
+MITTED_SNAPSHOT instead. Bound the blast radius with a statement_timeout and a capped fetch size, and re‐
+member a long MVCC read on the primary pins old row versions and drives bloat.
+Interview probe. You parallelise a 900 million row extract into 32 key-range chunks against a live primary and
+counts do not reconcile. Why? Strong answer. Each chunk is its own transaction and its own point in time, so
+updates between chunk start times, or rows moving relative to the chunk key, cause misses and double counts.
+Share one exported snapshot across workers, or extract from a storage or replica snapshot, or chunk only
+immutable ranges and handle the tail separately. Take the control total at the same snapshot. Red flag. Candidate
+blames network retries and adds DISTINCT at the end.
+589</p></section><section id="page-590"><small>Page 590</small><p>Chapter 21. Ingestion and Integration
+</p><h3 id="schema-drift-787">Schema drift</h3><p>
+Four changes matter: added, removed, renamed, retyped. A rename is nastiest because it looks like a drop plus
+an add and destroys lineage. A retype is most dangerous because it can pass silently — INT widened to BI‐
+GINT is fine, DECIMAL(10,2) turned into a string is not, and a scalar turned into a struct nulls out every reader.
+Detect by fingerprinting the inferred schema of each incoming batch against a stored per-source schema and
+classifying any diff. Never rely on the writer to tell you.
+Policy Behaviour Right layer
+Fail Reject the batch, page the owner Silver, for a contract-bearing source
+Quarantine Land to a side prefix, keep the feed green Bronze, for high-volume third-party feeds
+Auto-evolve Add nullable columns, widen safe types only Bronze
+Ignore Drop unknown fields Almost never, and only over already-raw payloads
+The policy differs by layer because the layers have different jobs. Bronze exists to never lose data, so it evolves
+additively and quarantines the incompatible: a new column must not stop the feed. Silver upholds a data
+contract, so it fails loudly — a retyped column is a broken promise to every consumer, and evolving it quietly
+turns a five-minute incident into a quarter of corrupted metrics. Iceberg and Delta Lake both support additive
+evolution via mergeSchema and both can reject incompatible changes; which you choose is policy, not a default
+to inherit.
+</p><h3 id="bronze-layer-discipline-788">Bronze layer discipline</h3><p>
+Bronze is the raw, immutable, append-only record of what the source actually sent, plus ingestion metadata.
+No filtering, renaming, coercion, deduplication or business logic. Fixing &quot;just the timezone&quot; here is how you
+lose the ability to prove what arrived.
+from pyspark.sql import DataFrame, functions as F
+def stamp_ingestion_metadata(
+df: DataFrame, *, source: str, batch_id: str, extract_ts: str
+) -&gt; DataFrame:
+return (
+df.withColumn(&quot;_source_system&quot;, F.lit(source))
+.withColumn(&quot;_batch_id&quot;, F.lit(batch_id))
+.withColumn(&quot;_extract_ts&quot;, F.to_timestamp(F.lit(extract_ts)))
+.withColumn(&quot;_ingest_ts&quot;, F.current_timestamp())
+.withColumn(&quot;_source_file&quot;, F.input_file_name())
+.withColumn(&quot;_arrival_date&quot;, F.to_date(F.current_timestamp()))
+)
+Add _source_offset where the source has one — a Kafka offset, a page number, a line number. These
+columns pay for themselves the first time something breaks: _batch_id lets you delete and re-land exactly
+one extract, _source_file plus offset points at the bytes behind a bad row, and _extract_ts versus
+_ingest_ts separates &quot;when the source considered this current&quot; from &quot;when we got it,&quot; which is how
+freshness and lateness are measured rather than asserted.
+The payoff is replayability. When a silver bug surfaces on 2026-09-01 that has been wrong since June, you fix
+the transformation and re-derive from bronze — no re-extract, no negotiation with the source team, no gap for
+590</p></section><section id="page-591"><small>Page 591</small><p>Chapter 21. Ingestion and Integration
+days the source already aged out. That property is the entire reason bronze exists, and it only holds if bronze
+was never transformed.
+Interview probe. Why is it wrong to deduplicate in bronze? Strong answer. Duplicates are evidence. Drop them
+and you cannot distinguish an at-least-once retry from a genuine repeated event, cannot audit what the source
+sent, and have baked one dedupe key into the raw layer forever — when you later learn the key is
+(order_id, revision) rather than order_id, the discarded rows are gone. Dedupe in silver with an idempotent
+merge on key plus version, which is re-derivable. Red flag. Candidate wants bronze &quot;cleaned up a bit&quot; to save
+storage, without pricing raw object storage against an unreproducible incident.
+</p><h3 id="three-ways-to-capture-change-789">Three ways to capture change</h3><p>
+Every CDC design starts by choosing where the change signal comes from.
+Ap‐
+proach
+Mechanism Catches
+deletes
+Catches in‐
+tra-interval
+updates
+Source load Typical use
+Query-
+based
+Poll WHERE updated_at &gt; :water‐
+mark
+No No, only the
+final state
+Repeated index scans on
+a hot table
+Small dimension
+tables, sources
+with no log access
+Trigger-
+based
+AFTER INSERT/UPDATE/DELETE trig‐
+ger writes to a shadow table
+Yes Yes Write amplification inside
+the source transaction,
+roughly 1.5x to 2x on
+write-heavy tables
+Legacy Oracle and
+SQL Server where
+the log is off-limits
+Log-
+based
+Read the write-ahead log directly:
+MySQL binlog in ROW format,
+Postgres logical decoding on a
+replication slot, Oracle redo
+Yes Yes Near zero on the query
+path, one extra reader on
+the log
+The default for
+anything that mat‐
+ters
+Query-based CDC is lossy: it cannot see a row inserted and deleted between two polls, and it misses rows
+whose updated_at a badly written UPDATE failed to touch. Trigger-based CDC is complete but pays in source
+latency and schema coupling. Log-based CDC reads the durable record the database already writes for crash
+recovery, so it is complete, ordered, and cheap. The rest of this section assumes log-based. Chapter 7 covers
+the binlog and logical decoding internals; here we care about the pipeline on top.
+</p><h3 id="the-initial-snapshot-problem-790">The initial snapshot problem</h3><p>
+The log only goes back so far. To materialize a table you need the current 4 TB of rows plus every change from
+some moment onward, and the two halves must stitch with no gap and no unresolvable duplicate. This is
+where most designs fall apart.
+The naive answer — SELECT * inside a REPEATABLE READ transaction while the log reader starts from that
+transaction&#x27;s log position — is correct, and is Debezium&#x27;s default initial mode. The subtlety is cost. A trans‐
+action reading 4 TB stays open for hours: on Postgres it pins the oldest xmin, so autovacuum cannot reclaim
+dead tuples anywhere in the database; on MySQL it pins undo purge with the same effect. Some engines also
+take a brief global read lock to get a consistent coordinate. And a failure at 90 percent means starting over.
+591</p></section><section id="page-592"><small>Page 592</small><p>Chapter 21. Ingestion and Integration
+The alternative is the chunked watermark snapshot, published as DBLog and shipped as Debezium&#x27;s incre‐
+mental snapshot. No long transaction, no lock. The connector keeps streaming the log throughout and snap‐
+shots the table in chunks of roughly 1,024 to 10,000 rows ordered by primary key. Per chunk:
+1.
+2.
+3.
+4.
+5.
+Write a low watermark row to a signal table. That write appears in the log, so the streaming reader sees it.
+SELECT the chunk by primary key range.
+Write a high watermark to the signal table.
+Stream log events until the high watermark is observed. Drop from the buffered chunk any key that
+appeared in a change event inside that window — the log already carries a newer version.
+Emit the surviving chunk rows as r read events, then continue.
+Source database
+Low watermark in signal
+table
+High watermark in signal
+table
+Write-ahead log reader
+Chunk select by primary
+key range
+Reconciler drops keys
+changed inside the
+window
+Kafka topic keyed by
+primary key
+Lakehouse MERGE
+Figure 21.2 — The initial snapshot problem
+Compare how each handles a row that changes mid-snapshot. In the transactional snapshot, the chunk read
+returns the pre-change image because the transaction is isolated; the change itself is at a log position after the
+snapshot position, so it is replayed on top and wins. In the chunked snapshot the chunk read may return either
+image depending on timing, which is exactly why the watermark window exists: if the key changed anywhere
+in the window, the snapshot copy is discarded and the log event is the only version emitted. Outside the
+window, the row is unchanged during the read, so both sources agree.
+592</p></section><section id="page-593"><small>Page 593</small><p>Chapter 21. Ingestion and Integration
+Property Transactional snapshot at a log position Chunked watermark snapshot
+Locking Brief global lock on some engines, long open transaction
+always
+None beyond per-chunk reads
+Vacuum and undo impact Severe on multi-hour snapshots Negligible
+Resumable No, restart from zero Yes, resume at last completed chunk
+key
+Streaming during snapshot Buffered or delayed Continuous, lag stays bounded
+Can re-snapshot one table
+later
+Only by restarting the connector Yes, trigger by inserting a signal row
+Complexity Low Higher, needs a writable signal table
+Use the chunked snapshot for anything above roughly 100 GB or on a database where vacuum pressure is
+already a concern. Use the transactional snapshot for small tables where simplicity wins.
+Interview probe. Your initial snapshot of a 4 TB Postgres table has been running six hours and the DBA pages
+you about table bloat across unrelated tables. What happened and what do you change? Strong answer. The
+snapshot transaction holds the oldest xmin, so autovacuum cannot remove dead tuples newer than that transac‐
+tion anywhere in the database. Meanwhile the replication slot has been holding WAL if streaming is paused.
+Switch to an incremental chunked snapshot so no long transaction exists, cap chunk size, and add a slot-size
+alert well below the disk limit. Red flag. Candidate says &quot;just add a read replica&quot; without noticing the replica has
+the same xmin problem via hot_standby_feedback, or proposes SELECT * with LIMIT/OFFSET paging, which is
+both O(n squared) and not consistent.
+</p><h3 id="the-change-event-contract-791">The change event contract</h3><p>
+A change event is not a row, it is a fact about a row at a point in the log. Minimum viable envelope:
+{
+&quot;op&quot;: &quot;u&quot;,
+&quot;before&quot;: {&quot;customer_id&quot;: 88421, &quot;tier&quot;: &quot;silver&quot;, &quot;email&quot;: &quot;r.mehta@example.com&quot;},
+&quot;after&quot;: {&quot;customer_id&quot;: 88421, &quot;tier&quot;: &quot;gold&quot;, &quot;email&quot;: &quot;r.mehta@example.com&quot;},
+&quot;source&quot;: {
+&quot;db&quot;: &quot;crm_prod&quot;,
+&quot;schema&quot;: &quot;public&quot;,
+&quot;table&quot;: &quot;customers&quot;,
+&quot;txid&quot;: 918273645,
+&quot;lsn&quot;: 25478291043,
+&quot;commit_ts_ms&quot;: 1772531084221,
+&quot;snapshot&quot;: false
+},
+&quot;ts_ms&quot;: 1772531084377
+}
+op is one of c, u, d, r — the last meaning a snapshot read, which has no before and is not a real change.
+before images matter for two reasons: auditing (&quot;who changed the credit limit and from what&quot;) and correct
+SCD2, where you close the old version with the values the source actually had rather than the values your
+target happened to hold. On Postgres you get them only if the table is set to REPLICA IDENTITY FULL, which
+enlarges WAL; the trade-off is real and you should say so. Without it, before on an update contains only the
+key columns.
+593</p></section><section id="page-594"><small>Page 594</small><p>Chapter 21. Ingestion and Integration
+The monotonic ordering key is the part candidates forget. ts_ms is the connector&#x27;s wall clock and is useless
+for ordering. Use the source log position — Postgres LSN, MySQL (binlog file, position) normalized to a
+single integer, Oracle SCN. Two events in the same transaction share commit_ts_ms and txid but have dis‐
+tinct LSNs, so (commit_ts_ms, lsn) is a total order within a source and is what your sink guard compares.
+</p><h3 id="ordering-and-parallelism-792">Ordering and parallelism</h3><p>
+The only guarantee you need is per-key ordering: for a given primary key, events are applied in source order.
+Get it by setting the Kafka message key to the serialized primary key so the default partitioner sends all
+versions of a row to one partition, and keep one topic per source table. Global ordering across keys is not
+achievable at any useful throughput — it would mean one partition and one consumer — and it is not neces‐
+sary, because the final state of the table is the per-key fold of its own events. Cross-table transactional
+consistency is a separate, harder problem; if a consumer truly needs it, buffer by txid and release on commit
+boundaries, and be honest that you are trading latency for it.
+What breaks: someone repartitions. A Kafka Streams repartition on a non-key field, a Spark df.reparti‐
+tion(200) before a foreachBatch sink that writes without a sequence guard, a topic partition-count increase
+that rehashes keys mid-stream, or a sink with max.in.flight.requests above 1 and retries enabled. Each one
+lets an older version of a key land after a newer one. The partition-count change is the nastiest because it is
+silent and permanent: keys hash to new partitions, and in-flight events for the same key now sit in two
+partitions with no ordering between them. Never grow partitions on a CDC topic while streaming; create a
+new topic and re-snapshot.
+</p><h3 id="deletes-793">Deletes</h3><p>
+Three shapes, and you must handle all of them.
+•
+•
+•
+Hard delete. op = &quot;d&quot; with the before image populated. Debezium then emits a tombstone: same key,
+null value, which lets Kafka log compaction physically drop the key. Tombstones are not delete instructions
+for your sink — do not let a null-value record blow up your deserializer.
+Soft delete. The source sets is_deleted = true. This arrives as an ordinary update, and the sink must
+interpret the flag. Cheaper for CDC, but only if the source is disciplined about it.
+Invisible delete. A source that does TRUNCATE, a partition drop, or a bulk DELETE outside the replicated
+path. Detect these with periodic key reconciliation: pull the full key set from the source on a cadence,
+anti-join against the target, and emit synthetic deletes for keys that the target has and the source does not.
+On a large table, hash the keys into buckets and compare bucket checksums first, then only pull the buckets
+that differ.
+Whether to physically delete in the lakehouse is a policy question. Analytics teams usually want soft deletes
+with __deleted and __deleted_at columns so late-arriving joins do not lose rows; privacy deletion requests
+need a real DELETE plus expiring old snapshots so the data is unreachable.
+</p><h3 id="applying-cdc-to-a-lakehouse-794">Applying CDC to a lakehouse</h3><p>
+Two rules make the sink correct: pre-reduce to one row per key per batch, and guard the write with the
+sequence number.
+MERGE INTO lake.crm.customers AS t
+USING (
+594</p></section><section id="page-595"><small>Page 595</small><p>Chapter 21. Ingestion and Integration
+SELECT customer_id, op, tier, email, credit_limit, commit_ts_ms, lsn
+FROM (
+SELECT s.*,
+ROW_NUMBER() OVER (
+PARTITION BY s.customer_id
+ORDER BY s.commit_ts_ms DESC, s.lsn DESC
+) AS rn
+FROM cdc_batch s
+WHERE s.op IN (&#x27;c&#x27;, &#x27;u&#x27;, &#x27;d&#x27;, &#x27;r&#x27;)
+)
+WHERE rn = 1
+) AS c
+ON t.customer_id= c.customer_id
+WHEN MATCHED AND c.op = &#x27;d&#x27; AND c.lsn &gt; t._lsn
+THEN UPDATE SET t.__deleted= TRUE, t.__deleted_at= c.commit_ts_ms, t._lsn= c.lsn
+WHEN MATCHED AND c.op &lt;&gt; &#x27;d&#x27; AND c.lsn &gt; t._lsn
+THEN UPDATE SET t.tier = c.tier, t.email = c.email,
+t.credit_limit= c.credit_limit,
+t.__deleted= FALSE, t._lsn= c.lsn
+WHEN NOT MATCHED AND c.op &lt;&gt; &#x27;d&#x27;
+THEN INSERT (customer_id, tier, email, credit_limit, __deleted, _lsn)
+VALUES (c.customer_id, c.tier, c.email, c.credit_limit, FALSE, c.lsn)
+The ROW_NUMBER filter exists because a MERGE with multiple source rows matching one target row raises an
+error on Delta Lake and is undefined-ish elsewhere; it is also the only way a batch containing insert-then-
+update-then-delete of the same key converges to the right answer. The c.lsn &gt; t._lsn predicate makes the
+whole statement idempotent: replay the same micro-batch after a connector restart and every branch is a no-
+op. That is what buys you effective exactly-once without distributed transactions.
+Storage layout matters on high-churn tables. A copy-on-write table rewrites every Parquet file touched by the
+MERGE; if a 512 MB file has three updated rows you rewrite 512 MB. Merge-on-read writes small delete
+vectors or position-delete files and defers the rewrite to compaction.
+Dimension Copy-on-write Merge-on-read
+Write amplification per
+micro-batch
+High, proportional to files touched Low
+Read cost Best, plain scan Extra merge of delete files, degrades as they pile up
+Right when Batch CDC applies hourly or slower,
+read-heavy
+Sub-15-minute applies, wide key spread, write-heavy
+Mandatory companion Periodic file compaction Aggressive compaction plus delete-file cleanup, or
+reads collapse
+Interview probe. Your CDC sink runs every two minutes on an Iceberg table with 40 million rows and updates
+land uniformly across the key space. Latency is climbing. What is wrong? Strong answer. Copy-on-write with a
+uniform key spread means nearly every data file is touched every batch, so each two-minute run rewrites most of
+the table. Switch the table to merge-on-read, cluster or sort by the merge key so updates concentrate in fewer
+files, and run compaction on a separate schedule. Red flag. Candidate reaches for more executors. This is write
+amplification, not a compute shortage.
+</p><h3 id="scd2-from-the-same-stream-795">SCD2 from the same stream</h3><p>
+Build the history table from the same events rather than from the current-state table, so you keep versions the
+current-state MERGE overwrote. The standard trick is a two-branch source: one row that closes the open
+version, one row that opens the new one, with the closing row given a null merge key so it can only match.
+595</p></section><section id="page-596"><small>Page 596</small><p>Chapter 21. Ingestion and Integration
+MERGE INTO lake.crm.dim_customer AS t
+USING (
+SELECT customer_id AS merge_key, * FROM staged_latest
+UNION ALL
+SELECT NULL AS merge_key, s.* -- forces the INSERT branch
+FROM staged_latest s
+JOIN lake.crm.dim_customer d
+ON d.customer_id= s.customer_id AND d.is_current
+AND d.row_hash &lt;&gt; s.row_hash
+) AS c
+ON t.customer_id= c.merge_key AND t.is_current
+WHEN MATCHED AND t.row_hash &lt;&gt; c.row_hash
+THEN UPDATE SET t.is_current= FALSE, t.valid_to= c.commit_ts_ms
+WHEN NOT MATCHED
+THEN INSERT (customer_id, tier, email, row_hash, valid_from, valid_to, is_current)
+VALUES (c.customer_id, c.tier, c.email, c.row_hash, c.commit_ts_ms, NULL, TRUE)
+Use the before image to assert that the version you are closing matches what the source thought it was
+closing; a mismatch means you lost an event and should alert rather than silently write a wrong history.
+Deletes close the current version and, if the domain requires it, open a deleted-marker version.
+</p><h3 id="schema-changes-in-the-stream-796">Schema changes in the stream</h3><p>
+DDL arrives in-band. The connector emits a schema-change event and, from that log position on, every
+payload carries the new shape. Adding a nullable column is safe and backward compatible — the sink adds the
+column with ALTER TABLE ... ADD COLUMN and old rows read as null. Dropping a column is forward compat‐
+ible for the stream but breaks consumers that select it, so treat the drop as a contract change with a
+deprecation window rather than an automatic ALTER. A widening type change ( INT to BIGINT, DECIM‐
+AL(10,2) to DECIMAL(18,2)) can be applied automatically; a narrowing or incompatible change ( VARCHAR to
+INT) cannot, and the correct behavior is to halt the sink rather than coerce. A table rename usually appears as
+a new table with no history, which means a fresh snapshot; plan for it.
+The coordination problem is that the source team deploys a migration on their schedule, and your Schema
+Registry compatibility mode decides whether the connector serializes the new schema or dies. BACKWARD com‐
+patibility lets consumers with the old schema read new data, which is what you want for added-with-default
+and dropped-optional fields, and it will correctly reject a narrowing change at registration time — usually
+surfacing as a connector task failing with a serialization error rather than a helpful message.
+Interview probe. A source team adds a NOT NULL column with a default to a 200 million row table. Your
+connector task dies. Why? Strong answer. Two possibilities: the migration rewrote the table, producing an update
+event for every row and flooding the topic; or the new field is required with no default in the registry&#x27;s view, so
+registration fails BACKWARD compatibility. Fix the schema by registering the field as optional with a default, and
+rate-limit or pause the sink through the backfill wave. Red flag. Candidate proposes setting compatibility to NONE
+to make the error go away.
+</p><h3 id="operational-realities-797">Operational realities</h3><p>
+Replication slot growth is the failure that takes the source down. A stalled connector stops advancing the
+confirmed flush LSN, so Postgres retains every WAL segment since that point; a weekend outage on a busy
+database fills the data volume and the primary stops accepting writes. Alert on pg_current_wal_lsn() - con‐
+firmed_flush_lsn in bytes with a threshold at maybe 20 percent of free disk, set max_slot_wal_keep_size so
+the database invalidates the slot rather than dying, and accept that an invalidated slot means a re-snapshot.
+596</p></section><section id="page-597"><small>Page 597</small><p>Chapter 21. Ingestion and Integration
+Connector restart semantics are at-least-once. Offsets commit periodically, so a crash re-emits events between
+the last committed offset and the crash. This is fine precisely because the sink MERGE is guarded by LSN —
+duplicates are no-ops. Design assuming duplicates rather than trying to eliminate them.
+Monitor lag at three points, because they fail differently: source log position versus the slot&#x27;s confirmed LSN
+tells you the connector is not reading; connector MilliSecondsBehindSource tells you it is reading but slowly;
+and sink lag, measured as consumer group offset lag plus the age of the newest commit_ts_ms applied to the
+table, tells you the writer is the bottleneck. Only the third one shows up in a freshness SLA, and only the first
+one can take down the database.
+Validate continuously: nightly row counts by partition, and a checksum reconciliation that hashes a stable
+projection of the key columns plus a few volatile columns, bucketed so you can localize a mismatch instead of
+just knowing one exists. Run it against a source replica at a fixed timestamp and against the target as of the
+matching snapshot.
+The runbook when a connector is hopelessly behind, in order: confirm the slot is still valid and disk is safe;
+check whether the backlog is one pathological table — a bulk UPDATE on one table is the usual cause — and if
+so, route it to its own connector so it stops blocking the others; raise max.batch.size and max.queue.size
+and give the sink more parallelism; if lag is still growing after that, the honest move is to drop the slot, take a
+fresh incremental snapshot, and let the LSN guard in the MERGE make the overlap harmless.
+</p><h3 id="what-managed-connectors-actually-buy-you-798">What managed connectors actually buy you</h3><p>
+The connector market exists because the long tail is brutal. Extracting Postgres is a solved weekend project.
+Extracting Salesforce, NetSuite, Zendesk, Workday, Marketo, Stripe and Google Ads — each with its own auth
+dance, pagination model, rate limit, soft-delete semantics and quarterly breaking API change — is a perman‐
+ent staffing commitment. Fivetran, Airbyte, AWS DMS, Google Datastream, Azure Data Factory and the ware‐
+house-native connectors (Snowflake Openflow and Snowpipe, Databricks Lakeflow Connect) sell the same
+three things: coverage of sources you do not want to learn, automated schema drift handling, and someone
+else&#x27;s on-call rotation when a vendor changes an API.
+That is genuinely valuable, and candidates who sneer at buying lose points. What you must articulate is where
+the value stops.
+•
+•
+•
+•
+Pricing curves bend the wrong way. Fivetran charges monthly active rows (MAR): a row counted once
+per month per table regardless of how often it changed. Cheap for a 50k-row Salesforce account object,
+vicious for a 400M-row high-churn events table. DMS charges replication instance hours — flat and cheap,
+but you own the failure modes.
+Transformation is deliberately thin. Managed connectors land raw. Correct architecture, but the tool
+solves maybe 20% of the pipeline.
+Failure modes are opaque. When a connector re-syncs a table from scratch because the vendor detected a
+&quot;schema change&quot;, you get a bill and a churned partition, not a stack trace. Debugging is filing a ticket.
+Schema decisions are vendor-controlled. The tool picks how it maps a Salesforce currency(18,2), how
+it names deleted-record columns ( _fivetran_deleted), and when a type widens. You inherit those choices
+downstream forever.
+•
+Egress and network. Cloud connectors pull through the vendor&#x27;s plane. Cross-region egress on a 5 TB
+initial load is a line item, and some security teams will not let a third party hold database credentials.
+597</p></section><section id="page-598"><small>Page 598</small><p>Chapter 21. Ingestion and Integration
+</p><h3 id="build-versus-buy-decided-on-evidence-799">Build versus buy, decided on evidence</h3><p>
+Signal Favours buy Favours build
+Source count and volatility 30+ SaaS sources, APIs changing quarterly Under ~10 sources, mostly your own databases
+Volume per source Under roughly 50–100M monthly active rows Hundreds of millions of rows or TB/day
+Latency requirement Hourly or 15-minute is fine Sub-minute into a streaming lakehouse
+Team size Fewer than ~4 platform engineers A funded platform team with on-call
+Work at ingest None beyond typing Tokenisation, hashing, routing at ingest
+Compliance Vendor SOC 2 is acceptable Data cannot leave your VPC
+Cost curve Bill under roughly 1.5 FTE-equivalent Bill exceeds 2 FTE and grows with volume
+The answer in most large companies is a portfolio: buy the SaaS long tail, build (or use DMS/Datastream/De‐
+bezium) for the handful of operational databases that dominate cost. Draw the line by volume, not ideology,
+and publish a quarterly cost-per-connector-per-row report so the crossover is evidence rather than a hallway
+opinion.
+Interview probe. Your Fivetran bill went from $18k to $70k a month with no new sources. What happened and
+what do you do? Strong answer. MAR is per active row per table per month, so the driver is churn or fan-out:
+someone enabled a high-churn table, a producer started bumping updated_at on every row nightly, or a backfill
+rewrote history. Break the bill down per connector and table, diff month over month, then exclude unqueried
+tables and columns, lower sync frequency for slow-moving objects, and move the one or two offenders onto DMS
+or Debezium where cost is instance hours, not rows. Renegotiate after the technical fix, because vendors price off
+your usage. Red flag. Candidate proposes migrating everything off the vendor immediately, with no per-table
+attribution and no estimate of replacing 40 long-tail connectors.
+</p><h3 id="zero-etl-and-native-integrations-800">Zero-ETL and native integrations</h3><p>
+Zero-ETL is the vendor&#x27;s answer to &quot;why am I paying a third party to move data between two of your
+products?&quot; Aurora and RDS to Redshift replicate committed transactions into the warehouse with seconds-to-
+minutes lag and no pipeline to operate. Datastream applies MySQL, Postgres and Oracle changes straight into
+BigQuery. Snowflake&#x27;s Salesforce Zero Copy link exposes source data as queryable objects without a copy.
+Iceberg-based sharing goes furthest: a producer writes an Iceberg table once and consumers in different
+engines and accounts read it through a REST catalog, with no transfer at all. Delta Sharing occupies the same
+slot for Delta Lake.
+What they remove: connector code, backfill orchestration, watermark state, replica-lag monitoring, and in the
+sharing case the copy itself. What they do not remove: modelling, because you still get third normal form and
+cryptic enum codes and zero-ETL lands bronze not silver; quality, because no integration checks that or‐
+der_total reconciles with the sum of line items; semantics, because nobody told you status = 7 means &quot;re‐
+fund pending&quot; only after the 2024 migration; and DDL edge cases, since most links publish a list of
+unsupported statements whose recovery is a full table resync.
+The trade-off is coupling. Aurora-to-Redshift zero-ETL makes your analytics substrate a function of your OLTP
+vendor&#x27;s roadmap: you cannot put Iceberg in the middle, cannot fan the same stream to Kafka, and leaving
+Redshift means rebuilding ingestion. Iceberg-based sharing is the least coupled because the interchange format
+is open — producer and consumer both keep engine freedom and the contract lives in a catalog rather than a
+598</p></section><section id="page-599"><small>Page 599</small><p>Chapter 21. Ingestion and Integration
+vendor feature. Prefer zero-ETL when the endpoint pair is already a strategic commitment and volume is
+moderate; avoid it as the only path for a source more than two consumers need.
+</p><h3 id="reverse-etl-801">Reverse ETL</h3><p>
+Reverse ETL pushes modelled warehouse data back into operational systems: the churn score into Salesforce,
+the lifetime-value tier into Braze, the credit band into the pricing service. It exists because the warehouse is
+the only place the cross-system join is correct, and business users live in tools that cannot query it.
+•
+•
+•
+Idempotency. These sinks are not transactional. Upsert by a stable external ID (Salesforce External ID,
+Braze external_id) and diff against the last synced state so you write only changed records. Without a
+diff table you re-push millions of unchanged rows every run.
+Rate limits. Salesforce Bulk API 2.0, HubSpot and Marketo impose daily and burst caps. Chunk into
+batches, honour Retry-After, size a token bucket below the documented limit, and resume mid-run. A
+naive full sync can consume a company&#x27;s entire daily API allocation and break the CRM for the sales team.
+Ownership. Once warehouse data drives a customer-facing action, your SLA is operational. A late dbt
+model is now a pricing incident. Resolve it with a contract in the other direction: the data team commits to
+freshness and correctness on the pushed columns, the consumer commits to degrading to last-known-good
+rather than null, and the pager is explicitly assigned.
+</p><h3 id="data-contracts-as-the-boundary-discipline-802">Data contracts as the boundary discipline</h3><p>
+Most ingestion pain is not technical; it is that a product engineer renamed a column on Tuesday. A data con‐
+tract is a versioned, machine-readable agreement about a producer&#x27;s output: schema with types, nullability
+and enum domains; semantic definitions and units; ownership and pager; freshness, volume and uniqueness
+SLOs; change policy and deprecation notice; PII classification.
+Enforcement must happen at four points or it is a wiki page: producer CI, where the contract lives beside the
+service and the build fails if the emitted schema no longer satisfies it; Schema Registry compatibility, where
+a BACKWARD or FULL check rejects an incompatible event schema at publish time, before a single bad record
+exists; ingestion-time validation, which quarantines violations to a dead-letter path rather than silently
+coercing; and consumer-side tests asserting the columns and semantics downstream models actually depend
+on, catching drift that is technically compatible.
+# contracts/checkout/orders.v2.yaml
+apiVersion: v2
+id: checkout.orders
+owner: {team: checkout-platform, slack: &quot;#checkout-oncall&quot;}
+transport:
+subject: checkout.orders.v2-value
+compatibility: BACKWARD
+schema:
+- {name: order_id, type: string, nullable: false, pk: true}
+- {name: customer_id, type: string, nullable: false, pii: pseudonymous}
+- {name: order_total, type: decimal(18,4), nullable: false, unit: USD}
+- {name: order_status, type: string, nullable: false,
+enum: [created, authorized, settled, refunded, cancelled]}
+- {name: placed_at, type: timestamp_tz, nullable: false, note: &quot;UTC event time&quot;}
+- {name: promo_code, type: string, nullable: true}
+slos:
+freshness_p95_seconds: 300
+daily_row_count: {min: 400000, max: 3000000}
+uniqueness: [order_id]
+change_policy:
+599</p></section><section id="page-600"><small>Page 600</small><p>Chapter 21. Ingestion and Integration
+additive_fields: allowed_without_notice
+breaking_change_notice_days: 90
+# tools/contract_check.py -- runs in the producing service&#x27;s CI pipeline
+from typing import Any
+import requests
+REGISTRY = &quot;https://schema-registry.internal:8081&quot;
+def check_fields(contract: dict[str, Any], emitted: dict[str, str]) -&gt; list[str]:
+&quot;&quot;&quot;emitted maps field name -&gt; physical type the service currently produces.&quot;&quot;&quot;
+errors: list[str] = []
+for field in contract[&quot;schema&quot;]:
+name, declared = field[&quot;name&quot;], field[&quot;type&quot;]
+if name not in emitted:
+errors.append(f&quot;{name}: in contract but not emitted -- removal needs 90-day notice&quot;)
+elif emitted[name] != declared:
+errors.append(f&quot;{name}: type drift {declared} -&gt; {emitted[name]}&quot;)
+# additive fields are allowed, but must be declared so PII review happens
+undeclared = sorted(set(emitted) - {f[&quot;name&quot;] for f in contract[&quot;schema&quot;]})
+return errors + ([f&quot;undeclared fields: {undeclared}&quot;] if undeclared else [])
+def check_registry(contract: dict[str, Any], candidate_avro: str) -&gt; list[str]:
+subject, mode = contract[&quot;transport&quot;][&quot;subject&quot;], contract[&quot;transport&quot;][&quot;compatibility&quot;]
+resp = requests.post(
+f&quot;{REGISTRY}/compatibility/subjects/{subject}/versions/latest&quot;,
+json={&quot;schema&quot;: candidate_avro, &quot;schemaType&quot;: &quot;AVRO&quot;}, timeout=10)
+resp.raise_for_status()
+return [] if resp.json().get(&quot;is_compatible&quot;) else [f&quot;{subject}: not {mode}-compatible&quot;]
+The organisational payoff matters more than the code. Without a contract, a breakage is a data-team problem
+found at 3am and escalated as a complaint. With one, the producer&#x27;s build goes red before merge and the
+conversation becomes a negotiation about notice periods between two teams that both hold artefacts.
+Interview probe. A producing team says data contracts will slow them down. How do you get adoption? Strong
+answer. Start with the two or three sources that caused the most incidents last quarter and generate the contract
+from the schema they already emit, so day one costs them nothing. Enforce additive-only changes first and
+require notice only for removals and type narrowing. Give something back: a dashboard of who consumes their
+data, so a rename stops being a blind risk. Adoption fails when contracts arrive as a mandate with a template and
+no tooling. Red flag. Candidate describes a central governance board approving every schema change. That is a
+queue, not a contract, and it will be routed around.
+</p><h3 id="building-an-in-house-ingestion-framework-803">Building an in-house ingestion framework</h3><p>
+A common senior design prompt, because it exercises abstraction design, state and operability at once. The
+core rule: onboarding a source is a config pull request, never new code.
+# sources/oms/orders.yaml
+source_id: oms.public.orders
+extractor:
+type: jdbc_incremental
+connection_secret: secrets/oms/replica_readonly
+table: public.orders
+watermark_column: updated_at
+late_arrival_overlap_seconds: 900 # re-read window for in-flight transactions
+chunk: {strategy: range, column: order_id, target_rows_per_chunk: 2000000}
+parallelism: 8
+loader:
+type: iceberg_bronze
+600</p></section><section id="page-601"><small>Page 601</small><p>Chapter 21. Ingestion and Integration
+catalog: prod_glue
+namespace: bronze_oms
+partition_by: [&quot;days(_ingested_at)&quot;]
+contract: contracts/oms/orders.v1.yaml
+on_violation: dead_letter # alternatives: fail_batch, coerce_and_warn
+schedule: &quot;*/30 * * * *&quot;
+retry: {max_attempts: 4, backoff: exponential, base_seconds: 30}
+slo: {freshness_minutes: 45, expected_rows_per_day: [800000, 4000000]}
+owner: {team: commerce-data, pager: pd-commerce-data}
+Two plugin interfaces carry the design. An Extractor yields typed record batches given a state token and a
+chunk spec; a Loader commits batches and returns the new token. Retries, validation, metrics and lineage are
+framework code neither side knows about. Keep the interface narrow — plan_chunks, extract, commit,
+emit_state. Every extra hook is where a source-specific hack will grow.
+601</p></section><section id="page-602"><small>Page 602</small><p>Chapter 21. Ingestion and Integration
+Source configs in Git
+Schema Registry and
+contracts
+Control plane and
+scheduler
+Chunk planner
+Extractor plugin workers
+Watermark and state
+store
+Contract validation and
+typing
+Dead letter on object
+storage
+Loader writes Iceberg
+bronze
+Completeness marker
+table
+Lineage and metadata
+events
+Downstream silver builds
+Figure 21.3 — Building an in-house ingestion framework
+Execution flow for one run: the control plane resolves config, loads the last committed watermark from a
+transactional state store (Postgres, or an Iceberg table with row-level state — never a mutable file in object
+storage), asks the extractor to plan chunks, and dispatches them with bounded parallelism plus a per-source
+concurrency cap so ingestion cannot brown out the replica. Each worker extracts, validates against the
+contract, routes violating rows to dead-letter with raw payload and reason, and hands clean batches to the
+loader. The loader creates the bronze table on first sight from the contract schema, applies allowed additive
+evolution, and commits. Only after all chunks commit does the framework advance the watermark atomically,
+write a completeness marker, and emit an OpenLineage event with input and output datasets and row counts.
+602</p></section><section id="page-603"><small>Page 603</small><p>Chapter 21. Ingestion and Integration
+Metrics are per source: rows in, rows rejected, extraction seconds, source lag, freshness against SLO, dead-
+letter rate.
+Such frameworks succeed when onboarding a table takes under an hour and is self-service, when an escape
+hatch exists (a custom_extractor plugin so the one weird SAP source does not force a fork), when backfill is
+first-class rather than a manual script, and when observability is per source instead of one giant DAG that is
+green or red. They become shelfware when the config language grows into a badly designed programming
+language, when no team owns it, when it cannot express a source someone urgently needs, and when errors
+surface only as framework stack traces.
+Interview probe. How does your framework handle a source that gained a column mid-run? Strong answer.
+Compare each batch&#x27;s schema to the contract. Additive nullable columns are permitted: the loader evolves the
+Iceberg table with a new field ID, existing files are untouched because Iceberg resolves by ID not position, and the
+run continues with a warning plus a metadata event so the catalog and the producing team both learn about it.
+Type narrowing, removal or a nullability flip fails the batch and pages the owner, because silent coercion is how a
+decimal gets read as a string six months later. Red flag. Candidate infers schema per run from the data. Inference
+plus append makes the bronze schema a function of whichever rows were in the last batch.
+</p><h3 id="multi-source-consistency-and-completeness-markers-804">Multi-source consistency and completeness markers</h3><p>
+Consumers ask a question ingestion rarely answers: is today&#x27;s data complete? With 20 sources landing
+between 00:10 and 05:40, a dashboard built at 02:00 shows a real but partial world, and the analyst reports a
+revenue drop that does not exist.
+Stop inferring completeness from file presence or DAG colour and publish it. On successful commit of a logical
+partition each source inserts a row into a completeness marker table: (dataset, logical_date, water‐
+mark_high, row_count, completed_at, run_id). Downstream jobs trigger on the presence of their declared
+marker set, not on the clock. The serving layer exposes an as_of pointer — the latest logical date for which
+every source in the coherence group has a marker — and BI filters to it, so late sources move the pointer
+rather than exposing a half-built world. In a lakehouse the equivalent is tagging an Iceberg branch per
+completed as-of date and pointing readers at the tag. Two refinements: allow a partial: true marker with a
+reason so consumers can proceed knowingly, and give each source a max_acceptable_delay after which it is
+declared skipped rather than blocking the business on one broken connector.
+</p><h3 id="ingestion-interview-questions-805">Ingestion interview questions</h3><p>
+Q. When is buying connectors clearly correct?
+Many low-volume SaaS sources, a small team, no ingest-time transformation requirement. The vendor absorbs
+API churn across dozens of sources; cost only bites at high row volumes.
+Q. What does MAR pricing punish?
+High-churn wide tables. A row counts once per month per table if it changed at all, so a 300M-row table
+touched by a nightly blanket update costs the same as one where every row is a real business change.
+Q. What does zero-ETL not solve?
+Modelling, quality, semantics and multi-consumer fan-out. It also couples your analytics substrate to one
+vendor pair and forces full resyncs on unsupported DDL.
+Q. Why is reverse ETL harder than it looks?
+603</p></section><section id="page-604"><small>Page 604</small><p>Chapter 21. Ingestion and Integration
+Operational sinks are non-transactional and rate-limited. You need external-ID upserts, a diff against last-
+synced state, batching with Retry-After handling, resumability, and a named owner for the resulting
+operational SLA.
+Q. What is in a contract beyond schema?
+Semantics and units, ownership and pager, freshness and volume SLOs, uniqueness guarantees, PII
+classification, compatibility mode, deprecation notice period.
+Q. Where do you enforce a contract?
+Producer CI, Schema Registry compatibility on publish, ingestion-time validation with dead-letter, and
+consumer assertions on fields actually used. Any single point alone leaks.
+Q. How do you handle a violation at ingest?
+Configurable per source. Dead-letter offending rows with payload and reason for high-volume event sources;
+fail the batch for financial data, where a partial load is worse than no load.
+Q. What state must the framework store transactionally?
+Watermarks per source and chunk, run status, and completeness markers — committed atomically with or
+immediately after the data commit.
+Q. How do you avoid overloading a source database?
+Per-source concurrency caps, key-range chunking with bounded rows per chunk, reading from a replica,
+statement timeouts, and a circuit breaker on replica lag that pauses extraction instead of deepening it.
+Q. How do consumers know data is complete?
+Completeness markers per dataset and logical date, an as_of pointer computed across a declared coherence
+group, and dependency-on-marker rather than dependency-on-schedule.
+Q. Design an ingestion platform for 500 tables across 20 databases.
+Classify by volume and latency into three tiers: CDC via Debezium or DMS for the ~30 high-volume low-
+latency tables, incremental watermark batch for the ~350 mid-tier, full snapshot for the ~120 small
+dimensions. Generate one config file per table in bulk from information_schema, so onboarding is a script not
+500 pull requests. Shared control plane with per-database concurrency caps and a global worker pool; state in
+Postgres; contract per table with additive-only evolution; bronze Iceberg tables auto-created and partitioned
+by ingest day. Backfill is the same code path with an explicit watermark override. Per-table freshness and row-
+count SLOs feed completeness markers. Control cost by measuring rows and bytes per table monthly and
+demoting unqueried tables to weekly. Roll out in waves by database, noisiest first to prove the design.
+Q. What makes an in-house framework fail?
+No owning team, a config DSL that grew into a language, no escape hatch for odd sources, backfill as a
+manual script, and errors surfaced only as framework internals.
+</p><h3 id="chapter-21-checklist-806">Chapter 21 checklist</h3><p>
+•
+•
+•
+•
+Buy the long tail, build the high-volume core; compute the MAR or credit crossover rather than arguing it.
+Managed connectors solve API churn and schema drift; they do not solve modelling, semantics or cost at
+scale.
+Zero-ETL removes pipeline code but adds vendor coupling and still lands raw OLTP shapes.
+Iceberg-based sharing is the least-coupled integration because the interchange format is open.
+604</p></section><section id="page-605"><small>Page 605</small><p>Chapter 21. Ingestion and Integration
+•
+Reverse ETL needs external-ID upserts, diffs against last-synced state, rate-limit backoff and a named own‐
+•
+•
+•
+•
+•
+•
+•
+er.
+A data contract is schema plus semantics, ownership, SLOs, PII class and a deprecation notice period.
+Enforce contracts in producer CI, Schema Registry, ingest-time validation and consumer tests — all four.
+Additive nullable changes flow through; narrowing, removals and nullability flips fail loudly.
+An ingestion framework is config-driven with narrow extractor and loader interfaces plus an escape hatch.
+Watermarks and run state live in a transactional store, advanced only after all chunks commit.
+Dead-letter with raw payload and reason beats silent coercion every time.
+Publish completeness markers and an as_of pointer so consumers never see a half-built world.
+605</p></section><footer><a href="../chapter-20-orchestration-and-workflow-engineering/">← Previous chapter</a><a href="../chapter-22-cloud-data-platforms/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

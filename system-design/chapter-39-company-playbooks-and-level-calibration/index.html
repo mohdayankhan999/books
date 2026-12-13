@@ -1,0 +1,669 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 39. Company Playbooks and Level Calibration</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 39. Company Playbooks and Level Calibration</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=1110">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#what-an-archetype-actually-changes-1467">What an archetype actually changes</a><a href="#large-consumer-scale-companies-1468">Large consumer-scale companies</a><a href="#streaming-and-media-1469">Streaming and media</a><a href="#marketplaces-and-logistics-1470">Marketplaces and logistics</a><a href="#payments-and-financial-technology-1471">Payments and financial technology</a><a href="#cloud-and-infrastructure-vendors-1472">Cloud and infrastructure vendors</a><a href="#enterprise-business-to-business-software-1473">Enterprise business-to-business software</a><a href="#quantitative-trading-firms-1474">Quantitative trading firms</a><a href="#early-stage-startups-1475">Early-stage startups</a><a href="#archetype-summary-1476">Archetype summary</a><a href="#infrastructure-round-or-product-round-1477">Infrastructure round or product round</a><a href="#researching-a-specific-loop-honestly-1478">Researching a specific loop honestly</a><a href="#calibrating-one-question-across-four-levels-1479">Calibrating one question across four levels</a><a href="#sub-problem-1-choosing-the-store-for-seat-inventory-1480">Sub-problem 1. Choosing the store for seat inventory</a><a href="#sub-problem-2-the-hot-partition-when-one-event-goes-on-sale-1481">Sub-problem 2. The hot partition when one event goes on sale</a><a href="#sub-problem-3-a-requirement-change-twenty-five-minutes-in-1482">Sub-problem 3. A requirement change twenty-five minutes in</a><a href="#the-signals-that-move-you-up-1483">The signals that move you up</a><a href="#the-signals-that-move-you-down-1484">The signals that move you down</a><a href="#what-staff-and-above-are-expected-to-add-1485">What staff and above are expected to add</a><a href="#recovery-1486">Recovery</a><a href="#when-you-realise-the-design-is-wrong-twenty-minutes-in-1487">When you realise the design is wrong twenty minutes in</a><a href="#when-you-have-never-used-the-technology-1488">When you have never used the technology</a><a href="#when-the-interviewer-is-clearly-steering-you-1489">When the interviewer is clearly steering you</a><a href="#when-you-are-out-of-time-1490">When you are out of time</a><a href="#the-interviewer-s-constraints-1491">The interviewer&#x27;s constraints</a></nav></details></aside><article><section id="page-1110"><small>Page 1110</small><p>Chapter 39. Company Playbooks and Level Calibration
+Chapter 39. Company Playbooks and Level
+Calibration
+The same prompt — &quot;design a system that shows a user a list of things other people produced&quot; — is scored on
+different axes depending on who is holding the pen. This chapter is written as archetypes, not as claims about
+any named employer&#x27;s current process: hiring bars, rubrics and question banks change every few quarters, and
+anything specific enough to be actionable would also be out of date by the time you read it. Match your prep
+to the archetype the role sits in, then verify with the recruiter as described at the end.
+</p><h3 id="what-an-archetype-actually-changes-1467">What an archetype actually changes</h3><p>
+It does not change the fundamentals. Requirements first, back-of-the-envelope estimate second, a simple
+design third, then justified steps up — that sequence is scored everywhere and Chapter 3 covers it. What the
+archetype changes is three things:
+•
+•
+•
+Which deep dive they pick. Every interviewer stops your diagram at minute 20 and drills one box. The
+archetype predicts which box.
+What counts as a good default. &quot;Add a Kafka topic and a fleet of stateless workers&quot; is a strong instinct at
+consumer scale and a weak one at a trading firm.
+What silence costs you. Not mentioning idempotency is a minor omission in a feed question and a hire-
+decision omission in a payments question.
+Rule of thumb. Assume the interviewer has personally been paged by the failure mode their company is famous
+for. Consumer scale means a cache stampede at 03:00. Payments means a double charge. Infrastructure means
+one tenant eating a shared queue. Name that failure mode unprompted and you have shown you understand their
+world.
+</p><h3 id="large-consumer-scale-companies-1468">Large consumer-scale companies</h3><p>
+What they weight. Read-heavy fan-out reasoning, cache design, and arithmetic at a scale where the arithmet‐
+ic changes the answer. They want to see you compute 500 million daily active users at 20 reads each equals 10
+billion reads per day, roughly 115k QPS average and 350k QPS at a 3x peak, and then let that number drive
+the design rather than decorating it.
+Questions they favour. News feed, timeline, notification fan-out, trending topics, &quot;who viewed my profile&quot;,
+URL shortener at 100k QPS, nearby-friends presence, view counters.
+Shape of a strong answer. Start with fan-out on read from a single store, show that a celebrity with 50
+million followers makes fan-out on write cost 50 million writes per post, then propose the hybrid: fan-out on
+write for the 99.9 percent of accounts under some follower threshold, fan-out on read for the long tail, with
+the threshold stated as a number you would tune. Then spend real time on the cache: what is the working set,
+what is the hit ratio you need, what eviction policy, what happens on a cold start after a deploy. Quantify it —
+200 million active timelines at 800 bytes of post IDs each is 160 GB, which fits in a modest Redis cluster, so
+caching timelines is cheap and caching hydrated posts is not.
+The mistake. Treating the cache as one box labelled &quot;cache&quot;. At this archetype, cache design is the interview.
+Candidates who cannot answer what happens when a hot key&#x27;s node dies, or who invent a cache invalidation
+1110</p></section><section id="page-1111"><small>Page 1111</small><p>Chapter 39. Company Playbooks and Level Calibration
+scheme with an unbounded stale window and no TTL, get downlevelled even when the top-level diagram is
+correct.
+Interview probe. Your timeline cache has a 95 percent hit ratio. A deploy restarts the cache tier. What happens to
+the database? Strong answer. Read QPS to the database goes from 5 percent of 350k, about 17k, to the full
+350k — a 20x spike the database cannot absorb. I would avoid restarting all nodes at once, warm the tier by
+replaying recent reads, and put single-flight request coalescing plus a short negative-cache TTL in front of the
+store so one miss per key reaches the database instead of thousands. That thundering herd is the real risk, not
+steady-state capacity. Red flag. Candidate says the database will &quot;scale up&quot; or adds read replicas without
+computing whether replica lag then breaks read-your-own-writes.
+</p><h3 id="streaming-and-media-1469">Streaming and media</h3><p>
+What they weight. Bandwidth arithmetic, the difference between the control plane that decides what to play
+and the data plane that moves bytes, adaptive bitrate and the CDN. Also asynchronous pipelines: an upload
+that fans out into ten transcode variants is the canonical write path.
+Questions they favour. Video upload and transcode pipeline, live streaming with sub-10-second glass-to-glass
+latency, a recommendations shelf, watch-history and resume-point service, subtitle and DRM delivery.
+Shape of a strong answer. Separate the metadata path from the bytes path in the first two minutes. Compute
+the bytes: a two-hour film at 5 Mbps is 4.5 GB per variant, six variants is 27 GB per title, and 10,000 new titles
+a year is 270 TB before regional replication. Then show that origin egress is the cost centre and CDN offload
+ratio is the lever — 95 percent offload versus 90 percent halves origin bandwidth. For live, talk about segment
+duration as an explicit trade-off: 6-second HLS segments give robust delivery and 15 to 30 seconds of latency;
+1-second chunks with low-latency streaming cut that to 3 to 5 seconds and multiply request rate sixfold.
+The mistake. Designing a video system with a synchronous request path. If the client waits for transcode, the
+design is wrong. The second mistake is ignoring the player: adaptive bitrate ladders, buffer-based switching
+and prefetch are part of the system, not a client detail.
+</p><h3 id="marketplaces-and-logistics-1470">Marketplaces and logistics</h3><p>
+What they weight. Matching under multi-sided constraints, inventory correctness, and the fact that both sides
+of the market are users with conflicting objectives. Geospatial indexing and dispatch loops show up constantly.
+Questions they favour. Ride dispatch, food-delivery courier assignment, hotel or seat booking with holds,
+search ranking with supply constraints, surge or dynamic pricing, driver location ingest at 1 million updates
+per second.
+Shape of a strong answer. State the objective function out loud — minimise pickup ETA, or maximise com‐
+pleted trips, or balance courier utilisation — because a matching design without a stated objective cannot be
+evaluated. Then choose the spatial index and say why: geohash or S2 cells for cheap prefix range scans,
+quadtree when density varies by three orders of magnitude between Manhattan and a rural county. Handle the
+double-booking case explicitly with a short-lived hold, a conditional update on a version column, and a TTL
+that releases abandoned holds after 10 minutes. Mention batching: matching every 2 seconds over a batch of
+requests beats greedy per-request assignment on total ETA, and that is a real trade-off between latency and
+global quality.
+1111</p></section><section id="page-1112"><small>Page 1112</small><p>Chapter 39. Company Playbooks and Level Calibration
+Interview probe. Two riders request the same driver in the same 50-millisecond window. What stops you
+assigning that driver twice? Strong answer. Assignment is a compare-and-set on the driver row keyed by a state
+version, so exactly one transaction wins and the loser re-enters the next matching batch. I keep drivers partitioned
+by geographic cell so the contended rows live in one shard and I can use a single-shard transaction rather than a
+distributed one. The offer has a 15-second acceptance timeout after which the hold expires and the driver returns
+to the candidate pool. Red flag. Candidate relies on an in-memory lock inside one dispatcher process and never
+says what happens when that process is replaced mid-offer.
+The mistake. Optimising one side. Candidates design a beautiful consumer search experience and never
+model supply — courier supply curves, seller onboarding, listing freshness — and the interviewer, whose job is
+the other side of the market, concludes you did not read the requirements.
+</p><h3 id="payments-and-financial-technology-1471">Payments and financial technology</h3><p>
+What they weight. Correctness over throughput, in that order, without apology. Idempotency, exactly-once
+effects on top of at-least-once delivery, the outbox pattern, double-entry ledgers, reconciliation, and an audit
+trail that survives a regulator.
+Questions they favour. Payment authorisation and capture, wallet or ledger service, refunds and chargebacks,
+subscription billing with proration, fraud-scoring path with a 200-millisecond budget, money movement
+between two internal accounts.
+Shape of a strong answer. Make the ledger append-only and double-entry: every movement writes two rows
+summing to zero, balance is a materialised projection you can rebuild, and you never issue an UPDATE against
+a balance. Put an idempotency key on every mutating endpoint, scoped per merchant, stored with the re‐
+sponse body and a 24-hour to 7-day retention, so a retried POST returns the original result rather than
+charging twice. Use a saga with compensating transactions across the card network, not a two-phase commit
+you do not control. Be explicit that you prefer a stuck payment over a duplicated one, and that you will build a
+reconciliation job comparing your ledger to the processor&#x27;s settlement file daily with a break-report queue for
+humans.
+The mistake. Reaching for eventual consistency reflexively. &quot;The balance will converge&quot; is a failing answer
+when the question is whether a user can spend the same 100 dollars twice. The other mistake is inventing
+exactly-once delivery. Say at-least-once delivery plus idempotent handlers equals exactly-once effect, which is
+the sentence they are listening for. Chapter 14 covers idempotency mechanics and Chapter 18 covers sagas; do
+not re-derive them, cite them.
+Interview probe. Your service writes the ledger row, then publishes an event, then the process crashes between
+the two. What is the state of the world? Strong answer. That is exactly why I would not publish from application
+code. The ledger write and an outbox row commit in one local transaction, and a change-data-capture reader tails
+the outbox and publishes at-least-once. Consumers deduplicate on the event ID. The failure mode becomes
+delayed publication, which is recoverable, instead of a ledger entry no downstream system knows about, which is
+a reconciliation break. Red flag. Candidate says they will publish first and write second so that &quot;nothing is lost&quot;,
+creating phantom events for money that never moved.
+</p><h3 id="cloud-and-infrastructure-vendors-1472">Cloud and infrastructure vendors</h3><p>
+What they weight. Multi-tenancy, quotas and fair-share scheduling, the control-plane and data-plane split,
+blast-radius containment by cell or region, and API and versioning discipline. Your users are other engineers
+and their misuse is your outage.
+1112</p></section><section id="page-1113"><small>Page 1113</small><p>Chapter 39. Company Playbooks and Level Calibration
+Questions they favour. Design a rate limiter as a service, a metadata or configuration service, a job scheduler,
+an object-store gateway, a managed queue, a metrics ingestion pipeline, a service mesh sidecar&#x27;s config distri‐
+bution.
+Shape of a strong answer. Draw the control plane and data plane as separate systems with a stated invariant:
+the data plane keeps serving when the control plane is entirely down, because it caches its last-known-good
+configuration locally with a staleness bound of, say, 60 seconds. Then design for the noisy neighbour: per-
+tenant token buckets, a per-tenant concurrency cap, and a global admission controller that sheds load in
+tenant priority order. Give the tenant distribution real numbers — if the top tenant is 40 percent of traffic,
+shared-nothing pools per tenant are wasteful and per-tenant quotas over a shared pool with dedicated cells for
+the top 10 tenants is the usual shape. Talk about cells: 20 cells of 5,000 tenants each means one bad deploy
+affects 5 percent of customers.
+The mistake. Designing a single global system and only mentioning tenants when asked. Also: unbounded
+generosity in the API. If your API lets a caller request 10,000 items in one page, you have designed your own
+outage; interviewers at this archetype look for pagination caps, request size limits, and a documented 429 with
+Retry-After.
+</p><h3 id="enterprise-business-to-business-software-1473">Enterprise business-to-business software</h3><p>
+What they weight. Tenancy isolation as a compliance property, not just a performance one; integration with
+systems you do not own; data residency; role-based access control; and per-tenant configurability without
+forking the codebase. Scale is modest — 5,000 tenants and 200 QPS — and complexity is elsewhere.
+Questions they favour. Multi-tenant reporting and export, SSO and SCIM user provisioning, webhook deliv‐
+ery with retries and per-customer signing keys, audit-log service, connector framework to third-party CRMs
+and ERPs, a workflow or approval engine.
+Shape of a strong answer. Compare the three tenancy models — shared schema with a tenant_id partition
+key, schema per tenant, database per tenant — as a table with cost, isolation, noisy-neighbour blast radius and
+migration pain, and pick shared-schema with row-level security for the long tail plus database-per-tenant for
+the enterprise tier that contractually demands it. Then design outbound integration properly: at-least-once
+webhook delivery with exponential backoff to 24 hours, a dead-letter queue, HMAC request signing, and per-
+tenant delivery ordering. Mention that a customer&#x27;s endpoint being down for six hours is normal, not excep‐
+tional.
+The mistake. Answering as if this were consumer scale. Estimating 100k QPS for a product with 5,000 busi‐
+ness customers signals you did not think about the domain. The other mistake is hand-waving integration: &quot;we
+call their API&quot; is not a design when their API is rate-limited to 100 requests per minute and has no bulk end‐
+point.
+</p><h3 id="quantitative-trading-firms-1474">Quantitative trading firms</h3><p>
+What they weight. Determinism, explicit latency budgets in microseconds, mechanical sympathy, and correct-
+by-construction sequencing. They will actively penalise reflexive horizontal scaling: adding a node adds a
+network hop and a nondeterministic interleaving, both of which are costs here.
+Questions they favour. Limit order book in memory, market-data feed handler with gap detection and A-and-
+B line arbitration, a deterministic event-sourced matching engine, a risk check on the order path with a 5-
+microsecond budget, a time-series store for tick data.
+1113</p></section><section id="page-1114"><small>Page 1114</small><p>Chapter 39. Company Playbooks and Level Calibration
+Shape of a strong answer. Budget the path: 500 nanoseconds for NIC to userspace with kernel bypass, 1 mi‐
+crosecond for feed decode, 2 microseconds for book update and strategy, 1 microsecond out, and say where
+the p99.9 tail comes from — garbage collection, page faults, cache misses, NUMA crossings. Prefer a single-
+threaded event loop over a lock-free multi-threaded one and justify it: one writer means no contention, a
+replayable input log means bit-identical reproduction of yesterday&#x27;s session, and correctness auditing becomes
+possible. Use arrays and preallocated pools rather than hash maps of pointers; mention that a price-level array
+indexed by ticks beats a tree for the top of book.
+The mistake. Reaching for Kafka, microservices and a database. &quot;I&#x27;d shard the order book across ten nodes&quot;
+fails immediately, because the book must be sequenced and a distributed book means either consensus latency
+or an inconsistent book. Scale vertically, then partition by instrument — never within an instrument. This
+archetype is safe to skip entirely if you are not interviewing there; the techniques transfer poorly to the other
+seven.
+In practice. A candidate asked to design a market-data handler spent eight minutes on a Kafka topic per venue.
+The interviewer&#x27;s actual system had a 3-microsecond budget end to end; a single Kafka hop is three orders of
+magnitude over that. The design was competent and irrelevant, which reads the same as incompetent on a score
+sheet.
+</p><h3 id="early-stage-startups-1475">Early-stage startups</h3><p>
+What they weight. Judgement about what not to build. Can you ship the simplest thing that serves 10,000
+users this quarter, name the number at which it breaks, and cut scope out loud rather than quietly? Breadth
+matters more than depth: you will own the queue, the deploy and the on-call.
+Questions they favour. Deliberately open prompts — &quot;design our product&#x27;s backend&quot;, &quot;how would you add
+search&quot;, &quot;we have one Postgres and it is at 80 percent CPU, what now&quot; — plus a lot of pragmatism probing:
+managed service versus self-hosted, when to introduce a queue at all.
+Shape of a strong answer. One service, one Postgres, one object store, a managed queue if you truly need
+async, and a cache only when you can name the query that needs it. Say the breaking points: Postgres on one
+primary handles single-digit thousands of write transactions per second and hundreds of gigabytes comfort‐
+ably, so at 50 GB and 300 write QPS you have 18 months of headroom and should spend the time on product.
+Then list what you deliberately did not build — no service mesh, no Kubernetes, no CQRS — and what
+evidence would change your mind.
+The mistake. Performing scale. Proposing microservices, Kafka and a multi-region active-active topology for a
+product with 2,000 users signals you will burn their runway. The mirror-image mistake also fails: &quot;we don&#x27;t
+need to think about scale&quot; with no stated limits. The strong answer is simple with numbers attached.
+1114</p></section><section id="page-1115"><small>Page 1115</small><p>Chapter 39. Company Playbooks and Level Calibration
+</p><h3 id="archetype-summary-1476">Archetype summary</h3><p>
+Archetype Emphasise De-emphasise Two likely questions
+Consumer
+scale
+Fan-out on write versus read, cache
+tiers, hot keys, QPS arithmetic
+Strict serialisability, per-
+tenant quotas
+Design a news feed. Design notifica‐
+tion fan-out.
+Streaming and
+media
+Bandwidth and storage arithmetic,
+CDN offload, async transcode,
+adaptive bitrate
+Transactional correctness,
+ledgering
+Design video upload and playback.
+Design low-latency live streaming.
+Marketplaces
+and logistics
+Matching objective, geospatial index,
+holds and double-booking, both sides
+of supply
+Petabyte-scale storage, mi‐
+crosecond latency
+Design ride dispatch. Design seat
+booking with holds.
+Payments and
+fintech
+Idempotency keys, double-entry
+ledger, outbox and CDC, saga, recon‐
+ciliation, audit
+Peak QPS heroics, aggress‐
+ive caching of balances
+Design a wallet and ledger. Design
+refunds and chargebacks.
+Cloud and in‐
+frastructure
+Control plane versus data plane, per-
+tenant quotas, cells and blast radius,
+API limits
+Product features, UI con‐
+cerns
+Design a rate limiter as a service.
+Design a job scheduler.
+Enterprise
+B2B
+Tenancy isolation model, RBAC, web‐
+hook delivery and retries, data resid‐
+ency
+Extreme scale, exotic shard‐
+ing
+Design multi-tenant reporting.
+Design SCIM provisioning and SSO.
+Quant trading Latency budget in microseconds, de‐
+terminism, single writer, replayable log,
+tail sources
+Horizontal scaling, eventual
+consistency, managed cloud
+services
+Design a limit order book. Design a
+feed handler with gap recovery.
+Early-stage
+startup
+Simplest sufficient design, explicit
+breaking points, scope cuts, managed
+services
+Premature partitioning, multi-
+region, custom infrastructure
+Design our backend for 10k users.
+Postgres is at 80 percent CPU, now
+what.
+</p><h3 id="infrastructure-round-or-product-round-1477">Infrastructure round or product round</h3><p>
+Most loops at the larger archetypes have two distinct design rounds with different rubrics. The product design
+round scores requirements gathering, entity and API modelling, read and write path shape, and whether you
+asked who the user is. The infrastructure design round scores throughput, partitioning, consistency, failure
+modes and operability, and it does not care about your entity names. Being in the wrong mode is one of the
+most common avoidable failures: doing forty minutes of schema design in an infrastructure round reads as
+unable to reason about scale, and doing throughput arithmetic in a product round reads as unable to talk to a
+product manager.
+Tell them apart from the phrasing.
+1115</p></section><section id="page-1116"><small>Page 1116</small><p>Chapter 39. Company Playbooks and Level Calibration
+The prompt as stated
+Does it name an
+end user
+no
+Is the caller
+another
+engineering team
+yes
+no
+Does the prompt
+state a budget or
+an SLO
+yes
+no yes
+Product design round
+Infrastructure design
+round
+Requirements and
+entities and API and
+read path
+Throughput and
+partitioning and tenancy
+and failure
+Figure 39.1 — Infrastructure round or product round
+Signal in the prompt Likely round
+&quot;Design a feature that lets users …&quot; Product
+&quot;Design a service that other teams call to …&quot; Infrastructure
+&quot;Handle 2 million writes per second with p99 under 50 ms&quot; Infrastructure
+&quot;How would you know if this feature is working&quot; Product
+&quot;What is the API and what does the client see&quot; Product
+&quot;One tenant sends 100x the traffic of the median&quot; Infrastructure
+1116</p></section><section id="page-1117"><small>Page 1117</small><p>Chapter 39. Company Playbooks and Level Calibration
+If you genuinely cannot tell, ask in one sentence: &quot;Would you like me to spend the time on product require‐
+ments and the API, or on scale, partitioning and failure modes? I can do both but the depth trade-off matters.&quot;
+That question is scored positively in both modes.
+</p><h3 id="researching-a-specific-loop-honestly-1478">Researching a specific loop honestly</h3><p>
+What the recruiter will tell you if you ask. More than candidates expect, because they want you to pass. Ask,
+in one message: how many design rounds, whether any is explicitly infrastructure versus product, the level
+being assessed and the rubric dimensions used, whether a coding round shares the design slot, and whether
+the interviewers are from the hiring team or a central pool. Recruiters routinely answer all five. They will not
+give you the question bank, and asking for it damages the relationship.
+What the job description reveals. Read the &quot;you will&quot; bullets as a question generator. Named technologies
+imply the deep dive — a description mentioning Flink and change data capture means streaming semantics,
+watermarks and exactly-once sinks; one mentioning Kubernetes operators and quotas means the infrastructure
+archetype. &quot;Partner with product managers to define&quot; means a product design round exists. Team-level detail
+— &quot;our team owns the notification platform&quot; — is the single highest-signal line in the posting, because
+interviewers overwhelmingly ask about the system they own.
+What public engineering blogs are worth reading. Two or three posts, not twenty, and only from the team
+you are interviewing with or its immediate neighbour. Look for the post that explains a migration and its
+numbers, because that gives you their vocabulary and their scars. Skip papers and conference talks older than
+about five years unless the interviewer&#x27;s own name is on them, and if you cite a well-known public design, say
+when it is dated — many published architectures have since been replaced internally. Use the reading to
+choose defaults and terminology, never to recite: &quot;I believe you moved from X to Y for reason Z, so let me start
+from Y&quot; is strong; reciting their internal component names without understanding is worse than saying noth‐
+ing.
+Red flag. Candidate opens with &quot;I read your blog post so I&#x27;ll just build what you built&quot;, then cannot justify any
+choice in it when pushed. Interviewers read that as pattern-matching, and it removes the entire signal the round
+exists to collect.
+</p><h3 id="calibrating-one-question-across-four-levels-1479">Calibrating one question across four levels</h3><p>
+The fastest way to understand levelling is to watch four candidates answer the same sub-problem on the same
+question. The anchor question below is one of the most level-discriminating in circulation because it has a
+genuine hot-partition problem, a genuine one-way door, and a natural place for the interviewer to change the
+requirements.
+The anchor question. Design ticketing for live events. Working numbers, which the candidate is expected to
+establish rather than receive:
+1117</p></section><section id="page-1118"><small>Page 1118</small><p>Chapter 39. Company Playbooks and Level Calibration
+Quantity Value Where it comes from
+Events on sale at once 4,000 product assumption, stated aloud
+Seats per event 18,000 average, 80,000 largest stadium sizes
+Active inventory rows 4,000 × 18,000 = 72M rows multiplication
+Row size 250 B seat id, section, price, state, hold owner, version
+Total active inventory 72M × 250 B = 18 GB fits in the RAM of one machine
+Onsale spike 400k clients arriving within 30 s marketing-driven
+Peak reserve attempts 25,000 per second, one event 400k clients retrying
+Steady-state writes ~300 per second, platform-wide off-peak
+Seat-map reads during onsale 400k clients polling every 3 s = 133k QPS polling assumption
+Hold TTL and conversion 8 minutes, ~70% convert to payment industry-typical
+The 18 GB figure and the 25,000-per-second-on-one-event figure are the two numbers that separate the levels.
+Everything below is a fragment of a real-shaped transcript, lightly cleaned up.
+</p><h3 id="sub-problem-1-choosing-the-store-for-seat-inventory-1480">Sub-problem 1. Choosing the store for seat inventory</h3><p>
+Mid level. &quot;I would use a relational database, probably Postgres, for the seats and a Redis cache in front for
+the seat map. Seats need transactions so a NoSQL store would not work. I would put an index on event id.&quot;
+What it demonstrated: correct default, correct instinct that reservation needs atomicity. But there is no number
+anywhere. &quot;NoSQL would not work&quot; is a slogan, not an argument — several document stores do single-
+partition transactions. Reads as competent mid.
+Senior level. &quot;Active inventory is 18 GB, which is small — that rules out anything exotic. The access pattern is
+a single-partition read-modify-write on one seat, keyed by event id, so I want the whole event&#x27;s inventory
+colocated. Postgres with event_id as the partition key, one row per seat, optimistic concurrency on a version
+column. At 300 writes per second steady state a single primary is nowhere near saturated; I only need to think
+harder about the 30-second onsale window, which is 25,000 attempts per second on one event. What I give up
+by picking one primary is write availability during failover, roughly 10 to 30 seconds with managed failover,
+and that is 10 to 30 seconds during which nobody can buy a ticket.&quot;
+What it demonstrated: quantified before choosing, stated the partition key with its reason, named the cost of
+the choice in seconds, and separated steady state from peak. This is the senior bar.
+Staff level. &quot;18 GB of active inventory is the whole design. I would not treat this as a database problem at all
+— I would keep the authoritative seat state for an event in a single-writer in-memory process, one shard per
+event, with an append-only journal to Postgres or Kafka for durability and recovery. Reserving a seat becomes
+a compare-and-set in RAM at a few microseconds instead of a 1 to 2 ms round trip, so 25,000 per second on
+one event is comfortable on one core. The cost is that I now own leader election, shard placement and
+recovery time — if the process dies I have to replay the journal, and I need to be able to say that replaying 20
+MB of journal takes under 2 seconds. I would only build this for the top 50 events by demand and run
+everything else on plain Postgres, because 99% of events never exceed 500 attempts per second and do not
+deserve the operational surface.&quot;
+What it demonstrated: a simpler mechanism justified by arithmetic, the operational consequence named
+without prompting, and a scoped rollout so the complexity is paid for only where it is needed.
+1118</p></section><section id="page-1119"><small>Page 1119</small><p>Chapter 39. Company Playbooks and Level Calibration
+Principal level. &quot;Before I choose, I want to challenge the requirement that seat selection is authoritative at
+reserve time. Ticketmaster-style products historically moved high-demand onsales to a queue-then-assign mod‐
+el precisely because seat-picking at 25,000 attempts per second is a self-inflicted contention problem: 30,000
+people fighting over the same 200 good seats produces a 99% failure rate and the failures are the customer-
+visible product. If I can get the business to accept best-available assignment for the first 5 minutes of an
+onsale, contention disappears — I hand out seats from a pre-sharded pool, 80 buckets of 1,000 seats each, and
+the hot partition never exists. I would then run boring Postgres everywhere and spend the engineering budget
+on the waiting room and on fraud, which is where the actual revenue loss is. If the business says no, I fall back
+to the single-writer in-memory shard and I would tell you now that it costs about one engineer-quarter and
+adds a new on-call surface.&quot;
+What it demonstrated: reframed the requirement, killed the hard problem instead of solving it, priced the
+alternative in engineer-time, and still had the fallback design ready.
+Rule of thumb. If your answer to &quot;which store&quot; does not contain a number, it is a mid-level answer regardless of
+which store you picked. If it does not contain what you gave up, it is not yet senior.
+</p><h3 id="sub-problem-2-the-hot-partition-when-one-event-goes-on-sale-1481">Sub-problem 2. The hot partition when one event goes on sale</h3><p>
+The interviewer pushes: all 25,000 requests per second land on one event id. What happens?
+Mid level. &quot;That is a hot partition, so I would add caching and scale out the read replicas. I could also shard by
+seat id instead of event id to spread the load.&quot;
+What it demonstrated: named the problem correctly, then reached for two mechanisms that do not fix it.
+Replicas do not help writes; sharding by seat id spreads writes but breaks the &quot;how many seats are left in this
+section&quot; read and any multi-seat reservation. No failure reasoning.
+Senior level. &quot;Reads and writes need different answers. The 133k QPS of seat-map reads I serve from a cache
+with a 1-second TTL and single-flight so a miss does not become a thundering herd — stale-by-one-second
+seat availability is acceptable because the map is advisory and the reserve call is the source of truth. The
+25,000 write attempts per second I do not try to absorb. I put a virtual waiting room in front: clients get a
+signed token with an admit time, and I admit 2,000 per second, which is 12x the 165 per second I can actually
+convert given an 8-minute hold and 70% conversion. That converts a hot partition into a queue I control.
+What I gave up is immediacy — a user may wait 4 minutes — and I have made the token service a new single
+point of failure, so it needs to fail open to a fixed admit rate rather than fail closed.&quot;
+What it demonstrated: separated the read and write problem, load shedding at the front door instead of
+heroics at the back, an explicit ratio justifying the admit rate, and the failure mode of the new component.
+Staff level. &quot;Same waiting room, and then two things I want on the record. First, sub-partition within the
+event: I split the 80,000 seats into 80 lock domains by section so that a lock conflict on section 112 does not
+serialise a purchase in section 340. That takes the effective contention from 25,000 to about 300 per domain
+and it is the cheapest change in the design. Second, the hot partition is not the outage — the outage is the
+retry storm. 400k clients with a 1-second retry and no jitter produce a synchronised 400k QPS wall every
+second after the first failure. So the client contract matters more than the server: server-set Retry-After, ex‐
+ponential backoff with full jitter, and a hard concurrency limit at the gateway that sheds with 429 rather than
+queueing, because queueing at the gateway just moves the collapse 40 seconds later. Blast radius: the shard
+for one event must not share a connection pool with the other 3,999 events, so I isolate pools per shard.&quot;
+What it demonstrated: reduced contention structurally, identified that the real failure is client-driven
+amplification, and bounded the blast radius. Chapter 6 covers partitioning and hot keys in general; what
+makes this staff is the ordering — cheapest structural fix first, then the amplification, then isolation.
+1119</p></section><section id="page-1120"><small>Page 1120</small><p>Chapter 39. Company Playbooks and Level Calibration
+Principal level. &quot;I would ask what our tolerance for overselling is, because that number changes the whole
+design. If the answer is strictly zero, everything stays serialised somewhere and we live with the throughput
+ceiling. If the answer is &#x27;we can absorb 0.1% and compensate with an upgrade&#x27;, I can hand out optimistic
+grants from a pre-allocated per-region quota with no cross-region coordination at all, reconcile asynchron‐
+ously, and pay for the 20-odd oversells per 20,000-seat event out of the customer-service budget. That is a
+business decision, not an engineering one, and it is worth roughly a 10x difference in infrastructure and about
+six weeks of build time. My recommendation would be strict-zero for reserved seating and quota-based for
+general admission, because general admission is where the volume is and where seat identity does not matter.&quot;
+What it demonstrated: found the requirement that actually determines the architecture, priced both branches,
+and gave a recommendation rather than a menu.
+Interview probe. Your waiting room admits 2,000 users per second. The token service goes down. What hap‐
+pens? Strong answer. The gateway falls back to a static admit rate — a fixed token bucket per instance sized to
+the same 2,000 per second in aggregate — so we degrade to fair-ish random admission instead of ordered
+admission. Losing queue order is a fairness complaint; losing the limiter is an outage of the entire onsale. Red
+flag. Candidate says the token service is highly available so this will not happen. Every availability figure is a
+probability, not a promise, and the follow-up exists precisely to see whether you have a degraded mode.
+</p><h3 id="sub-problem-3-a-requirement-change-twenty-five-minutes-in-1482">Sub-problem 3. A requirement change twenty-five minutes in</h3><p>
+The interviewer says: we have just signed 12 resale partners who sell the same inventory through their own APIs.
+A seat must never be sold twice. They want 99.99% on the reserve endpoint.
+Mid level. &quot;I would expose a REST API for the partners with API keys and rate limits, and reuse the same
+reserve endpoint. For 99.99% I would run multi-region with a load balancer.&quot;
+What it demonstrated: heard the words, answered the words. Nothing about the interaction between partner
+traffic and the existing contention, nothing about what &quot;never sold twice&quot; costs, and a 99.99% claim with no
+dependency arithmetic behind it.
+Senior level. &quot;Three consequences. One, partners retry, so the reserve call needs an idempotency key supplied
+by the partner and stored for 24 hours, otherwise one network timeout becomes two seats held. Two, &#x27;never
+sold twice&#x27; means partners cannot hold local inventory, so every partner reserve is a synchronous call into my
+single-writer shard — my write path is now on their critical path and my tail latency is their conversion rate,
+so I owe them a p99 number, say 150 ms. Three, I want to be careful about 99.99%: that is 52 minutes a year,
+and my reserve path currently calls a fraud service at 99.95% and a payment authorisation at 99.9%. Multi‐
+plied out that is 99.84%, about 14 hours a year. I cannot promise 99.99% end to end unless I make fraud
+advisory with a fail-open default and move payment authorisation out of the reserve path behind the 8-minute
+hold. Then reserve depends only on my shard and I can defend 99.99%.&quot;
+What it demonstrated: caught an availability claim that the dependency chain contradicts and did the multi‐
+plication out loud. This single move is the most reliable senior-to-staff signal there is.
+Staff level. &quot;Everything above, plus: the partner API is a one-way door. Once 12 partners have integrated, the
+request and response shape is frozen for years — I have changed a schema decision into a contract-renegoti‐
+ation-with-12-companies decision. So I would version the API from day one, return an opaque hold_id rather
+than anything structural, never expose internal seat ids, and put per-partner quotas in from the start because
+retrofitting a quota onto a partner who has come to depend on unlimited burst is a commercial conversation,
+not a config change. Migration cost: our existing internal callers are the same endpoint, so I would split them
+— internal callers get the fast path, partners get a facade — which costs about three weeks and one extra
+deployment unit but means a partner incident cannot take down our own checkout. What I would not build: a
+real-time push feed of inventory changes to partners. They will ask for it. It is a fan-out-on-write problem
+1120</p></section><section id="page-1121"><small>Page 1121</small><p>Chapter 39. Company Playbooks and Level Calibration
+across 12 consumers with no natural batching, and polling a 1-second-stale availability summary covers 95%
+of the value at 5% of the cost.&quot;
+What it demonstrated: named the one-way door, named the migration and organisational cost, and said expli‐
+citly what it would refuse to build and why. That last sentence is what staff interviewers are listening for.
+Principal level. &quot;I would push back on the shape of the deal before I design to it. Synchronous inventory
+access for 12 partners makes our availability their availability and makes their traffic our incident, and we are
+giving that away for resale margin. The alternative is consignment: allocate each partner a fixed block of seats
+they own outright, settled hourly, with an explicit return window. No distributed transaction, no shared hot
+partition, no 99.99% obligation on a synchronous path, and each partner&#x27;s failure is contained to their own
+block. It sells fewer seats in the tail — maybe 2% unsold inventory that a shared pool would have cleared —
+and that 2% is the price of the architecture. Phase one is consignment for all 12 partners in about six weeks.
+Phase two, only if the unsold tail actually measures above 2%, is a shared pool for the last 24 hours before an
+event, where volumes are low enough that a synchronous path is safe. I would not build phase two on specula‐
+tion.&quot;
+What it demonstrated: challenged the requirement on commercial grounds, proposed a phased plan with what
+ships first and the measurement that would trigger phase two, and quantified the cost of its own recommenda‐
+tion.
+</p><h3 id="the-signals-that-move-you-up-1483">The signals that move you up</h3><p>
+Signal What it sounds like Reads as
+Quantify before choosing &quot;18 GB of active inventory, so this is not a scale problem&quot; senior
+Name a trade-off unprompted &quot;I give up 10 to 30 seconds of write availability at failover&quot; senior
+Propose the simpler design and
+defend it
+&quot;One in-memory writer instead of a distributed lock, and here is the
+recovery time&quot;
+staff
+Identify the requirement that actually
+matters
+&quot;Whether we tolerate 0.1% oversell is a 10x infrastructure difference&quot; staff
+Describe the operational consequence &quot;This adds a new on-call surface and a journal-replay runbook&quot; staff
+Price the alternative in time and
+people
+&quot;Six weeks and one engineer, versus one quarter&quot; principal
+Say what you will not build &quot;Not a push feed — polling gets 95% of the value&quot; staff and
+above
+The order matters. Quantifying is table stakes at senior; volunteering the trade-off before being asked is the
+difference between a pass and a strong pass; pricing the option in engineer-weeks is what makes an
+interviewer reach for the staff column.
+1121</p></section><section id="page-1122"><small>Page 1122</small><p>Chapter 39. Company Playbooks and Level Calibration
+</p><h3 id="the-signals-that-move-you-down-1484">The signals that move you down</h3><p>
+Anti-signal What the interviewer writes down Cheapest fix
+No numbers anywhere &quot;could not size the problem&quot; one multiplication per major choice
+A component with no justification &quot;cargo-culted Kafka&quot; delete it, or state the number that forced it
+Availability figure the chain contradicts &quot;claimed 99.99% behind a 99.9% de‐
+pendency&quot;
+multiply the chain out loud
+Ignoring failure &quot;no degraded mode&quot; for each box, say what happens when it is
+down
+Treating a one-way door as reversible &quot;did not see the partner API was a con‐
+tract&quot;
+ask &quot;who else depends on this shape&quot;
+Cannot say what would break &quot;no bottleneck identified&quot; name the first component to saturate and
+the QPS
+Answering the words instead of the re‐
+quirement
+&quot;designed to the request, not the prob‐
+lem&quot;
+restate the requirement in your own
+numbers first
+Red flag. Candidate adds a message queue, a search index and a graph database in the first four minutes and
+cannot say what the queue is buffering against. Three unjustified components read worse than a single service
+and one database, because the single service and one database shows judgement about when to stop.
+</p><h3 id="what-staff-and-above-are-expected-to-add-1485">What staff and above are expected to add</h3><p>
+At senior you are scored on the design. At staff you are scored on the decision-making around the design,
+which is four specific additions:
+•
+•
+•
+•
+Challenge the requirements. Not reflexively. Name the requirement, name what it costs, and propose the
+cheaper requirement. &quot;Strict zero oversell for reserved seating, quota for general admission&quot; is a challenge
+with a recommendation attached.
+Name the organisational and migration cost. How many teams have to change, how long the dual-write
+window is, who owns the new component at 3 a.m. A design that requires three teams to coordinate a
+cutover is a worse design than one that does not, even if the diagram is prettier.
+Propose a phased plan with what ships first. Phase one in six weeks, the measurement that triggers
+phase two, and the explicit statement that phase two may never happen.
+Say what you would not build. This is the most under-used move in the entire interview. It demonstrates
+that you understand cost, and it pre-empts the interviewer&#x27;s scope-creep probe.
+</p><h3 id="recovery-1486">Recovery</h3><p>
+Recovery is a graded skill, not damage control. Interviewers deliberately create the conditions for it, because
+how you handle being wrong predicts how you behave in a design review.
+1122</p></section><section id="page-1123"><small>Page 1123</small><p>Chapter 39. Company Playbooks and Level Calibration
+</p><h3 id="when-you-realise-the-design-is-wrong-twenty-minutes-in-1487">When you realise the design is wrong twenty minutes in</h3><p>
+You notice the design is
+wrong
+Does it break a
+stated requirement
+no
+yes
+Log it aloud as a known
+limit and continue
+Is the fix local
+to one component
+yes
+no
+More than fifteen
+minutes left
+Swap that component and
+restate the number that
+forced it
+yes
+no
+Say it out loud and
+redraw the write path
+only
+Name the flaw and the
+fix you would make
+Re-verify the capacity
+arithmetic
+Figure 39.2 — When you realise the design is wrong twenty minutes in
+The words that preserve credibility are causal, not apologetic: &quot;I want to revise something. I said one Postgres
+primary handles the write path, but I did the arithmetic on steady state and forgot the onsale spike — 25,000
+attempts per second on one row family will not work. The change is a waiting room in front, admit rate 2,000
+per second. The rest of the design stands.&quot; Cause, correction, scope of the correction. Never &quot;sorry, I messed
+that up&quot; and never a silent redraw — a silent redraw looks like you did not notice, which is strictly worse than
+noticing.
+Redraw only what changed. Candidates lose the round not by being wrong but by restarting from a blank
+whiteboard with 15 minutes left.
+1123</p></section><section id="page-1124"><small>Page 1124</small><p>Chapter 39. Company Playbooks and Level Calibration
+In practice. In hiring debriefs, &quot;caught and corrected their own error mid-interview&quot; is written down as a positive
+signal roughly as often as it is written down as a negative one — and it is almost always positive when the
+candidate named the number that caused the error. Self-correction without a number reads as flailing; self-
+correction with a number reads as engineering.
+</p><h3 id="when-you-have-never-used-the-technology-1488">When you have never used the technology</h3><p>
+You will be asked about something you have not touched. The scoring is on whether you can reason about a
+category from its properties, and on whether you are honest.
+The move: place it in a category, state the properties you would expect, say what you would verify, and offer
+the thing you have used instead. &quot;I have not run Cassandra in production. I would expect a leaderless quorum
+store with tunable consistency, so I would expect fast writes, no cross-partition transactions, and read repair
+costs. For this seat-reservation path I would specifically need to verify whether lightweight transactions give
+me a compare-and-set on one row and what their latency penalty is, because that is the whole reason I would
+be choosing it. I have solved this shape before with DynamoDB conditional writes.&quot;
+Interview probe. How would Kafka&#x27;s exactly-once semantics change your outbox pattern here? Strong answer.
+&quot;I have used at-least-once with an idempotency key and never relied on transactional producers, so let me reason
+from what the guarantee actually covers — producer to broker to consumer offset within one cluster, not the side
+effect in my database. My charge to the payment provider still needs its own idempotency key regardless, so
+exactly-once would let me drop the dedup table on the internal hop and not much else. Correct me if that framing
+is wrong.&quot; Red flag. Candidate bluffs specifics — a config flag, a version number, a latency figure — and the
+interviewer, who runs the cluster, knows immediately. One bluff costs more than five admissions of unfamiliarity,
+because it makes every other claim in the interview unverifiable.
+</p><h3 id="when-the-interviewer-is-clearly-steering-you-1489">When the interviewer is clearly steering you</h3><p>
+Steering is a gift and it is time-limited. The pattern is recognisable: they return to the same component twice,
+or ask a question that only has one interesting answer, or say &quot;is there anything about the write path you
+would revisit&quot;. Take the hint immediately and out loud: &quot;You have asked about the reserve path twice, so let
+me assume I am missing something there and re-derive it.&quot;
+If you genuinely disagree with where they are steering, say the disagreement in one sentence with a number,
+then go where they are pointing anyway. &quot;I think the seat-map read path is the smaller risk because it is 133k
+QPS of cacheable reads, but let me work through it.&quot; You get credit for the position and credit for the
+collaboration. Resisting silently for three exchanges is the single most common way strong candidates fail an
+otherwise passing round.
+</p><h3 id="when-you-are-out-of-time-1490">When you are out of time</h3><p>
+With five minutes left, stop designing and start closing. Spend them in this order:
+1124</p></section><section id="page-1125"><small>Page 1125</small><p>Chapter 39. Company Playbooks and Level Calibration
+Minutes
+left
+Do this Why it scores
+5 to 4 State the bottleneck: &quot;first thing to saturate is the reserve shard at ~30k per
+second&quot;
+bottleneck identification is on the
+rubric
+4 to 3 State the two biggest trade-offs you made and what you gave up trade-off articulation is on the rubric
+3 to 2 State one thing you would revisit with more time, and one you deliberately
+skipped
+shows judgement about scope
+2 to 0 Ask your questions about the team it is your interview too
+Do not use the last five minutes adding a component. An unfinished deep dive costs you nothing; an unclosed
+design with no stated bottleneck costs you the level.
+</p><h3 id="the-interviewer-s-constraints-1491">The interviewer&#x27;s constraints</h3><p>
+The push that feels hostile is almost always a probe for depth, and understanding the interviewer&#x27;s constraints
+makes it much easier to read.
+•
+•
+•
+•
+•
+They must fill a rubric with evidence, typically 5 to 8 dimensions, in 40 minutes of your talking. If you stay
+at diagram altitude, they have no evidence for the depth dimensions, so they push harder. The push is a
+request for material, not an attack.
+They usually have a fixed set of follow-ups they must get through. When they cut you off, it is schedule
+pressure, not disapproval. Let yourself be cut off gracefully.
+They are calibrated against a level, and the level is often decided before the loop. &quot;Would not have got
+there without hints&quot; is the phrase that downlevels; each hint they have to give is a mark against the depth
+dimension, so volunteering the thing they were about to ask is worth double.
+They cannot write &quot;seemed smart&quot;. They write quotes. Say the quotable sentence: &quot;18 GB fits in RAM, so
+this is a contention problem, not a scale problem&quot; survives the debrief in a way that twenty minutes of
+competent mumbling does not.
+They are frequently wrong about a detail. If they assert something incorrect, disagree with a number and a
+hedge, not with certainty. Being right rudely is a worse outcome than being right politely, and the
+interviewer&#x27;s peers read the write-up.
+**Rule of thumb. ** Assume every hard question is a depth probe on something they own in production and are
+genuinely curious about. That reframing turns an adversarial 45 minutes into a technical conversation, and
+candidates who make that switch are the ones who get quoted favourably in the debrief.
+1125</p></section><footer><a href="../chapter-38-the-deep-dive-round-and-universal-follow-ups/">← Previous chapter</a><a href="../chapter-40-annotated-mock-rounds/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

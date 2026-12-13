@@ -1,0 +1,694 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 4. Load Balancing, Gateways and the Edge</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 4. Load Balancing, Gateways and the Edge</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=94">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#start-without-one-and-see-what-breaks-101">Start without one, and see what breaks</a><a href="#layer-4-versus-layer-7-102">Layer 4 versus layer 7</a><a href="#choosing-an-algorithm-103">Choosing an algorithm</a><a href="#why-power-of-two-random-choices-is-the-right-default-104">Why power of two random choices is the right default</a><a href="#health-checks-105">Health checks</a><a href="#session-affinity-106">Session affinity</a><a href="#connection-draining-and-graceful-shutdown-107">Connection draining and graceful shutdown</a><a href="#global-traffic-management-108">Global traffic management</a><a href="#layers-of-load-balancing-in-a-real-stack-109">Layers of load balancing in a real stack</a><a href="#software-options-110">Software options</a><a href="#the-api-gateway-one-door-narrow-responsibilities-111">The API gateway: one door, narrow responsibilities</a><a href="#the-anti-pattern-business-logic-in-the-gateway-112">The anti-pattern: business logic in the gateway</a><a href="#the-cdn-113">The CDN</a><a href="#cache-key-design-and-how-query-strings-destroy-hit-rates-114">Cache key design, and how query strings destroy hit rates</a><a href="#ttl-stale-while-revalidate-and-stale-if-error-115">TTL, stale-while-revalidate and stale-if-error</a><a href="#origin-shield-and-request-coalescing-116">Origin shield and request coalescing</a><a href="#purge-invalidation-latency-and-versioned-urls-117">Purge, invalidation latency and versioned URLs</a><a href="#signed-urls-and-access-control-at-the-edge-118">Signed URLs and access control at the edge</a><a href="#dynamic-content-acceleration-119">Dynamic content acceleration</a><a href="#where-rate-limiting-lives-120">Where rate limiting lives</a><a href="#authentication-at-the-edge-versus-in-the-service-121">Authentication at the edge versus in the service</a><a href="#protecting-the-origin-122">Protecting the origin</a><a href="#traffic-steering-for-releases-and-regional-failover-123">Traffic steering for releases and regional failover</a></nav></details></aside><article><section id="page-94"><small>Page 94</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Chapter 4. Load Balancing, Gateways and the
+Edge
+Every diagram you draw in an interview has a box in front of the service, and most candidates never open it.
+This chapter opens it. Start with the load balancer itself: the layer it operates at, how it picks a backend, how
+it decides a backend is dead, and how it hands traffic off during a deploy.
+</p><h3 id="start-without-one-and-see-what-breaks-101">Start without one, and see what breaks</h3><p>
+Two application instances, one DNS name, two A records. Resolvers hand out both addresses and clients pick
+one, so you get approximate round robin for free at zero cost and zero operational surface. This genuinely
+works, and for an internal service with two consumers you should say so rather than reaching for infrastruc‐
+ture.
+It breaks in three specific places. First, health: kill one instance and roughly half of new connections keep
+landing on a dead address until the record is pulled and every cached copy expires. With a 60-second TTL that
+is a floor, not a guarantee — Java clients with the default JVM DNS cache and resolvers that ignore short TTLs
+routinely hold records for 5 to 15 minutes, so you are looking at minutes of 50% error rate. Second, distribu‐
+tion: DNS round robin is per-resolution, not per-request, so one large corporate resolver behind a NAT can pin
+30% of your traffic to one instance. Third, capability: DNS cannot terminate TLS, cannot retry, cannot shed
+load, and cannot tell you a p99 per backend.
+So you put a load balancer in the path. Now the first real question is what it can see.
+</p><h3 id="layer-4-versus-layer-7-102">Layer 4 versus layer 7</h3><p>
+A layer 4 balancer forwards TCP or UDP. It reads the 5-tuple — source IP, source port, destination IP,
+destination port, protocol — picks a backend once per connection, and after that it is moving bytes. A layer 7
+balancer terminates the connection, parses HTTP, and makes a decision per request.
+94</p></section><section id="page-95"><small>Page 95</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Property Layer 4 Layer 7
+What it sees 5-tuple, TCP flags, bytes Method, path, headers, cookies, gRPC method, body if it buffers
+Decision granu‐
+larity
+Once per connection Per request, so 10k requests on one HTTP/2 connection can hit
+10k different backends
+Can it retry No. A failed connection is the client&#x27;s
+problem
+Yes. Idempotent GET retried on another backend, with a retry
+budget
+TLS Passthrough, or terminate and re-encrypt
+without parsing
+Terminates. Sees plaintext, can inject headers, needs the
+certificate and private key
+Added latency 50 to 200 microseconds, often less with
+kernel-bypass or DSR
+0.5 to 2 ms per hop, plus TLS handshake cost on new connec‐
+tions
+Throughput per
+node
+Millions of packets per second on
+commodity hardware
+Tens of thousands of requests per second per core, dominated by
+TLS and header parsing
+Cost Cheap, near-linear, easy to scale with
+ECMP
+3 to 10x the CPU per unit of traffic, plus certificate management
+and a config surface that can take you down
+Observability Connections, bytes, SYN rate Status codes, per-route p99, per-tenant rates
+The honest cost of layer 7 is not latency, it is blast radius. A layer 4 balancer has almost no way to misroute
+your traffic; a layer 7 config with a bad route or an expired certificate takes the whole edge down, and it is the
+single most common cause of self-inflicted outages at the edge.
+You genuinely need layer 7 when you need one of these: path or host based routing to different services,
+HTTP-aware retries and timeouts, per-request load balancing across long-lived HTTP/2 or gRPC connections,
+header-based canary and A/B routing, request-level authentication, per-route rate limits, or WAF inspection. If
+none of those apply — a MySQL read pool, a Redis fleet, an SMTP or MQTT front door, or a TLS passthrough
+where the backend must see the client certificate — use layer 4 and keep the money.
+The gRPC case deserves emphasis because it is where candidates lose points. gRPC multiplexes many calls
+onto one long-lived HTTP/2 connection. A layer 4 balancer assigns that connection to one backend at connec‐
+tion time and never moves it, so after a deploy you can end up with 90% of calls hitting the 10 pods that
+happened to be up when clients reconnected. You need layer 7, or client-side balancing with endpoint
+discovery, or a mesh sidecar.
+Interview probe. Your service is gRPC behind a network load balancer and after every deploy a handful of pods
+run at 90% CPU while the rest idle. Why? Strong answer. Layer 4 balances connections, not requests, and gRPC
+keeps one connection open for hours. The clients that reconnected first grabbed the pods that came up first and
+pinned their entire call volume there. Fix it by balancing at layer 7 so each HTTP/2 stream is routed independently,
+or by using client-side balancing with a max connection age of about 5 to 10 minutes plus jitter so connections
+reshuffle continuously. Red flag. Candidate says &quot;add more replicas&quot;. More replicas do not redistribute an
+existing connection.
+</p><h3 id="choosing-an-algorithm-103">Choosing an algorithm</h3><p>
+Assume a fleet of 40 instances serving 20,000 QPS, so 500 QPS each, with a p50 of 8 ms and a p99 of 40 ms.
+95</p></section><section id="page-96"><small>Page 96</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Algorithm Needs Right when What it costs
+Round robin Nothing Homogeneous instances, uni‐
+form request cost, short re‐
+quests
+Ignores that one backend is at 95% CPU because of a
+slow GC pause or a noisy neighbour
+Weighted
+round robin
+Static weights Mixed instance sizes, or shifting
+5% of traffic to a canary
+Weights are guesses and go stale; nobody updates them
+after the instance type changes
+Least con‐
+nections
+In-flight count
+per backend
+Variable request cost, long re‐
+quests, streaming, database
+pools
+Cross-balancer blindness. With 8 balancers each seeing
+one eighth of traffic, &quot;least&quot; is local. Also drives a stam‐
+pede at a freshly started backend, which has 0 connec‐
+tions and gets every new request until it falls over
+Least re‐
+sponse time
+Latency EWMA
+per backend
+Heterogeneous hardware,
+backends whose speed varies
+Feedback loops and oscillation. A backend that is fast
+because it is failing fast attracts more traffic. Always pair
+with error-aware ejection
+Power of two
+random
+choices
+In-flight count
+per backend,
+sampled
+The default for large fleets, 20
+instances and up
+Slightly worse than perfect least-connections; needs a
+load signal, so it is not free in a pure layer 4 packet for‐
+warder
+Consistent
+hashing on a
+key
+A stable key, a
+hash ring
+Cache affinity, sharded stateful
+backends
+Loses even distribution. One hot key is one hot backend,
+permanently
+Source-IP
+hashing
+Nothing bey‐
+ond the packet
+Layer 4 stickiness with no cook‐
+ie available, and the only sticki‐
+ness a UDP or raw TCP balan‐
+cer can offer
+Breaks completely behind a large NAT or a mobile carrier
+proxy, and every scale event reshuffles clients
+</p><h3 id="why-power-of-two-random-choices-is-the-right-default-104">Why power of two random choices is the right default</h3><p>
+Pick two backends uniformly at random, query the load signal you already track for both, send to the less
+loaded one. That is the whole algorithm.
+With plain random and drops to about your code.
+balls into bins, the busiest bin holds about requests. With two choices it
+. For : random gives a peak around 4 to 5 concurrent, two choices gives around 2.
+The gap widens as the fleet grows, and it is the difference between a p99 shaped by luck and one shaped by
+It nearly matches global least connections because most of the harm from random assignment comes from the
+tail of the load distribution, and sampling two candidates is enough to almost always avoid the worst one.
+Crucially it does not suffer least-connections&#x27; stampede problem: a new empty backend is only selected when it
+happens to be one of the two sampled, so it ramps in over seconds instead of being flooded in one.
+import random
+def p2c(backends: list[str], inflight: dict[str, int]) -&gt; str:
+&quot;&quot;&quot;Power of two random choices. backends has &gt;= 2 entries.&quot;&quot;&quot;
+a, b = random.sample(backends, 2)
+return a if inflight[a] &lt;= inflight[b] else b
+Envoy calls this LEAST_REQUEST and samples two by default; NGINX&#x27;s least_conn is true least connections
+per worker; HAProxy&#x27;s leastconn is exact within one process. In an interview, say &quot;power of two random
+choices, which Envoy implements as least request&quot; and you have signalled that you know the difference
+between the name and the mechanism.
+96</p></section><section id="page-97"><small>Page 97</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Use consistent hashing only where affinity buys something measurable. Hashing the cache key across 20
+cache-fronting nodes with a 40 GB working set means each node caches 2 GB instead of all 20 caching the
+same 2 GB, taking a hit rate from perhaps 70% to 95%. Use bounded-load consistent hashing so no node can
+exceed roughly 1.25x the average, and accept that scaling from 20 to 21 nodes invalidates about 1/21 of
+cached entries.
+</p><h3 id="health-checks-105">Health checks</h3><p>
+Active checks are the balancer polling each backend. Passive checks are the balancer watching real traffic and
+reacting to connection errors, timeouts and 5xx responses. You want both: active detects a dead backend with
+no traffic, passive detects a half-broken backend far faster and for the code paths that actually matter.
+A reasonable default: HTTP GET on /healthz, interval 2 seconds, timeout 1 second, 3 consecutive failures to
+eject, 2 consecutive successes to restore. Detection is then about 6 seconds. Tightening to a 1-second interval
+and 2 failures gives 2-second detection at the cost of doubling check traffic — with 8 balancers times 40
+backends that is 320 requests per second of pure health check load, which matters if your check does real
+work.
+Shallow versus deep is the trap.
+•
+•
+Shallow. The process is alive and the event loop is not blocked. Returns 200 unconditionally. Cannot lie
+about dependencies because it does not look at them.
+Deep. Checks the database, the cache, and downstream services. Honest about whether this instance can
+serve a request — and correlated across the entire fleet, because every instance shares those dependencies.
+A 500 ms blip on the primary database makes every deep check fail simultaneously. All 40 backends are
+ejected, the balancer has nothing left, and you have converted a partial degradation into a 100% outage that
+outlasts the blip by your restore interval. This is a real and recurring outage pattern, not a theoretical one.
+The defences, in order of importance:
+1.
+Fail open below a threshold. If fewer than 50% of backends are healthy, ignore health entirely and load
+balance across all of them. Envoy calls this the panic threshold and defaults it to 50%. Broken backends are
+better than no backends.
+2.
+Cap ejections. max_ejection_percent of 10 to 20% means outlier detection can never remove more than
+a few instances.
+3.
+4.
+Separate readiness from liveness from dependency health. Readiness gates traffic and should be shal‐
+low plus local. Liveness restarts the process and should be shallower still — a liveness probe that checks
+the database will crash-loop your whole fleet during a database failover. A deep dependency check belongs
+on a separate endpoint that pages a human and does not route traffic.
+Cache and decouple the deep check. Refresh dependency state in the background every 10 seconds and
+have the endpoint read a cached boolean, so a dependency slowdown does not also make your health
+endpoint time out.
+Outlier detection is the passive half. Typical policy: 5 consecutive gateway failures or a 5xx rate more than 1.5
+standard deviations above the fleet mean over a 10-second window ejects the backend for a base 30 seconds,
+doubling per consecutive ejection up to 5 minutes, with success returning it. This catches the failure modes
+active checks miss entirely — the instance whose disk is full, whose connection pool is exhausted, or that is
+serving 200s with empty bodies.
+97</p></section><section id="page-98"><small>Page 98</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Interview probe. Your health check queries the database. The database fails over for 20 seconds. What does the
+user see? Strong answer. A full outage, probably 30 to 60 seconds long, because every backend fails its check at
+the same moment and the balancer ejects all of them, then restores them only after two consecutive passes.
+Readiness should test only local capacity; dependency health drives alerts, not routing. And I want a panic
+threshold so that when most of the fleet looks unhealthy the balancer stops believing the signal. Red flag. Can‐
+didate calls the deep check &quot;more correct&quot; without noticing that correctness per instance and correctness per
+fleet point in opposite directions here.
+</p><h3 id="session-affinity-106">Session affinity</h3><p>
+Default answer: do not use it. Affinity turns a stateless fleet into a set of partially stateful ones. You lose even
+distribution, you lose the ability to drain a node without losing user state, a hot tenant becomes a hot instance
+you cannot relieve, and every deploy resets a fraction of user sessions. Push state to a shared store — Redis
+with a 30-minute TTL, or a signed cookie or JWT holding the session — and the problem disappears.
+Three legitimate uses:
+1.
+2.
+3.
+Long-lived connections with in-process state. WebSocket and SSE connections, and their subscription
+state, live in one process by definition. This is not really affinity, it is a connection that cannot move.
+Expensive per-user warm state. A recommendation service holding a 50 MB per-user feature cache, or a
+collaborative editor holding the authoritative in-memory document, where a cold start costs 400 ms
+instead of 15 ms. Affinity here is a cache hit rate argument with numbers attached.
+Migration and legacy. An application that keeps session state in memory and that you will not rewrite this
+quarter. Say out loud that this is debt, not design.
+If forced, do it at layer 7 with a balancer-issued cookie: the balancer sets an opaque cookie naming the
+backend, with a 30-minute TTL, and falls back to normal balancing when the named backend is gone. That is
+better than source-IP hashing, which collapses behind NAT, and better than hashing a user ID directly, which
+reshuffles everyone on every scale event. If you must hash, use consistent hashing with bounded load on a
+stable header such as a user or tenant ID, so scaling from 40 to 44 instances moves roughly 9% of users rather
+than all of them. Always design the fallback path: affinity must be a preference, never a requirement, or a
+single instance loss becomes user-visible data loss.
+</p><h3 id="connection-draining-and-graceful-shutdown-107">Connection draining and graceful shutdown</h3><p>
+A pod that exits while holding 200 in-flight requests produces 200 errors. Roll 40 pods one at a time and that
+is 8,000 errors per deploy, from a system with no bug in it.
+The correct shutdown sequence, and the reason for each step:
+1.
+2.
+3.
+4.
+Orchestrator sends SIGTERM and simultaneously starts removing the endpoint. These are concurrent, not
+ordered, so the balancer may keep sending traffic for several seconds after SIGTERM.
+The process immediately fails its readiness probe but keeps serving. Sleep for longer than the balancer&#x27;s
+propagation delay: readiness period times failure threshold, plus config push time. With a 5-second period
+and 2 failures that is 10 to 15 seconds. In Kubernetes this is a preStop hook that sleeps 15 seconds.
+Stop accepting new connections, send HTTP/1.1 Connection: close or an HTTP/2 GOAWAY so clients re‐
+connect elsewhere, and let in-flight requests finish.
+Wait up to a drain timeout, then force close. The timeout must exceed your longest normal request. For a
+60-second upload, a 30-second drain still cuts uploads in half. AWS calls this deregistration delay and
+98</p></section><section id="page-99"><small>Page 99</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+defaults it to 300 seconds; that default combined with a 30-second terminationGracePeriodSeconds is
+the most common misconfiguration in this area.
+5.
+Exit 0.
+Interaction with deploys is where this becomes a design answer rather than a checklist. Surge deploys — add
+the new pod, wait for it to pass readiness, then drain the old one — keep capacity flat but need headroom.
+Rolling with maxUnavailable: 10% on 40 pods removes 4 at a time, so the remaining 36 absorb 555 QPS each
+instead of 500; if you were running at 70% CPU you are now at 78%, which is fine, and if you were at 85%
+you are not. Draining also has to be slow enough that new pods warm up: JIT-compiled services and services
+with cold local caches can be 3 to 5 times slower for the first 30 to 60 seconds, so a slow-start ramp of 30
+seconds on the balancer prevents a fresh pod from being handed its full share instantly.
+Rule of thumb. Drain timeout should exceed your p99.9 request duration, and the pre-drain sleep should exceed
+your health check propagation delay. If you cannot state both numbers for your service, your deploys are drop‐
+ping requests and you have not noticed because the errors are spread across 200 deploys a month.
+</p><h3 id="global-traffic-management-108">Global traffic management</h3><p>
+Getting the user to the right region is a different problem from getting the request to the right instance, and it
+is the one where failover speed is decided.
+Approach How failover
+works
+Realistic failover time What it costs
+DNS with health
+checks and geo
+or latency routing
+Health checker
+marks a region
+down, records
+change
+60 s TTL in theory; 5 to 15
+minutes in practice because of
+resolver and client caching,
+JVM caches and negative
+caching
+Cheap, works everywhere, no special networking.
+Slow, and you cannot control client behaviour
+Anycast, one IP
+announced from
+many sites
+Withdraw the
+BGP announce‐
+ment, routers re‐
+converge
+1 to 30 seconds, sometimes
+sub-second inside your own
+backbone
+Needs your own IP space, an ASN and BGP opera‐
+tions. Route changes can move an established TCP
+flow to a different site and reset it. Traffic follows
+network topology, not capacity, so you can be
+routed to a busy site
+Client-side steer‐
+ing, an SDK
+fetching an end‐
+point list
+Client retries the
+next endpoint,
+config refresh in
+seconds
+1 to 10 seconds Fastest and most controllable, but only for traffic
+from clients you ship. Useless for browsers and
+third-party API callers
+In practice large properties use all three: anycast to the nearest edge point of presence for the TCP and TLS
+handshake, DNS or the edge&#x27;s own routing to pick the origin region, and client-side retry to cover the seconds
+DNS cannot. For an interview, the sentence that lands is: &quot;DNS is my slow, universal failover; anycast is my fast
+failover but resets long-lived flows; and I do not rely on either for anything faster than about 30 seconds
+without a client-side retry.&quot;
+Health-checked DNS failover also needs a capacity story. Failing 3 regions&#x27; traffic into 2 means each surviving
+region takes 50% more load, so either you run every region at under 60% utilisation or your failover is a
+cascading overload. Say which one you chose.
+99</p></section><section id="page-100"><small>Page 100</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+</p><h3 id="layers-of-load-balancing-in-a-real-stack-109">Layers of load balancing in a real stack</h3><p>
+Client
+DNS or anycast steering
+Edge POP with TLS
+termination and layer 7
+routing
+Regional layer 4
+balancer in region A
+Regional layer 4
+balancer in region B
+Regional layer 7 gateway
+Service A sidecar proxy
+Service B sidecar proxy Service A pods
+Service B pods
+Figure 4.1 — Layers of load balancing in a real stack
+Four tiers, each earning its place. The edge terminates TLS close to the user, saving one to two round trips of
+handshake — for a user 150 ms away that is 300 ms off first byte — and absorbs volumetric attacks. The re‐
+gional layer 4 balancer is the scalable, cheap entry point that spreads connections across gateway nodes
+using ECMP. The regional layer 7 gateway does host and path routing, authentication and per-tenant rate
+limits. The service mesh sidecar does the fine-grained work: per-request balancing with power of two ran‐
+dom choices, outlier ejection, retries with budgets, and mutual TLS between services, all with local knowledge
+and no extra network hop to a shared proxy.
+100</p></section><section id="page-101"><small>Page 101</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Each tier adds 0.5 to 2 ms and one more thing that can break. At mid level, drawing one balancer box is fine.
+At senior, you should distinguish edge from regional and explain why layer 7 sits inside rather than every‐
+where. At staff, you should be able to argue for removing a tier: if all your traffic is internal gRPC, the mesh
+alone is enough and a shared internal layer 7 gateway is a hop and a bottleneck you are paying for out of
+habit.
+</p><h3 id="software-options-110">Software options</h3><p>
+Option Strength Weakness Reach for it when
+NGINX Ubiquitous, tiny memory footprint, excel‐
+lent static serving and HTTP/1.1 reverse
+proxying
+Reload-based config, weak native
+gRPC and dynamic service dis‐
+covery in the open source build,
+limited native observability
+Simple layer 7 fronting, TLS ter‐
+mination, static content, a team
+that already knows it
+HAProxy The best pure balancer. Excellent layer 4
+and layer 7, exact least-connections, rich
+health checks, runtime API for dynamic
+changes, very low latency
+Not an extensible platform, smal‐
+ler ecosystem for mesh-style
+control planes
+You want maximum connections
+per node and precise balancing,
+especially TCP pools such as
+databases
+Envoy xDS dynamic config with no reload, first-
+class gRPC and HTTP/2, outlier detection,
+retry budgets, deep stats, the data plane
+behind Istio and most mesh and gateway
+products
+Highest resource use, roughly 50
+to 100 MB per sidecar, and it
+needs a control plane, which is
+real operational cost
+You need per-request balancing,
+dynamic endpoints, a mesh, or
+programmable routing
+Cloud
+managed
+Zero operations, autoscaling, integrated
+certificates and health checks, cross-zone
+by default
+Less control, per-GB and per-hour
+billing that becomes significant
+above roughly 10 Gbps sustained,
+fixed feature set, opaque failure
+modes
+Almost always the right first an‐
+swer, and the right answer in an
+interview unless the question is
+explicitly about running your
+own
+Say the managed option first, then name the reason you would run your own: cost above a few hundred tera‐
+bytes a month, a protocol the managed product does not speak, or routing logic it cannot express. &quot;We ran
+Envoy because we needed xDS-driven endpoint updates every second&quot; is a reason. &quot;We ran Envoy because it is
+more powerful&quot; is not.
+</p><h3 id="the-api-gateway-one-door-narrow-responsibilities-111">The API gateway: one door, narrow responsibilities</h3><p>
+The simplest thing that works is no gateway. One load balancer, one service, TLS terminated on the load
+balancer, authentication inside the service. At 2,000 QPS with three endpoints and one team, that is correct
+and you should say so.
+The gateway earns its place when the number of services crosses roughly five to ten and the number of clients
+crosses one. At that point every service is reimplementing the same six things — TLS, token validation, rate
+limiting, request logging, CORS, request ID propagation — and drifting in how it does them. One team
+validates the token audience, another does not. That drift is a security incident waiting for a bad Tuesday. The
+gateway is a place to implement cross-cutting concerns once.
+101</p></section><section id="page-102"><small>Page 102</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Responsibility What it does at the gateway What it costs you
+TLS termination One certificate rotation, one cipher policy, HTTP/2
+and HTTP/3 to clients, keep-alive pooled HTTP/1.1 to
+services
+Traffic inside the perimeter is plaintext unless
+you re-encrypt; mTLS to services doubles
+handshake cost
+Routing Path, host and header-based routing to service
+backends; version pinning like /v2/*
+The route table becomes a shared config file 40
+teams edit; needs review and staged rollout like
+code
+Authentication Verify the token signature, expiry, audience and issuer
+once; inject a trusted identity header
+Services now trust a header. If anything can
+reach them directly, you have no authentication
+at all
+Rate limiting Per-API-key and per-IP limits before any service CPU
+is spent
+Gateway needs shared counter state; accuracy
+versus latency trade-off below
+Quota enforcement Monthly or daily counters for billing plans, for example
+1M calls per month on the Pro tier
+Needs a durable store and reconciliation; cannot
+be purely in-memory
+Request and re‐
+sponse transforma‐
+tion
+Strip internal headers, rename fields, translate REST
+to gRPC, normalise error envelopes
+Every transform is logic that lives outside your
+service&#x27;s tests
+Aggregation One client call fans out to three services and merges
+the result
+The gateway now knows your domain. This is
+the top of the slippery slope
+Observability Access logs, per-route p99, trace context injection,
+one consistent request ID
+100k QPS at 1 KB of structured log per request
+is 100 MB/s, 8.6 TB/day. Sample it
+Caching Cache GET /products/{id} for 60 s at the gateway Invalidation becomes your problem; stale reads
+become a support ticket
+</p><h3 id="the-anti-pattern-business-logic-in-the-gateway-112">The anti-pattern: business logic in the gateway</h3><p>
+Aggregation is the gateway&#x27;s most dangerous feature because it is genuinely useful. You start with &quot;the mobile
+home screen needs data from three services, so let the gateway merge them&quot;, and eighteen months later the
+gateway contains pricing rules, an entitlement check and a currency conversion. Now it deploys on its own
+cadence, it is owned by a platform team that does not understand pricing, and it is in the blast radius of every
+product change. A gateway outage is a total outage — it is a single point of failure by construction, so the code
+in it should change once a month, not twice a day.
+The clean split: the gateway may make decisions using only the request itself and configuration (this path goes
+there, this key is over its limit, this token is invalid). Anything that requires domain knowledge belongs in a
+service. If you need aggregation, put it in a backend-for-frontend service that the mobile team owns and
+deploys, sitting behind the gateway. You pay one extra network hop, roughly 1 to 3 ms in-region, to keep the
+ownership boundary honest.
+Red flag. Candidate draws a gateway and then, when asked where the &quot;apply discount if the user is a subscriber&quot;
+check lives, puts it in the gateway plugin because &quot;it&#x27;s needed by web and mobile&quot;. The correct answer is a
+shared service or a backend-for-frontend, and the reason is deployment ownership and blast radius, not eleg‐
+ance.
+102</p></section><section id="page-103"><small>Page 103</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+</p><h3 id="the-cdn-113">The CDN</h3><p>
+A CDN is a globally distributed cache in front of your origin. Two things it buys you, and they are different:
+latency, because a POP in Sydney is 5 ms from a Sydney user while your us-east-1 origin is 200 ms away; and
+origin offload, because a request served from cache never touches your servers.
+State your traffic mix before you claim a hit rate. For a media-heavy product, 95 to 98 percent of requests and
+99 percent of bytes are static — images, video segments, JS bundles. For a transactional API, static assets
+might be 60 percent of requests and the cacheable API surface another 10 percent.
+Content class Cache-Control Expected hit
+rate
+Origin QPS at 100k edge QPS
+Immutable versioned assets,
+app.4f2a1c.js
+max-age=31536000, immutable 99.9% 50k requests are assets, origin
+sees ~50
+Images by content hash max-age=86400 plus shield 99% 30k requests, origin sees ~300
+Public API GET, product catalogue max-age=60, stale-while-revalid‐
+ate=600
+90% 15k requests, origin sees ~1.5k
+Personalised API, Authorization
+present
+private, no-store 0% 5k requests, origin sees 5k
+Total origin load in that table is about 6.9k QPS against 100k at the edge — a 14x reduction. Note where it
+came from: almost all of it from the static classes. If you tell an interviewer &quot;the CDN gives us a 95 percent hit
+rate&quot; on an API that is 100 percent personalised, you have said something false.
+</p><h3 id="cache-key-design-and-how-query-strings-destroy-hit-rates-114">Cache key design, and how query strings destroy hit rates</h3><p>
+The cache key is by default the scheme, host, path and full query string. That last part is the problem.
+Marketing appends utm_source, utm_campaign, gclid, fbclid; the client appends ?t=1725312000 to bust
+its own cache; a well-meaning SDK appends a per-request UUID.
+For an object requested at rate at one POP with TTL , misses happen roughly once per TTL, so
+Take a product page fetched 10 times per second per POP with a 60 s TTL: $h \approx 1 - 1/600 = 99.8%$.
+Split it across 20 UTM variants and each variant sees 0.5 requests per second: load has gone up 20x — from 1 miss per minute to 20. Now add a per-request UUID: , and origin
+, every request is
+a miss, and your CDN is an expensive reverse proxy that also fills your disks.
+The fix is explicit: allowlist the query parameters that are part of the key and drop the rest. Same for headers
+and cookies — default to keying on nothing, then add back only what changes the bytes.
+# Cache key policy, expressed as config not code
+cache_key:
+query_string:
+allowlist: [page, size, sort] headers:
+allowlist: [Accept-Encoding] cookies:
+allowlist: [] vary_on_device: false # everything else stripped before lookup
+# gzip and brotli are different objects
+# never key on cookies for public content
+# true triples your object count
+103</p></section><section id="page-104"><small>Page 104</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Vary: Accept-Language across 12 locales multiplies your object count by 12 and divides per-key request rate
+by 12. Sometimes correct, never free. Normalise first: map 40 Accept-Language values into 5 buckets at the
+edge.
+</p><h3 id="ttl-stale-while-revalidate-and-stale-if-error-115">TTL, stale-while-revalidate and stale-if-error</h3><p>
+A 60 s TTL on a catalogue endpoint means a price change can be up to 60 s stale. That is a product decision,
+not an infrastructure one — go ask. What you should always add is stale-while-revalidate=600: on expiry
+the edge serves the stale copy immediately and refreshes in the background, so the p99 for that request stays
+at 5 ms instead of jumping to the 200 ms origin round trip. stale-if-error=86400 is the cheapest availability
+feature in this chapter: when the origin returns 5xx, the edge keeps serving day-old content instead of an error
+page. For a read-heavy public site that alone can turn a 20-minute origin outage into something no customer
+notices.
+The cost of stale-while-revalidate is that &quot;expired&quot; no longer means &quot;gone&quot;. Debugging why a user saw old data
+now requires knowing the age header, not just the TTL.
+</p><h3 id="origin-shield-and-request-coalescing-116">Origin shield and request coalescing</h3><p>
+Without a shield, every POP is an independent cache. With 100 POPs and a 60 s TTL, one hot object generates
+100 origin misses per minute. Take 10,000 hot objects: $10{,}000 \times 100 / 60 \approx 16{,}700$ origin
+QPS purely from cache fills. Designate one POP as the origin shield and the other 99 fill from it: the same
+workload becomes about 167 QPS. Roughly a 100x reduction, at the cost of one extra hop on misses (10 to 40
+ms) and a new failure domain — if the shield POP is impaired, misses degrade everywhere until it is rerouted.
+Request coalescing (collapsed forwarding) is the intra-POP version: 5,000 simultaneous requests for a newly
+expired object become one origin request, and the other 4,999 wait on it. Without it, a popular object expiring
+is a thundering herd aimed at your origin. This is the single most important CDN feature for surviving a traffic
+spike, and it is off by default in some proxy configurations. Verify it.
+Interview probe. A celebrity posts and one video thumbnail goes from 10 requests per second to 500,000. What
+happens at your origin? Strong answer. Nothing, if request coalescing and an origin shield are on: the object is
+immutable, so it is one origin fetch per shield per TTL regardless of edge volume — 500k QPS at the edge, single-
+digit QPS at origin. The real risks are the CDN&#x27;s per-POP bandwidth for a 200 KB object at 500k QPS, which is
+100 GB/s and needs the traffic spread across POPs, and the non-cacheable calls on the same page — the view
+counter and the personalised sidebar — which are what will actually fall over.
+</p><h3 id="purge-invalidation-latency-and-versioned-urls-117">Purge, invalidation latency and versioned URLs</h3><p>
+Purge is slower and less reliable than people assume. Tag-based or global purge on modern CDNs lands in
+roughly 1 to 30 s; older or path-invalidation-based systems can take minutes and rate-limit you to a few
+thousand paths per hour. If your correctness argument depends on a purge completing, your design is fragile.
+Prefer immutable content addressing: never purge app.js, publish app.4f2a1c.js and change the reference.
+Invalidation latency becomes zero because nothing is invalidated, and you get free rollback. The cost is a build
+step and a small HTML document with a short TTL (say 30 s) that points at the current version — you have
+concentrated all your invalidation into one small object.
+</p><h3 id="signed-urls-and-access-control-at-the-edge-118">Signed URLs and access control at the edge</h3><p>
+For private media the edge must decide access without calling your origin. A signed URL carries an expiry and
+an HMAC over path plus expiry plus optional IP or policy, verified at the POP in microseconds. Issue them from
+your service with a lifetime tuned to the use: 5 minutes for a download link, 6 hours for a video session where
+104</p></section><section id="page-105"><small>Page 105</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+a mid-playback re-auth would break the player. Short expiries mean lower leak damage but more signing calls
+and more player edge cases. The trap is including the signature in the cache key, which makes every object
+unique per user — put the signature in a query parameter that is verified and then stripped before the key is
+computed.
+</p><h3 id="dynamic-content-acceleration-119">Dynamic content acceleration</h3><p>
+Even a 0 percent hit rate endpoint benefits from routing through the edge. The TLS and TCP handshake
+completes against a POP 5 ms away instead of an origin 200 ms away, and the POP holds warm pooled con‐
+nections over an optimised backbone path. For a cold client in Sydney hitting a us-east-1 origin, a full TLS 1.3
+handshake plus request is about 3 round trips, roughly 600 ms; through a POP it is about 3 short round trips
+locally plus one warm 200 ms leg, roughly 220 ms. That is a real p99 win for logins and checkouts. The cost is
+that all your traffic now depends on the CDN&#x27;s control plane, and CDN outages are a well-documented
+category of internet-wide incident. Keep a tested origin-direct DNS path you can switch to.
+</p><h3 id="where-rate-limiting-lives-120">Where rate limiting lives</h3><p>
+Put it in more than one place, because each layer sees something the others cannot.
+Layer Sees Cannot see Latency added Good for
+Edge POP IP, ASN, TLS fingerprint, raw
+request volume
+Who the user is, what the
+request costs
+~0 Volumetric floods, per-IP
+caps like 100 rps
+Gateway API key, user ID, route, plan
+tier
+Per-shard or per-tenant
+backend cost
+0.5 to 2 ms with a
+shared counter
+Per-key quotas, tier limits,
+fair sharing
+Service Full request semantics, cost
+of the operation
+Global traffic across re‐
+gions
+~0 Concurrency limits, expens‐
+ive-endpoint caps
+Store or
+shard
+Rows touched, hot partition Identity, intent ~0 Per-partition throttling, hot
+key protection
+Distributed accuracy is the interesting part. A global limit of 1,000 rps enforced independently on 200 edge
+nodes with a naive local copy allows up to 200,000 rps. The three real options: divide the budget by node
+count (simple, but under-uses the limit badly when traffic is skewed to one POP — a node holding 60 percent
+of traffic gets 0.5 percent of the budget); a central counter in Redis (accurate to a few requests, adds 1 to 2 ms
+and a dependency whose failure needs a fail-open or fail-closed decision you must state); or local token
+buckets that sync every 200 to 500 ms, which bounds overshoot to about one sync interval of burst and is
+what most production systems actually do.
+Interview probe. Your Redis rate-limit counter is unavailable. Do you allow or reject? Strong answer. Fail open
+for ordinary API traffic with a conservative local fallback bucket — say 2x the per-node fair share — because
+rejecting all traffic to protect against abuse converts a limiter outage into a full outage. Fail closed only for limits
+that protect something you cannot recover, like paid SMS sends or a third-party API with a hard contractual cap.
+Say which one you chose and why.
+</p><h3 id="authentication-at-the-edge-versus-in-the-service-121">Authentication at the edge versus in the service</h3><p>
+Validating a JWT signature is cheap: an ES256 or RS256 verification is roughly 50 to 200 µs of CPU, so at 50k
+QPS it is about 5 to 10 cores of work total — noise. Introspecting an opaque token against an auth service is
+105</p></section><section id="page-106"><small>Page 106</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+not cheap: a 2 ms call per request at 50k QPS means 100 in-flight requests at all times and makes the auth
+service a hard dependency of everything. Cache introspection results for 30 to 60 s keyed by token hash and
+the auth service sees traffic proportional to unique active tokens per minute, not to requests — typically a 50
+to 500x reduction. The cost is a revoked token that still works for up to the cache TTL, which is why you keep
+the TTL short and back it with a revocation list for the rare urgent case.
+The trust boundary is what interviewers actually probe. If the gateway strips X-User-Id from inbound re‐
+quests and injects its own, services can trust it — but only if nothing else can reach the services. That means
+network policy plus, at senior level, mTLS between gateway and service so identity is cryptographic rather
+than topological. The pragmatic answer that scores well: validate coarse authentication at the edge or gateway
+(is this token real, unexpired, for this audience), and always do authorisation in the service (may this user
+read this specific order). Authorisation needs domain data the gateway must not have.
+Rule of thumb. Authentication can move outward. Authorisation cannot. A gateway that knows which users may
+see which records has become a business-logic service with a misleading name.
+</p><h3 id="protecting-the-origin-122">Protecting the origin</h3><p>
+Retry storms are the classic self-inflicted outage. If the origin slows down and every client retries three times, a
+10k QPS workload becomes 40k QPS at exactly the moment capacity dropped. Three defences, all cheap: ex‐
+ponential backoff with full jitter; a retry budget capping retries at 10 percent of requests so a broad failure
+cannot multiply load; and no retries on non-idempotent requests without an idempotency key.
+Load shedding at the edge is worth stating numerically. Rejecting a request at a POP costs about 0.1 ms of
+edge CPU. Letting it through costs 50 ms of origin CPU, a database connection and a thread. If the origin is at
+capacity, shedding 20 percent of requests at the edge keeps p99 for the other 80 percent inside SLO; not
+shedding gives everyone a 30 s timeout. Shed by priority: health checks and payment callbacks first-class,
+prefetch and recommendation traffic dropped first. Serving stale-if-error content instead of a 503 is load
+shedding that the user never notices.
+WAF and bot management belong in the design at one level of detail. WAF is managed rule sets for injection
+and known CVEs plus a few custom rules; the number to state is the false-positive rate. Managed rules
+commonly flag 0.05 to 0.5 percent of legitimate traffic, which at 100k QPS is 50 to 500 real users blocked per
+second. Therefore: run in count mode for two weeks, review, then enforce. Bot management is TLS and HTTP
+fingerprinting, behavioural scoring and JS or cryptographic challenges; for retail, 30 to 50 percent of raw
+requests are automated, so the capacity you save is not marginal. The cost is latency on challenged requests
+and a permanent stream of complaints from legitimate scrapers and accessibility tools.
+106</p></section><section id="page-107"><small>Page 107</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+</p><h3 id="traffic-steering-for-releases-and-regional-failover-123">Traffic steering for releases and regional failover</h3><p>
+Client
+Anycast DNS
+Edge POP TLS and WAF
+hit
+Bot management
+Edge rate limit
+CDN cache lookup
+miss
+Origin shield POP
+API gateway
+Auth and quota
+Regional load balancer
+Service
+Datastore
+Figure 4.2 — Traffic steering for releases and regional failover
+Weighted routing at the edge is the best canary you have, because it is the only place that can split traffic
+before any of your capacity is committed. Send 1 percent of traffic to the new version: at 100k QPS that is
+1,000 QPS, so a 30-minute canary sees 1.8M requests — enough to detect an error-rate regression of 0.1
+percent with confidence, and enough to see p99 movement. Then 5, 25, 50, 100 with a bake time at each step
+and automatic rollback on error budget burn. Sticky canary assignment by a hash of user ID matters: without
+it, a user bounces between versions and sees inconsistent behaviour mid-session.
+107</p></section><section id="page-108"><small>Page 108</small><p>Chapter 4. Load Balancing, Gateways and the Edge
+Two interactions bite people. First, autoscaling. Edge steering can move 100 percent of traffic in under 60 s; a
+node group takes 2 to 4 minutes to provision and a pod 20 to 60 s to become ready. So the target must be pre-
+warmed — shift in steps no larger than the headroom you already have, which for a service running at 50
+percent utilisation means roughly doubling and no more per step.
+Second, cold caches after failover. A standby region has been serving 0 percent of traffic, so its local caches
+hold none of the working set. Fail over and its cache hit rate is 0 percent instead of 95 percent, which means
+backend load is 20x normal at the exact moment it takes full traffic. This is the most common reason a tested
+failover fails in production. The mitigations, with their prices: run active-active at 40 to 50 percent per region
+so both caches are warm, which costs about 2x infrastructure for two regions or 1.5x for three; or keep the
+standby warm with 5 percent shadow traffic, which is cheap but only warms the popular keys; or fail over
+gradually at 10 percent per minute, which only works if the failure is a slow degradation rather than a region
+going dark.
+Interview probe. You fail over us-east to us-west. Latency is fine, but error rates spike for 15 minutes and then
+recover. Why? Strong answer. Cold caches and cold connection pools in us-west, plus autoscaling that cannot
+keep up with an instant 100 percent traffic shift. The database read replicas there are suddenly taking every read
+that a warm cache used to absorb. I would size the standby for cold-cache load, not warm-cache load, or run
+active-active so the question does not arise.
+In practice. Multiple large CDN and edge-config outages have taken down big swaths of the web for tens of
+minutes each, always via the control plane rather than the caches. The lesson to state in an interview is that the
+edge is a dependency with its own availability, so keep a rehearsed DNS path straight to origin and know what
+your origin can survive without the CDN in front of it — for most teams that number is 5 to 10 percent of normal
+traffic.
+108</p></section><footer><a href="../chapter-3-networking-and-protocols/">← Previous chapter</a><a href="../chapter-5-caching/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

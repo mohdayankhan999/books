@@ -1,0 +1,1198 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 14. Retrieval and Retrieval-Augmented Generation</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 14. Retrieval and Retrieval-Augmented Generation</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=349">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#why-an-ml-engineer-owns-retrieval-421">Why an ML engineer owns retrieval</a><a href="#embeddings-for-retrieval-the-bi-encoder-422">Embeddings for retrieval: the bi-encoder</a><a href="#the-contrastive-objective-and-in-batch-negatives-423">The contrastive objective and in-batch negatives</a><a href="#why-random-negatives-stop-being-informative-424">Why random negatives stop being informative</a><a href="#query-and-document-asymmetry-425">Query and document asymmetry</a><a href="#choosing-an-embedding-model-426">Choosing an embedding model</a><a href="#re-embedding-cost-arithmetic-427">Re-embedding cost arithmetic</a><a href="#similarity-and-normalisation-428">Similarity and normalisation</a><a href="#approximate-nearest-neighbour-indexes-429">Approximate nearest neighbour indexes</a><a href="#why-exact-search-does-not-scale-430">Why exact search does not scale</a><a href="#inverted-file-index-with-coarse-quantisation-431">Inverted file index with coarse quantisation</a><a href="#hnsw-432">HNSW</a><a href="#product-quantisation-433">Product quantisation</a><a href="#disk-based-indexes-434">Disk-based indexes</a><a href="#the-recall-latency-memory-triangle-435">The recall-latency-memory triangle</a><a href="#index-sizing-arithmetic-436">Index sizing arithmetic</a><a href="#metadata-filtering-437">Metadata filtering</a><a href="#updates-deletes-and-freshness-438">Updates, deletes and freshness</a><a href="#sparse-retrieval-bm25-and-learned-sparse-representations-439">Sparse retrieval: BM25 and learned sparse representations</a><a href="#the-pipeline-end-to-end-440">The pipeline end to end</a><a href="#ingestion-and-parsing-441">Ingestion and parsing</a><a href="#chunking-as-a-modelling-decision-442">Chunking as a modelling decision</a><a href="#query-processing-443">Query processing</a><a href="#hybrid-retrieval-and-fusion-444">Hybrid retrieval and fusion</a><a href="#reranking-with-a-cross-encoder-445">Reranking with a cross-encoder</a><a href="#context-assembly-446">Context assembly</a><a href="#generation-with-grounding-447">Generation with grounding</a><a href="#advanced-patterns-and-structured-pre-extraction-448">Advanced patterns and structured pre-extraction</a><a href="#multi-tenancy-and-permission-filtering-449">Multi-tenancy and permission filtering</a><a href="#the-harness-is-the-first-deliverable-450">The harness is the first deliverable</a><a href="#constructing-the-evaluation-set-451">Constructing the evaluation set</a><a href="#retrieval-metrics-452">Retrieval metrics</a><a href="#choosing-k-from-the-context-budget-453">Choosing k from the context budget</a><a href="#end-to-end-metrics-and-the-judge-that-computes-them-454">End-to-end metrics and the judge that computes them</a><a href="#the-two-way-split-455">The two-way split</a><a href="#the-failure-taxonomy-456">The failure taxonomy</a><a href="#the-improvement-loop-457">The improvement loop</a><a href="#production-monitoring-458">Production monitoring</a><a href="#ten-retrieval-interview-questions-459">Ten retrieval interview questions</a><a href="#chapter-14-checklist-460">Chapter 14 checklist</a></nav></details></aside><article><section id="page-349"><small>Page 349</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Chapter 14. Retrieval and Retrieval-Augmented
+Generation
+This chapter treats retrieval as what it actually is: a machine learning system with a training objective, an
+index, a latency budget and its own metrics, sitting in front of a generator. This part covers the representation
+and the index — bi-encoder embeddings and their contrastive objective, how to choose and size an embedding
+model, the similarity geometry, approximate nearest neighbour structures in enough depth to whiteboard
+them, metadata filtering, index freshness, and sparse retrieval. Interviewers grade this heavily because in a
+RAG product the retriever, not the language model, is usually what is broken, and because the ANN index is
+one of the few places where a candidate&#x27;s answer reveals whether they understand memory bandwidth, graph
+search and quantisation error at the same time. Every number below is derived so you can redo the arithmetic
+with your own corpus size at a whiteboard.
+</p><h3 id="why-an-ml-engineer-owns-retrieval-421">Why an ML engineer owns retrieval</h3><p>
+The failure mode a retrieval-augmented system exhibits is almost always &quot;the model hallucinated&quot;. The cause
+is almost always that the correct passage was never in the context window. Once you accept that, the
+ownership question resolves: the retriever is the model whose recall bounds the whole product, and no
+amount of prompt engineering recovers a document the index did not return.
+Retrieval has all the parts of a supervised system. It has a training objective (a contrastive loss over query-
+passage pairs). It has an inference-time approximation (the ANN index) that trades accuracy for latency,
+exactly like quantised serving of a neural network. It has a distribution shift problem (queries at serving time
+do not look like the mined training pairs). And it has a serving budget: a p99 of 30-50 ms for the retrieval hop
+is typical when the generator will spend a second or more, because retrieval sits on the critical path before the
+first token.
+The economics also make it yours. Doubling generator size costs money on every request; fixing recall@20
+from 0.72 to 0.91 is a one-time indexing job that raises answer quality more than a model upgrade would.
+That asymmetry is why &quot;how would you improve this RAG system&quot; almost always has a retrieval answer.
+</p><h3 id="embeddings-for-retrieval-the-bi-encoder-422">Embeddings for retrieval: the bi-encoder</h3><p>
+A dense retriever maps a query and a passage and , and scores them by a cheap similarity:
+into the same -dimensional vector space with encoders
+This is the bi-encoder (or dual-encoder) architecture. Its defining property is that does not depend on ,
+so every passage can be encoded once, offline, and stored in an index. Scoring a new query is one forward
+pass plus a nearest-neighbour lookup. Contrast this with a cross-encoder, which concatenates and and runs
+full attention across both: far more accurate, because tokens interact, but it costs one transformer forward pass
+per candidate pair, so it can never scan a corpus. That split — bi-encoder to retrieve, cross-encoder to rerank
+— is the standard two-stage design.
+The pooling choice matters more than candidates expect. Mean pooling over token states and the [CLS] state
+both work; what does not work is taking a pretrained masked language model off the shelf and mean-pooling
+349</p></section><section id="page-350"><small>Page 350</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+it. Untrained-for-retrieval representations are dominated by frequency and syntax directions, and cosine
+similarity between them is close to uniform. The representation has to be trained for the metric.
+</p><h3 id="the-contrastive-objective-and-in-batch-negatives-423">The contrastive objective and in-batch negatives</h3><p>
+Training maximises the score of the true pair relative to negatives. With a batch of negative trick reuses every other passage in the batch as a negative for , giving a single encoding pass:
+pairs , the in-batch
+negatives for free from
+Here is the temperature, typically 0.01 to 0.05 for normalised embeddings. This is InfoNCE; Chapter 9
+derives it as a lower bound on mutual information and explains why the bound tightens with the number of
+negatives. The practical consequence of that derivation is the one interviewers want: larger batches are a
+better objective, not just faster training, which is why retrieval training uses gradient checkpointing and
+cross-device negative gathering to reach batches in the thousands.
+import torch
+import torch.nn.functional as F
+def contrastive_loss(
+q: torch.Tensor, # (B, d) query embeddings
+p: torch.Tensor, # (B, d) positive passage embeddings
+hard_neg: torch.Tensor, # (B, K, d) mined hard negatives
+temperature: float = 0.05,
+) -&gt; torch.Tensor:
+q = F.normalize(q, dim=-1)
+p = F.normalize(p, dim=-1)
+hard_neg= F.normalize(hard_neg, dim=-1)
+B, K, d = hard_neg.shape
+# In-batch positives and negatives: (B, B)
+in_batch= q @ p.t()
+# Own hard negatives: (B, K); every query also sees other queries&#x27; hard negs
+flat_neg= hard_neg.reshape(B * K, d)
+hard = q @ flat_neg.t() # (B, B*K)
+logits= torch.cat([in_batch, hard], dim=1) / temperature
+target= torch.arange(B, device=q.device) return F.cross_entropy(logits, target)
+# positive is on the diagonal
+</p><h3 id="why-random-negatives-stop-being-informative-424">Why random negatives stop being informative</h3><p>
+The gradient of the loss with respect to the score of negative is proportional to its softmax weight
+. A random passage from a large corpus scores far below the positive, so and it
+contributes almost no gradient. Early in training almost everything is confusable and random negatives work;
+after a few thousand steps the model separates topics, the softmax saturates on the positive, and the effective
+number of contributing negatives collapses. Loss keeps falling while recall stops improving.
+Hard negative mining fixes this: retrieve top- passages for each training query with the current model, drop
+any that are actually relevant, and use the rest as explicit negatives. Refresh the mined set every epoch or two
+— negatives mined by an old checkpoint go stale for the same reason random ones do. Two failure modes to
+name: false negatives (an unlabelled but genuinely relevant passage, which teaches the model to push away
+350</p></section><section id="page-351"><small>Page 351</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+correct answers — mitigate by filtering with a cross-encoder score threshold) and over-hard negatives (near-
+duplicates of the positive, which inject label noise).
+Interview probe. Your retriever&#x27;s training loss keeps decreasing but recall@20 on a held-out set has been flat for
+three epochs. Why, and how would you detect it? Strong answer. The negatives have stopped producing gradi‐
+ent. Instrument the softmax mass on negatives: log the mean of and the entropy of the negative distribu‐
+tion per batch. If the positive is absorbing nearly all the mass, the batch contains no informative contrast.
+Remedies in order of effect: mine hard negatives with the current checkpoint, increase effective batch size by
+gathering negatives across devices, and raise the temperature slightly to un-saturate the softmax. Also re-check
+for false negatives, because with a saturated softmax the few negatives that do carry gradient are
+disproportionately likely to be mislabelled positives. Red flag. Candidate proposes lowering the learning rate or
+training longer, which treats a specification problem as an optimisation problem.
+</p><h3 id="query-and-document-asymmetry-425">Query and document asymmetry</h3><p>
+Queries and documents are different objects: a query is short, elliptical and possibly a question; a passage is
+long and declarative. Three designs exist. Shared encoder (one set of weights) is the most parameter-efficient
+and generalises best on small data. Fully separate encoders give the most capacity for asymmetry and are
+standard when the two sides differ sharply, at double the parameters. Shared trunk with a prefix instruction
+— encode &quot;query: ...&quot; and &quot;passage: ...&quot; through the same weights — captures most of the benefit for
+none of the cost, and is what most modern instruction-tuned embedding models do. This is why using the
+wrong prefix at serving time silently degrades recall: the model was trained to place the two roles in different
+regions of the space.
+</p><h3 id="choosing-an-embedding-model-426">Choosing an embedding model</h3><p>
+Five axes, and one hard constraint.
+•
+•
+•
+•
+•
+Dimension. Storage and query cost are both linear in . Going from 384 to 1536 quadruples index
+memory and roughly quadruples the distance-computation cost. Higher buys accuracy with sharply di‐
+minishing returns past roughly 768 for most corpora. Models trained with Matryoshka-style nested object‐
+ives let you truncate to a prefix of the dimensions and renormalise, which is the cheapest available knob.
+Sequence length. An encoder with a 512-token limit truncates silently. If your chunks are 800 tokens, half
+the content is invisible to the index and you will never see an error.
+Domain fit. General-purpose models collapse on corpora dominated by identifiers, part numbers, legal
+citations or code. Test on your own queries before anything else.
+Multilinguality. Cross-lingual models place translations near each other, which is what you want for a
+multilingual corpus with English queries. Monolingual models do not, and language-detection-plus-routing
+is worse than a single cross-lingual space.
+Licence and hosting. A self-hosted open model removes a per-token cost from your indexing budget,
+which matters at corpus scale.
+The hard constraint: embeddings from different models are mutually incomparable. There is no rotation
+you can apply and no partial migration. A model change means re-embedding the entire corpus and rebuilding
+the index.
+</p><h3 id="re-embedding-cost-arithmetic-427">Re-embedding cost arithmetic</h3><p>
+Take a corpus of 50 million chunks averaging 400 tokens, so 20 billion tokens. Measure your encoder&#x27;s
+throughput on your own hardware; the two regimes look like this.
+351</p></section><section id="page-352"><small>Page 352</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+A roughly 110M-parameter encoder at 512 tokens on one modern datacentre GPU sustains on the order of
+2,000 chunks per second, so seconds, about 7 GPU-hours. That is a coffee break on 8
+GPUs.
+A 7-to-8-billion-parameter embedding model on the same hardware sustains on the order of 50 chunks per
+second, so seconds, about 278 GPU-hours, or 1.4 days on 8 GPUs. Add index build time, and
+add a dual-write window where both indexes are live so you can A/B the change and roll back. Budget a week
+of engineering, not an afternoon — which is exactly why the embedding model is a decision you make once
+and defend.
+</p><h3 id="similarity-and-normalisation-428">Similarity and normalisation</h3><p>
+Three metrics appear. Inner product. Cosine. Squared Euclidean last one:
+. Expand the
+If every vector is L2-normalised then and this becomes , a strictly decreasing function
+of the inner product. So on normalised vectors, cosine, inner product and Euclidean produce identical
+rankings — the choice is then purely about which kernel your index implements fastest. On unnormalised
+vectors they differ: inner product rewards large norms, so long documents with high-magnitude embeddings
+dominate results regardless of direction. Normalise at write time, once, and store normalised vectors; do not
+normalise inside the query path.
+Scores are not probabilities. The contrastive objective is invariant to any monotone rescaling of that the
+temperature can absorb; nothing in training pins the absolute value. Cosine similarity distributions also shift
+with corpus and query domain — a &quot;good&quot; match may be 0.62 on one corpus and 0.88 on another. Never hard-
+code a global relevance threshold. If you need a cutoff, calibrate one from a labelled sample using score
+quantiles, or fit a small logistic regression on top of the score and a few features, or use a reranker whose
+output you can calibrate.
+</p><h3 id="approximate-nearest-neighbour-indexes-429">Approximate nearest neighbour indexes</h3><p>
+</p><h3 id="why-exact-search-does-not-scale-430">Why exact search does not scale</h3><p>
+Exact search over vectors of dimension costs per query. Take million, , fp32. The
+scan touches GB of memory per query. At a realistic single-node bandwidth of 100
+GB/s that is about 2 seconds — and it is bandwidth-bound, not compute-bound, so more cores do not help.
+Exact search is fine below roughly a million vectors, especially with SIMD-optimised batched matrix multiply;
+above that you need an index that avoids touching most of the data.
+</p><h3 id="inverted-file-index-with-coarse-quantisation-431">Inverted file index with coarse quantisation</h3><p>
+IVF runs k-means on a sample of the corpus to get and stores an inverted list per centroid. At query time you compute distances to the closest, and scan only those lists.
+Cost per query is for the centroid scan plus ances the two. For million, ; round to 8192. With of the corpus, about 195,000 vectors — a 256-fold reduction. 352
+centroids, assigns each vector to its nearest centroid,
+centroids, pick the
+for the list scans. Setting bal‐
+you scan $32/8192 = 0.39%$
+is the single recall knob: recall rises mono‐</p></section><section id="page-353"><small>Page 353</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+tonically and latency rises linearly with it. The recall loss comes entirely from queries near a Voronoi boundary
+whose true neighbour sits in an unprobed cell.
+</p><h3 id="hnsw-432">HNSW</h3><p>
+Hierarchical Navigable Small World builds a multi-layer proximity graph. Each inserted node is assigned a
+maximum layer drawn from a geometric distribution, with uniform on $(0,1)$ and
+, so the expected number of nodes at layer falls by a factor of per layer. Upper layers are sparse
+and hold long-range links, acting like an express highway; layer 0 contains every node.
+Search starts at the single entry point in the top layer, greedily hops to the neighbour closest to the query until
+no neighbour improves, descends one layer at the current best node, and repeats. At layer 0 it switches to a
+best-first search maintaining a candidate heap of size , stopping when the nearest unexplored candidate is
+farther than the worst element of the result set. Because each layer roughly divides the remaining distance by
+a constant factor, the hop count is .
+353</p></section><section id="page-354"><small>Page 354</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Entry point at top layer
+Greedy hop on sparse
+long range links
+Descend at current best
+node
+Greedy hop on mid layer
+Descend at current best
+node
+Best first search on
+layer zero with
+candidate heap of size
+ef
+Stop when nearest
+candidate is worse than
+current result set
+Return top k neighbours
+Figure 14.1 — HNSW
+Two parameters. is the number of bidirectional links per node, fixed at build time; it sets graph connectivity,
+memory and build cost. Typical values are 16 to 48. controls how hard the builder searches for
+good neighbours during insertion — higher means slower build and better graph. is the only query-
+time knob: raising it explores more of the graph, raising recall and latency together.
+HNSW is fast and high-recall but memory-hungry: it stores full vectors plus a graph. Layer 0 permits up to
+neighbours per node; upper layers add an expected total of about one extra link per node, since layer
+occupancy decays by per level. So graph overhead is approximately bytes per vector for 32-bit
+neighbour ids.
+354</p></section><section id="page-355"><small>Page 355</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+</p><h3 id="product-quantisation-433">Product quantisation</h3><p>
+PQ splits a -dimensional vector into contiguous subvectors of dimension , runs k-means with
+centroids independently in each subspace, and stores codes of bits. With the vector shrinks to
+bytes. Query time uses asymmetric distance computation: keep the query in full precision, precompute an
+lookup table of subvector distances, then score each candidate with table lookups and adds — no
+multiplications.
+The error is decomposable. If the quantisation residual:
+is the reconstruction of , then the squared-distance error is bounded through
+The controlling quantity is the residual norm , which is exactly the k-means distortion summed over
+subspaces. More subvectors means smaller subspaces, lower distortion and more bytes. PQ is almost always
+combined with IVF (scan a few lists, score their PQ codes) and often with a final exact rescoring of the top few
+hundred candidates from full vectors on disk, which recovers most of the lost precision for one extra random-
+read round.
+</p><h3 id="disk-based-indexes-434">Disk-based indexes</h3><p>
+When the corpus will not fit in RAM, a DiskANN-style design keeps a compressed representation of every
+vector in memory (PQ codes) for routing decisions, and stores the graph adjacency plus full-precision vectors
+on SSD. Search navigates using approximate in-memory distances and issues a bounded number of SSD reads
+— a few hundred 4 KB random reads per query — to rescore. The latency budget shifts from memory band‐
+width to IOPS, landing in the single-digit-milliseconds range on NVMe rather than the sub-millisecond range
+of an in-memory graph. The trade is real: roughly an order of magnitude more vectors per node, at roughly an
+order of magnitude more latency.
+</p><h3 id="the-recall-latency-memory-triangle-435">The recall-latency-memory triangle</h3><p>
+Index Query latency Memory per vector Build cost Recall knob Use when
+Flat exact Highest, scales
+with N
+4d bytes fp32 None Exact by con‐
+struction
+Under about one million vec‐
+tors or when exactness is re‐
+quired
+IVF flat Medium 4d bytes plus list ids k-means over a
+sample
+Number of
+probes
+Medium corpora with frequent
+bulk rebuilds
+IVF plus
+PQ
+Low Number of sub‐
+vectors in bytes
+k-means plus
+codebook training
+Probes and
+code length
+Billion-scale on limited RAM
+with rescoring
+HNSW Lowest in
+memory
+4d bytes plus about
+8M bytes of graph
+Slow, superlinear
+in ef construction
+ef search Latency-critical serving with
+RAM to spare
+HNSW
+plus PQ
+Low Code bytes plus
+graph
+Slow ef search and
+code length
+HNSW latency at a fraction of
+the memory
+Disk-
+based
+graph
+Milliseconds,
+IOPS bound
+Code bytes in RAM,
+rest on SSD
+Slow Beam width and
+rescore depth
+Corpora far larger than RAM
+You get to pick two of high recall, low latency and low memory. The parameters that move you along each
+edge are and (recall against latency, tunable per query at serving time), and
+355</p></section><section id="page-356"><small>Page 356</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+(recall against memory and build time, fixed at build time), and the PQ code length (memory against recall,
+fixed at build time). Only the first pair is adjustable after the index exists, which is why the other two deserve
+a sweep before you commit.
+import numpy as np
+rng = np.random.default_rng(0)
+N, d, nlist = 200_000, 128, 448 X = rng.normal(size=(N, d)).astype(np.float32)
+X /= np.linalg.norm(X, axis=1, keepdims=True)
+# nlist near sqrt(N)
+# Coarse quantiser: k-means replaced by random centroids plus one Lloyd step.
+C = X[rng.choice(N, nlist, replace=False)].copy()
+assign= np.argmax(X @ C.T, axis=1)
+for c in range(nlist):
+members = X[assign== c]
+if len(members):
+C[c] = members.mean(0) / np.linalg.norm(members.mean(0))
+lists = [np.flatnonzero(assign== c) for c in range(nlist)]
+def ivf_search(q: np.ndarray, k: int, nprobe: int) -&gt; np.ndarray:
+probes= np.argsort(-(C @ q))[:nprobe]
+cand = np.concatenate([lists[c] for c in probes]) if nprobe else np.empty(0, int)
+if cand.size == 0:
+return cand
+scores = X[cand] @ q
+return cand[np.argsort(-scores)[:k]]
+queries= X[rng.choice(N, 200, replace=False)]
+truth = [np.argsort(-(X @ q))[:10] for q in queries]
+for nprobe in (1, 4, 16, 64):
+hits = sum(len(set(ivf_search(q, 10, nprobe)) &amp; set(t))
+for q, t in zip(queries, truth))
+print(f&quot;nprobe={nprobe:3d} recall@10={hits / (10 * len(queries)):.3f}&quot;)
+</p><h3 id="index-sizing-arithmetic-436">Index sizing arithmetic</h3><p>
+Do this out loud in the interview. Corpus: 50 million chunks, .
+Raw vectors in fp32: vector scale, 51.2 GB.
+bytes, so 204.8 GB. In fp16, 102.4 GB. In int8 with per-
+HNSW graph at and upper layers add roughly one link per node. Total : layer 0 stores up to $2M = 64$ neighbour ids at 4 bytes each, so 256 bytes per vector,
+GB.
+So fp32 HNSW needs about 217.6 GB — three or four large-memory machines with shards, or one very
+expensive one. Switch to fp16 vectors and the total is 115.2 GB, comfortably one machine.
+Now PQ with subvectors of 8 dimensions at 8 bits: 128 bytes per vector, so GB, a
+32-fold reduction against fp32. Codebooks cost MB, negligible. With the HNSW graph on
+top you are at 19.2 GB, which fits one node with room for the operating system, the page cache and the query
+traffic. The recall you gave up is recoverable by rescoring the top 500 candidates against full vectors held on
+SSD.
+356</p></section><section id="page-357"><small>Page 357</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Interview probe. You have 50 million 1024-dimensional vectors, a 20 ms p99 budget and one 64 GB machine.
+What do you build? Strong answer. Full-precision anything is out at 204.8 GB, so the vectors must be com‐
+pressed. IVF with PQ at 128 bytes per code gives 6.4 GB of codes plus a 448-to-8192-entry coarse quantiser,
+leaving headroom; scan roughly 0.4 percent of the corpus at around 32, then rescore the top few hundred
+against fp16 vectors on NVMe. If the budget were 5 ms instead I would drop the disk rescore and accept the PQ
+recall loss, or shard across two machines and use HNSW over PQ codes. I would validate the choice by sweeping
+against measured recall at fixed rather than trusting defaults. Red flag. Candidate names a vector data‐
+base product without computing whether the vectors fit in memory.
+</p><h3 id="metadata-filtering-437">Metadata filtering</h3><p>
+Real queries carry constraints: tenant id, language, ACL, date range, document type. Two naive strategies exist
+and both break.
+Post-filtering runs ANN search for results and then discards those failing the predicate. If the predicate has
+selectivity (the fraction of the corpus that passes), you expect survivors, so to return you must over-
+fetch roughly . At and that is 1,000 candidates — tolerable. At it is 100,000, which is
+most of the point of the index gone, and worse, it can still return fewer than results because the matching
+documents may simply not appear in any ANN candidate list. Silently returning three results when the caller
+asked for ten is a classic production bug.
+Pre-filtering materialises the matching id set first, then searches within it. When the set is tiny — a few
+thousand documents for one small tenant — brute force over it beats any index. When the set is large,
+building and intersecting it is expensive and you lose the index.
+The middle band, selectivity roughly between mechanisms that work:
+and •
+Filtered graph traversal. Pass an allow-list bitmap into the HNSW search and skip disallowed nodes when
+expanding, but still traverse through them for routing. If you refuse to traverse through filtered-out nodes,
+the graph disconnects under a selective filter and recall collapses, which is the most commonly
+misunderstood detail in this area.
+•
+•
+Filter-aware IVF. Intersect each probed list&#x27;s postings with the predicate bitmap before scoring. Cheap
+because postings are already id lists.
+Partitioning. For a high-cardinality, always-present filter such as tenant id, build one index per partition.
+This turns filtering into routing, gives perfect recall inside the partition, and is the right answer for multi-
+tenant systems. The cost is many small indexes and poor memory locality if tenants are tiny.
+, is where you need index support. The
+Interview probe. A user filters to one department, about 0.1 percent of the corpus, and recall drops from 0.9 to
+0.3 even though the engine claims to support filtered search. Why? Strong answer. Almost certainly the graph
+traversal is being blocked by the filter. In an HNSW index the long-range links that make search logarithmic belong
+mostly to nodes outside the department; if the implementation skips them entirely rather than traversing through
+them, the reachable subgraph fragments into isolated components and greedy search never leaves its starting
+neighbourhood. Diagnose by comparing against exact brute-force search over the filtered subset — if brute force
+finds neighbours the index missed, it is a connectivity problem, not a scoring problem. Fix by allowing routing
+through filtered nodes, or by switching to brute force below a selectivity threshold, which is cheap at 0.1 percent
+anyway. Red flag. Candidate blames the embedding model, or proposes raising without noticing that over-
+fetching cannot recover results the traversal never reached.
+357</p></section><section id="page-358"><small>Page 358</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+</p><h3 id="updates-deletes-and-freshness-438">Updates, deletes and freshness</h3><p>
+Graph indexes are built for reads. Deleting a node from an HNSW graph would require repairing every
+inbound link, so implementations instead mark it with a tombstone: the vector stays in the graph and is still
+traversed for routing, but is filtered out of results. This is correct, and it degrades. As the tombstone fraction
+rises, each hop has a higher chance of landing on a dead node, the effective shrinks in terms of live candid‐
+ates, latency rises and recall falls. Rebuild or compact when the deleted fraction crosses roughly 10 to 20
+percent, and monitor that fraction as a first-class metric.
+Insertions into HNSW are supported but drift the graph quality: nodes inserted late see a graph that already
+exists and get worse neighbour sets than a from-scratch build would give them. The standard production
+shape is segment-based, borrowed from LSM trees:
+•
+A small mutable segment holding recent writes, searched by brute force. At a few tens of thousands of
+vectors this costs well under a millisecond.
+•
+•
+•
+Several immutable sealed segments, each with its own ANN index.
+A background merge and rebuild process that compacts segments, drops tombstones and rebuilds the
+graph.
+A query fans out to all segments and merges the per-segment top- by score. Because the score function is
+identical across segments, the merge is exact.
+Freshness then reduces to how fast a write reaches the mutable segment, typically seconds, while index quality
+is maintained asynchronously. Updates are delete-plus-insert; there is no in-place vector edit. And note the
+coupling to the previous section: an update changes the vector, so any cached top- or precomputed neighbour
+list is now stale.
+</p><h3 id="sparse-retrieval-bm25-and-learned-sparse-representations-439">Sparse retrieval: BM25 and learned sparse representations</h3><p>
+Dense retrieval fails on exact-match needs: part numbers, error codes, rare proper nouns, and any token the
+encoder never saw. Sparse retrieval does not, because it matches on terms.
+BM25 scores a document against a query as a sum over query terms:
+where is the count of term in , is the document length in tokens, is the mean document length
+in the corpus, and and are the two free parameters. The inverse document frequency is
+with documents and containing ; it downweights common terms and is why &quot;the&quot; contributes nothing.
+Two design choices are worth deriving, because they are what makes BM25 beat raw term frequency.
+Saturation. Set to isolate the effect. The term factor is , which is concave and tends to
+as . With : one occurrence scores $2.2/2.2 = 1.00$, two occurrences $4.4/3.2 = 1.38$,
+ten occurrences $22/11.2 = 1.96$, and the limit is $2.2$. So the second occurrence adds 38 percent of what
+the first did and the tenth adds almost nothing. This is the right prior — a document mentioning a term twice
+is much more likely relevant than one mentioning it once, but a document mentioning it fifty times is not fifty
+times better, it is keyword-stuffed. Small saturates faster; reduces to pure binary presence.
+358</p></section><section id="page-359"><small>Page 359</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Length normalisation. The denominator scales by . For a document of average length this
+factor is exactly 1 regardless of . A document twice the average length gets a factor of , shrinking its
+term contribution — correct, because a long document accumulates term occurrences by being long, not by
+being on-topic. disables the correction; applies it fully. The default 0.75 is a compromise that
+survives because long documents sometimes really are more informative.
+BM25 runs on an inverted index with per-term postings lists, and with WAND-style dynamic pruning it skips
+postings that cannot enter the top . It needs no training, no GPU, and handles fresh documents the moment
+they are indexed — a genuinely strong baseline that dense-only systems regularly lose to on out-of-domain
+corpora.
+Learned sparse representations keep the inverted index and learn the weights. The SPLADE family passes
+the document through a transformer, projects each token state through the masked-language-model head to
+get a distribution over the full vocabulary, applies to keep weights non-negative and saturat‐
+ing, and max-pools over positions to get one weight per vocabulary term. The result is a vector of vocabulary
+size, mostly zero, containing both the document&#x27;s own terms and expansion terms the model believes are im‐
+plied — so a passage about &quot;myocardial infarction&quot; acquires weight on &quot;heart attack&quot; and becomes retrievable
+by that query without any dense encoder. A sparsity regulariser penalising the squared sum of weights per
+term (a FLOPS-style regulariser) controls posting-list length, which is what keeps query latency bounded. The
+trade against dense retrieval: learned sparse inherits exact-match behaviour and inverted-index tooling, but its
+query cost grows with the number of active query terms, and an under-regularised model produces
+catastrophically long postings lists for common expansion terms.
+</p><h3 id="the-pipeline-end-to-end-440">The pipeline end to end</h3><p>
+A production RAG system is ten stages, and each one is a decision with a recall, precision, latency and cost
+signature. Interviewers grade whether you can name the stages, say what fails at each, and account for the
+millisecond budget.
+359</p></section><section id="page-360"><small>Page 360</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+User turn plus history
+Rewrite and expand 60 to
+200 ms
+Embed query 5 to 15 ms
+ANN dense top 100 5 to
+20 ms
+Sparse BM25 top 100 5 to
+30 ms
+Fusion RRF under 1 ms
+Permission filter under
+5 ms
+Cross encoder rerank 50
+docs 30 to 80 ms
+Assemble context under 5
+ms
+Generate TTFT 300 to 800
+ms
+Citation verification 20
+to 100 ms
+Figure 14.2 — The pipeline end to end
+The arithmetic behind two of those boxes, because interviewers ask. Reranking: a small cross-encoder over 50
+candidates truncated to 256 tokens is 12,800 tokens of encoder work; a 100M-parameter encoder at roughly
+FLOPs per token pair ( parameters, tokens) is on the order of TFLOP, which
+a modest GPU at tens of TFLOP/s clears in tens of milliseconds. Generation: time to first token is dominated by
+prefilling the assembled context, so a 4,000-token context costs roughly eight times the prefill of a 500-token
+one, and every extra chunk you pack is paid twice, once in TTFT and once in input-token price.
+360</p></section><section id="page-361"><small>Page 361</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Stage Recall effect Precision ef‐
+fect
+Latency Cost driver
+Parsing and layout ex‐
+traction
+Large, one-time Large Offline CPU or vision model per page
+Chunking strategy Large Large Offline Negligible
+Embedding Large Moderate 5 to 15 ms on‐
+line
+Corpus tokens at ingest, re-paid on every
+model change
+Index type and paramet‐
+ers
+Moderate None 5 to 20 ms RAM for the graph or codebook
+Query rewriting Large on multi-
+turn
+Moderate 60 to 200 ms One small LLM call
+Hybrid plus fusion Large Small Plus 5 to 30 ms Second index to maintain
+Cross-encoder rerank None Large 30 to 80 ms GPU seconds per query
+Context assembly None Moderate Under 5 ms Sets the prefill bill
+Generation None Moderate 300 ms to
+seconds
+Dominant per-query cost
+Citation post-check None Large on trust 20 to 100 ms Second cheap model call
+The shape to internalise: recall is bought offline (parsing, chunking, embeddings, hybrid), precision is bought
+online (rerank, assembly), and cost is dominated by generation tokens, which context assembly controls.
+Optimising the vector index when your parser is dropping table cells is the classic misallocation.
+</p><h3 id="ingestion-and-parsing-441">Ingestion and parsing</h3><p>
+Parsing is where most real-world RAG quality is won or lost, and it is the least glamorous stage. A PDF is a bag
+of positioned glyphs, not a document. Naive text extraction interleaves two-column layouts, turns tables into
+unaligned token soup, drops figure captions away from figures, and silently loses text rendered as vector
+graphics. Decide per source type: HTML and Markdown parse structurally and cheaply; office formats have
+real object models; scanned PDFs need OCR or a vision-language model, which costs orders of magnitude
+more per page and should be reserved for documents you can show are queried.
+Ingestion must be idempotent and incremental. Key every chunk by a content hash so a re-crawl of an un‐
+changed document is a no-op, and carry a document version so deletions and supersessions propagate to the
+index. A corpus where retracted policy documents remain retrievable is a correctness bug, not a relevance bug.
+</p><h3 id="chunking-as-a-modelling-decision-442">Chunking as a modelling decision</h3><p>
+Chunking is not preprocessing. It sets the unit of retrieval, and therefore the ceiling on both recall and preci‐
+sion.
+Fixed-size with overlap splits on a token count with a sliding window, typically 10 to 20 per cent overlap so a
+fact straddling a boundary survives in at least one chunk. It is robust to any input and respects nothing. Struc‐
+ture-aware chunking splits on the document&#x27;s own hierarchy — headings, sections, list items, cells — and
+falls back to fixed-size when a leaf is too large. Semantic chunking embeds each sentence, walks the docu‐
+ment, and cuts where the cosine similarity between consecutive sentence embeddings drops below a threshold
+361</p></section><section id="page-362"><small>Page 362</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+or a percentile of the observed drops. It produces topically coherent chunks and costs an embedding pass over
+the corpus plus a threshold you now have to tune per domain.
+The size trade-off has an argument, not just a folk number. Model a chunk vector as the mean of its unit
+sentence vectors, , and assume the sentences are close to mutually orthogonal, which is roughly true
+for unrelated content in a high-dimensional embedding space. Then
+If the query matches exactly one sentence , the cosine similarity is
+The relevance signal for a single-sentence answer decays as in the number of unrelated sentences you
+bundle with it. That is the precision cost of large chunks. The recall cost of small chunks is the mirror image: a
+chunk that contains a pronoun whose antecedent lives two paragraphs up is unretrievable by any query
+phrased with the entity name, and an answer requiring two adjacent facts is now split across two chunks that
+must both be retrieved.
+So the guidance is conditional, not a number. Short chunks, a few hundred tokens, when the corpus is dense
+factual reference material and queries are specific. Longer chunks, closer to a thousand tokens, when passages
+are narrative, argumentative or procedural and the answer needs surrounding reasoning. What would move
+me off a choice: a failure analysis showing retrieved chunks are topically right but truncate the answer argues
+for larger chunks or neighbour expansion; one showing the correct chunk ranks below near-duplicates of
+adjacent sections argues for smaller chunks plus reranking. Measure, do not guess — Part c gives the instru‐
+mentation.
+Contextual headers are the highest-leverage cheap trick. Prepend to each chunk&#x27;s embedded text the docu‐
+ment title and the section path, and optionally a one-sentence LLM-generated summary of what the chunk
+contributes to the document:
+from dataclasses import dataclass, field
+@dataclass
+class Chunk:
+doc_id: str
+chunk_id: str
+text: str
+section_path: list[str] doc_title: str
+source_uri: str
+version: str acl_groups: frozenset[str] tenant_id: str
+token_count: int
+prev_id: str | None = None next_id: str | None = None
+content_hash: str = &quot;&quot;
+extra: dict = field(default_factory=dict)
+# [&quot;Benefits&quot;, &quot;Leave&quot;, &quot;Parental&quot;]
+# supersession and deletion
+# permission filtering, see below
+# neighbour expansion
+def embedding_text(self) -&gt; str:
+header = f&quot;{self.doc_title} &gt; {&#x27; &gt; &#x27;.join(self.section_path)}&quot;
+return f&quot;{header}\n\n{self.text}&quot;
+362</p></section><section id="page-363"><small>Page 363</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+The chunk that reads &quot;Eligible employees may take up to 16 weeks&quot; is unretrievable for the query &quot;parental
+leave policy&quot; without the header and trivially retrievable with it. Note that embedding_text differs from what
+you show the model at generation time — you may embed the header and display the raw text plus a citation.
+Never split a table across chunks: emit it whole, with its caption and column headers, and if it exceeds the
+chunk budget, emit it as row groups that each repeat the header row. The same holds for code blocks and
+function definitions — a chunk boundary in the middle of a function destroys both the syntax and the re‐
+trievability.
+Interview probe. Your RAG system answers single-fact questions well but fails on &quot;how do I do X&quot;, where X is a
+five-step procedure. Why, and what do you change? Strong answer. Procedures are multi-chunk objects. Small
+chunks retrieve step 3 because it lexically matches the query and leave steps 1, 2, 4, 5 behind, and the generator
+confidently answers with a fragment. Fixes in order of cost: retrieve the chunk, then expand to its prev_id and
+next_id neighbours before assembly; chunk structure-aware so a numbered list is one unit; or index small for
+retrieval but return the parent section for generation, the small-to-big pattern. Then measure with a procedure-
+specific eval slice, because a corpus-wide average will hide it. Red flag. Candidate says &quot;increase chunk size&quot;,
+with no mention of the precision cost or of measuring which failure mode is actually occurring.
+</p><h3 id="query-processing-443">Query processing</h3><p>
+The retriever sees a string. Whatever the user typed in turn seven of a conversation is usually not a good
+string.
+Conversational rewriting turns a follow-up into a standalone query. The prompt should be tight and should
+have an explicit escape hatch:
+Rewrite the user&#x27;s latest message into a single standalone search query.
+Resolve every pronoun and ellipsis using the conversation.
+Preserve exact identifiers, error codes, product names and quoted strings verbatim.
+Do not answer the question. Do not add facts not present in the conversation.
+If the latest message is already self-contained, output it unchanged.
+If the latest message is chit-chat or a request about the conversation itself,
+output the token NO_RETRIEVAL.
+Conversation:
+{history}
+Latest message: {message}
+Standalone query:
+Rewriting must not fire, or must be bypassed, in several cases. A first-turn self-contained query gains nothing
+and costs 100 ms. Exact-identifier lookups — E4021, a SKU, a commit SHA — are where rewriters paraphrase
+away the one token that mattered, hence the verbatim instruction. Topic switches are the dangerous case: if
+the user pivots from billing to SSO, a rewriter conditioned on history will smuggle billing terms into the query
+and retrieve the wrong corpus region. Detect this cheaply with the embedding similarity between the new turn
+and the prior turn and skip conditioning when it is low. And non-retrieval turns (&quot;summarise what you just
+said&quot;) must bypass retrieval entirely, which is what the NO_RETRIEVAL token is for.
+Query expansion issues several variants — synonym-expanded, acronym-expanded, a domain-jargon version
+— and unions their results. Decomposition splits &quot;compare our refund policy with the EU statutory minimum&quot;
+into two retrievals whose results are merged, because no single chunk contains the comparison. Hypothetical
+document embedding (HyDE) asks a small model to write a fake answer to the query and embeds that
+instead of the query, on the theory that an answer-shaped text lies nearer the answer chunks than a question-
+shaped text does in an embedding space trained largely on passage-passage similarity. HyDE helps most when
+363</p></section><section id="page-364"><small>Page 364</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+queries and passages have very different registers and hurts when the model hallucinates specifics that pull
+retrieval toward plausible-but-absent content — it is a recall tool for a weak retriever, not a default.
+Every one of these multiplies retrieval calls. Expansion into four variants is four ANN searches, four BM25
+searches and four times the fusion input. Budget it.
+</p><h3 id="hybrid-retrieval-and-fusion-444">Hybrid retrieval and fusion</h3><p>
+Dense retrieval matches meaning and generalises across vocabulary; sparse lexical retrieval (BM25) matches
+exact terms and handles rare tokens the embedding model never learned. They fail on disjoint query classes,
+which is the whole argument.
+Query &quot;how do I rotate the signing key&quot;: BM25 retrieves documents containing &quot;rotate&quot; and &quot;key&quot; and misses
+the canonical page titled &quot;Credential lifecycle management&quot;, which never uses the word &quot;rotate&quot;. Query &quot;fix for
+CVE-2021-44228&quot;: the dense retriever maps the identifier to a generic &quot;security vulnerability&quot; region of the
+space and returns twelve advisories about other CVEs, while BM25 returns the exact document on the first hit
+because the identifier is a rare term with a huge inverse-document-frequency weight. Neither method alone is
+acceptable if both query classes exist in your traffic, and in enterprise corpora they always do.
+Fusing two ranked lists whose scores are not comparable — an inner product against a BM25 score — has two
+standard answers.
+Reciprocal rank fusion ignores scores and uses ranks only:
+where indexes the retrievers, is the 1-based position of document in list , is a per-retriever
+weight, and is a smoothing constant conventionally set near 60. The role of is to flatten the top: with
+, rank 1 contributes $1/61$ and rank 5 contributes $1/65$, a ratio of 1.07, so no single retriever can
+dominate on its own confidence. Shrink toward zero and rank 1 contributes $1/1$ versus $1/5$, a ratio of
+5, making fusion behave like a winner-takes-all vote. That is the tuning knob, and it is the thing to say when
+asked &quot;why 60&quot;.
+Score normalisation is the alternative: min-max or z-score each list, then take a weighted sum. It preserves
+score margins, which is real information RRF throws away, but it is brittle — min-max over a top-100 window
+rescales differently for a query with one great hit than for a query with a hundred mediocre ones, and BM25
+scores are unbounded above. Use normalisation when your two retrievers are well calibrated and you have a
+labelled set to fit the weights on; use RRF when you do not, which is at the start of every project.
+import numpy as np
+def rrf(rank_lists: list[list[str]], weights: list[float] | None = None,
+k: int = 60, top_n: int = 50) -&gt; list[tuple[str, float]]:
+&quot;&quot;&quot;Reciprocal rank fusion over ranked doc-id lists.&quot;&quot;&quot;
+weights= weights or [1.0] * len(rank_lists)
+scores: dict[str, float] = {}
+for w, ranked in zip(weights, rank_lists):
+for pos, doc_id in enumerate(ranked, start=1):
+scores[doc_id] = scores.get(doc_id, 0.0) + w / (k + pos)
+return sorted(scores.items(), key=lambda kv: -kv[1])[:top_n]
+def znorm_fuse(score_lists: list[dict[str, float]], weights: list[float],
+top_n: int = 50) -&gt; list[tuple[str, float]]:
+&quot;&quot;&quot;Weighted sum of per-list z-normalised scores; missing docs score 0.&quot;&quot;&quot;
+fused: dict[str, float] = {}
+364</p></section><section id="page-365"><small>Page 365</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+for w, s in zip(weights, score_lists):
+v = np.fromiter(s.values(), dtype=np.float64)
+mu, sd = v.mean(), v.std() + 1e-9
+for doc_id, raw in s.items():
+fused[doc_id] = fused.get(doc_id, 0.0) + w * (raw- mu) / sd
+return sorted(fused.items(), key=lambda kv: -kv[1])[:top_n]
+dense = [&quot;d7&quot;, &quot;d2&quot;, &quot;d9&quot;, &quot;d1&quot;]
+sparse = [&quot;d1&quot;, &quot;d7&quot;, &quot;d4&quot;, &quot;d3&quot;]
+print(rrf([dense, sparse], weights=[1.0, 0.8], top_n=3))
+</p><h3 id="reranking-with-a-cross-encoder-445">Reranking with a cross-encoder</h3><p>
+A bi-encoder scores by : the document is compressed into a fixed vector before it has seen the query.
+That bottleneck is the point — it is what makes precomputation possible — and it is also the accuracy ceiling.
+No single vector can encode which of a document&#x27;s fifty facts will matter to a query it has not seen, and the
+bilinear form cannot represent term-level interactions such as negation (&quot;deployments that do not require
+approval&quot;) or numeric constraints.
+A cross-encoder concatenates query and document into one sequence and runs full self-attention across the
+join, so query tokens attend to document tokens directly. It outputs a scalar relevance logit. It cannot be
+precomputed — cost is linear in the number of candidates times sequence length — which is why it is stage
+two.
+import torch
+from torch import Tensor
+@torch.inference_mode()
+def rerank(model, tokenizer, query: str, docs: list[str],
+max_len: int = 320, batch: int = 32) -&gt; Tensor:
+scores: list[Tensor] = []
+for i in range(0, len(docs), batch):
+enc = tokenizer([query] * len(docs[i:i + batch]), docs[i:i + batch],
+padding=True, truncation=&quot;only_second&quot;,
+max_length=max_len, return_tensors=&quot;pt&quot;).to(model.device)
+scores.append(model(**enc).logits.squeeze(-1).float())
+return torch.cat(scores)
+The two-stage pattern: retrieve 100 to 200 candidates cheaply per retriever, fuse, cut to 50, cross-encode those
+50, keep the top 5 to 10. Recall is the first stage&#x27;s job and precision the second&#x27;s — a reranker can only reorder
+what retrieval handed it, so a cross-encoder cannot fix a recall miss. Latency is roughly linear in candidate
+count, so the candidate count is your latency dial: going from 50 to 200 candidates spends perhaps 100 ms
+extra for the tail of recall@200 that reranking can rescue.
+Late-interaction models sit between the two. They store one vector per token and score with a max-similarity
+aggregation,
+where are query token vectors and document token vectors. Document vectors are precomputable, so
+there is no forward pass over documents at query time, and term-level interaction survives. The price is
+storage: hundreds of vectors per chunk instead of one, typically one to two orders of magnitude more index
+memory even after compression.
+365</p></section><section id="page-366"><small>Page 366</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Interview probe. Your p95 latency budget is 1.2 s to first token and reranking 50 candidates costs 70 ms.
+Product asks for 200 candidates. What do you do? Strong answer. First check whether recall@200 minus re‐
+call@50 is non-trivial on the eval set; if the answer is already in the top 50 for 98 per cent of queries, the extra 210
+ms buys nothing and I decline. If recall really is the gap, I would rather fix retrieval than pay at rerank time: add the
+missing retriever, fix chunking, or use a late-interaction first stage. If I must widen, cascade — score 200 with a
+tiny reranker or a late-interaction model, keep 50, cross-encode those — which is sublinear in the deep candidate
+count. Red flag. Candidate raises the candidate count without asking whether recall is the binding constraint, or
+claims reranking improves recall.
+</p><h3 id="context-assembly-446">Context assembly</h3><p>
+You now have ranked chunks and a token budget. Four decisions.
+How many. Beyond a handful of chunks, added context is mostly distractor, and distractors measurably
+degrade answer accuracy while raising prefill cost linearly. Start at 5 to 10 chunks and let the eval set, not the
+context-window size, decide. A large window is permission, not instruction.
+Order. Long-context models are position-sensitive: attention over a long prefix systematically underweights
+the middle, so information placed there is used less reliably than the same information at the start or the end.
+Exploit it — place the highest-scoring chunk first, the second-highest last, and fill the middle with the rest, or
+simply place the best chunk immediately before the question at the very end.
+Deduplication and diversity. Overlapping chunks and near-duplicate documents (a policy and its three team-
+level copies) burn budget on one fact. Deduplicate by content hash, then apply maximal marginal relevance:
+where is the reranker score, the already-selected set, cosine between chunk embeddings, and
+trades relevance against novelty. Set near 0.7 for factual lookup, lower for exploratory or comparis‐
+on queries where you want multiple viewpoints.
+Budget and eviction. State the policy explicitly: reserve tokens for the answer and for the system
+prompt, then fill greedily in MMR order, admitting whole chunks only. If a chunk does not fit,
+skip it and try the next — never truncate mid-chunk, because a half-table is worse than no table. Guarantee at
+least one chunk from the top-ranked document so the answer is never assembled entirely from supporting ma‐
+terial.
+def pack(candidates, budget: int, lam: float = 0.7, sim=None):
+&quot;&quot;&quot;Greedy MMR packing under a hard token budget; whole chunks only.&quot;&quot;&quot;
+selected, used, seen = [], 0, set()
+pool= [c for c in candidates
+if not (c.chunk.content_hash in seen or seen.add(c.chunk.content_hash))]
+while pool:
+best, best_val= None,
+-1e9
+for c in pool:
+penalty= max((sim(c, s) for s in selected), default=0.0)
+val = lam * c.score- (1 - lam) * penalty
+if val &gt; best_val:
+best, best_val= c, val
+pool.remove(best)
+if used + best.chunk.token_count &lt;= budget:
+selected.append(best)
+used += best.chunk.token_count
+return selected
+366</p></section><section id="page-367"><small>Page 367</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+</p><h3 id="generation-with-grounding-447">Generation with grounding</h3><p>
+The prompt does three jobs: fence the model to the context, require attribution, and license abstention.
+Answer using ONLY the numbered sources below. Every factual sentence must end
+with a citation of the form [n] naming the source it came from. If the sources
+do not contain the answer, reply exactly: &quot;The provided sources do not answer
+this.&quot; Do not use prior knowledge. Do not merge facts across sources unless the
+sources state the connection.
+[1] {title_1} &gt; {section_1}
+{text_1}
+[2] ...
+Question: {standalone_query}
+Be honest about what this buys. Instruction reduces ungrounded generation; it does not prevent it. The
+model&#x27;s parametric knowledge is always available to it, and when the context is nearly right — the correct
+document, the wrong version — the model will fluently interpolate. The mitigation is verification, not
+phrasing: a cheap post-processing pass that takes each generated sentence and its cited chunk and asks a small
+entailment model or LLM judge whether the chunk supports the sentence, then strips or flags unsupported
+sentences. Enforce citation format mechanically — parse the [n] markers, drop hallucinated indices — and
+citation validity with the entailment check. Part c develops the measurement.
+Interview probe. Your grounding prompt says &quot;use only the provided context&quot;, yet 8 per cent of answers contain
+facts absent from the context. What is happening and what do you ship? Strong answer. Three distinct causes,
+and I would separate them before fixing anything: retrieval returned a near-miss and the model bridged the gap
+from pretraining; the context was internally contradictory across document versions so the model picked the more
+familiar claim; or the answer was correct but the supporting sentence was in a chunk evicted at assembly.
+Diagnose by re-running the failures with the gold chunk forced into context. Ship a sentence-level entailment
+check against cited chunks, surface unsupported spans rather than silently deleting them, and add version
+metadata to the prompt so the model can prefer the current document. Red flag. Candidate proposes stronger
+wording in the prompt, or a higher temperature-zero setting, as the fix.
+</p><h3 id="advanced-patterns-and-structured-pre-extraction-448">Advanced patterns and structured pre-extraction</h3><p>
+Two patterns are worth naming here and no more, because Chapter 15 owns them. Iterative retrieval inter‐
+leaves retrieval and generation: the model reads what came back, notices what is missing, and issues another
+query, which is how multi-hop questions get answered. Agentic retrieval gives the model a set of tools — this
+index, that index, a SQL database, a web search — and lets it plan.
+Structured pre-extraction is the pattern candidates most often miss. Aggregation questions — &quot;how many
+incidents were opened last quarter&quot;, &quot;which region has the highest churn&quot; — are unanswerable by similarity
+search in principle, because the answer is a function of the whole corpus rather than a passage in it. Retrieving
+ten chunks and asking the model to count gives a number that is confidently wrong. The fix is at ingestion:
+extract structured fields from each document into a relational table, then route counting, filtering and ranking
+questions to generated SQL and only free-text questions to the vector index. A query classifier in front of the
+pipeline that picks the route is a cheap, large win, and saying so is a strong signal in a system design round.
+367</p></section><section id="page-368"><small>Page 368</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+</p><h3 id="multi-tenancy-and-permission-filtering-449">Multi-tenancy and permission filtering</h3><p>
+Permission filtering is a correctness requirement, not a feature, and it belongs in the retrieval path rather than
+the generation prompt. A model instructed not to reveal a document it can see is a leak waiting for a jailbreak.
+Three implementations, worsening in isolation and improving in efficiency. Physical partitioning — one index
+per tenant — gives the strongest guarantee and the best filter selectivity, and costs per-index overhead that
+becomes untenable at tens of thousands of small tenants. Partition keys within a shared index are the usual
+compromise: shard by tenant so a search touches only that tenant&#x27;s vectors. Metadata filtering at query time
+is the flexible option and the dangerous one, because of how it interacts with graph-based ANN indexes: post-
+filtering a top- result set can return far fewer than permitted documents when the filter is selective, and
+pre-filtering can disconnect the proximity graph so the search walk fails to reach reachable neighbours. Both
+are silent recall failures that look like a relevance problem.
+Design rules I would state in an interview. Store the ACL group set on the chunk, resolve the caller&#x27;s group
+memberships once per request, and pass the intersection to the index as a native filter rather than filtering the
+returned list in application code. Over-fetch when filters are selective — request candidates where is the
+estimated pass rate — and monitor how often you return fewer than . Never let a cache key omit the identity
+dimension; a shared query-to-results cache across tenants is a cross-tenant leak. And re-check permissions at
+generation time against the live authorisation service, because index metadata is stale between crawls and
+revocation must be immediate.
+</p><h3 id="the-harness-is-the-first-deliverable-450">The harness is the first deliverable</h3><p>
+A RAG system cannot be improved by intuition. Every knob — chunk size, the number of passages, the embed‐
+ding model, hybrid weighting, the reranker, the prompt — changes a dozen questions for the better and a
+dozen for the worse, and no human can hold that ledger in their head. Teams that skip evaluation spend
+months shipping changes that cancel out and then argue about which demo query looks best.
+So the ordering is fixed: before the first index is built, build the harness. Concretely, day one produces a file of
+questions with labelled answers, a script that runs the pipeline over them, and a printed table of metrics.
+Everything after that is a diff against that table.
+Interview probe. Your team has two weeks to ship a RAG assistant over internal documentation. What do you
+build first? Strong answer. A 100-to-200 question evaluation set drawn from real user questions, with per-ques‐
+tion labels for which passages are relevant and what a correct answer contains, plus a runner that reports recall at
+k, end-to-end correctness and the retrieval-versus-generation split. Then a deliberately dumb baseline — BM25
+with k equals 5 and a plain prompt — measured on that harness. Every later change is judged against it. Red flag.
+Candidate starts with the vector database choice, or says they will &quot;eyeball a few queries&quot; and iterate.
+</p><h3 id="constructing-the-evaluation-set-451">Constructing the evaluation set</h3><p>
+Source questions, do not invent them. Invented questions are written by someone who already knows the
+corpus, so they use corpus vocabulary and land embarrassingly close to a single passage. Real questions are
+ambiguous, use the user&#x27;s vocabulary rather than the document&#x27;s, and sometimes have no answer at all.
+Sources in order of quality: support tickets and their resolutions, search logs from whatever the system
+replaces, questions asked in team chat, and interviews with five prospective users where you ask what they
+would type.
+368</p></section><section id="page-369"><small>Page 369</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Start with 100 to 200 questions. That is enough to see effects worth shipping, and small enough that one
+engineer plus one domain expert can label it in a week. Estimate the effort honestly: locating and labelling the
+relevant passages for one question takes five to fifteen minutes, so 200 questions is roughly 20 to 40 hours of
+expert time. Grow to 500 or more from production traffic once live, and freeze a held-out slice you do not look
+at until a release decision.
+Stratify. A single aggregate number hides that you fixed lookups and broke comparisons. Useful strata:
+Stratum Example What it stresses
+Single-fact lookup &quot;What is the retention period for audit logs&quot; Basic recall, chunking
+Multi-hop &quot;Does the retention policy apply to the EU replica&quot; Query decomposition, multi-pass re‐
+trieval
+Comparison &quot;How do plan A and plan B differ on overage&quot; Recall of two documents at once
+Aggregation &quot;How many services are on the deprecated runtime&quot; Retrieval cannot serve this at all
+Negation and no-answer &quot;Is there a policy on personal devices&quot; when there is
+Abstention behaviour
+not
+Ambiguous or underspe‐
+cified
+&quot;How do I rotate the key&quot; Clarification, diversity in results
+Recency-sensitive &quot;What is the current on-call rota&quot; Freshness, filters, index staleness
+Label two things per question: the set of passage identifiers that suffice to answer it, and a reference answer
+decomposed into required facts. The passage labels drive retrieval metrics; the required facts drive complete‐
+ness. Label relevance graded where you can afford it — 2 for &quot;answers the question&quot;, 1 for &quot;useful context&quot;, 0
+for &quot;irrelevant&quot; — because NDCG needs grades and binary labels throw away the distinction between the
+passage that answers and the passage that merely mentions.
+Synthetic questions have exactly one good use: bootstrapping before you have traffic. Sample a passage, ask a
+model to write a question that this passage and only this passage answers, keep the pair. You get a few
+hundred labelled examples in an hour, and the labels are free because the source passage is the gold passage.
+The bias is severe and predictable: the question is generated from the passage, so it inherits the passage&#x27;s
+vocabulary, which flatters dense retrieval and flatters lexical retrieval even more; it is answerable by
+construction, so the set contains no unanswerable questions and measures nothing about abstention; and it is
+single-hop by construction. Use synthetic data to detect catastrophic regressions and to sanity-check an index,
+never to choose between two good configurations. Mitigate partly by asking the generator to paraphrase away
+from the source wording and by discarding questions whose BM25 top-1 is trivially the source passage.
+</p><h3 id="retrieval-metrics-452">Retrieval metrics</h3><p>
+Fix notation. For query , let and let be 1 if the passage at rank be the labelled set of relevant passages, let the system return a ranked list,
+is relevant and 0 otherwise.
+Recall at k is the fraction of relevant passages that appear in the top .
+This is the gating metric. The generator cannot use what was never retrieved, so recall at is a hard ceiling on
+end-to-end correctness: if recall is 0.72, no prompt engineering will take answer accuracy above 0.72 except
+369</p></section><section id="page-370"><small>Page 370</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+by luck or by the model&#x27;s parametric knowledge, and both of those are liabilities. Optimise recall first,
+everything else second.
+Precision at k is the fraction of the returned passages that are relevant.
+Precision matters for cost and for distraction. Irrelevant passages consume context tokens, add latency, and
+measurably degrade generation when they are topically close to the question but wrong. Track it, but do not
+target it directly at small — with one gold passage and equal to 8, perfect retrieval gives $P@8 = 0.125$,
+which is a property of the labels, not the system.
+Mean reciprocal rank rewards putting the first relevant passage early, over a set of queries .
+Here is the position of the first relevant passage, and the term is 0 if none is found. MRR is the right
+target when one passage suffices and position matters — typically when you feed only two or three passages,
+or when a human is reading the list.
+Normalised discounted cumulative gain handles graded relevance and position together. With gain graded label at rank :
+the
+and , where the ideal DCG is the same sum over the labels sorted best-first,
+which puts the metric in the interval from 0 to 1 and makes queries with different numbers of relevant
+passages comparable.
+The discount deserves a justification rather than an assertion. Model a consumer that examines rank probability and gains when it does; expected utility is . Choosing with
+encodes a con‐
+sumer whose attention decays but decays slowly — much more slowly than , whose sum converges and
+therefore says ranks past about 10 contribute almost nothing. For a generator reading a packed context
+window, slow decay is the better model: the model does read rank 8, just less reliably than rank 1, and
+attention over long contexts is empirically strongest at the beginning and end of the context. The exponential
+gain says a passage that answers the question is worth much more than three passages that merely
+mention it.
+</p><h3 id="choosing-k-from-the-context-budget-453">Choosing k from the context budget</h3><p>
+is not a taste parameter, it falls out of arithmetic. Let be the tokens you are willing to spend on retrieved
+context and the mean chunk length in tokens; then . If the prompt budget is 8,000 tokens for context
+and chunks average 400 tokens, . Then apply two corrections. First, cost and latency scale linearly in
+at prefill, so if the product is latency-sensitive you shrink until the p95 fits the budget. Second, the two-stage
+shape decouples the numbers: retrieve of 50 to 200 candidates cheaply, rerank, and pass the top 5 to 10.
+Report recall at to grade the retriever and recall at to grade the reranker; a large gap between them is the
+single clearest signal that the reranker is the thing to work on.
+370</p></section><section id="page-371"><small>Page 371</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+</p><h3 id="end-to-end-metrics-and-the-judge-that-computes-them-454">End-to-end metrics and the judge that computes them</h3><p>
+Retrieval metrics are necessary and insufficient. Four end-to-end metrics cover the rest.
+•
+•
+•
+•
+Groundedness, or faithfulness. Decompose the answer into atomic claims, then for each claim ask a judge
+model whether the retrieved context entails it. Groundedness is the fraction entailed. Claim-level decom‐
+position matters: judging a whole paragraph as &quot;grounded or not&quot; collapses an answer with one fabricated
+sentence into a binary that most judges get wrong.
+Answer relevance. Does the answer address the question asked, rather than an adjacent one. Cheap and
+usually high; it catches prompt regressions and over-hedging.
+Citation precision. Of the citations emitted, the fraction where the cited passage actually supports the
+attached claim. This is separate from groundedness — a model can be fully grounded and still attach the
+wrong source id to each sentence, which destroys user trust the first time someone clicks through.
+Completeness. Of the required facts in the reference answer, the fraction present in the generated one.
+Groundedness alone is trivially maximised by saying nothing; completeness is the counterweight, and you
+should always read the two together.
+The judge itself needs validating before its numbers mean anything. Have a human label 50 to 100 items on
+the same rubric, then measure agreement — raw agreement plus Cohen&#x27;s kappa, because on a metric that is
+90 percent &quot;pass&quot; raw agreement of 0.9 is what a constant predictor achieves. Then use the measured error
+rate to correct the score. If the judge has sensitivity and specificity , the observed pass rate relates to the
+true rate by
+which inverts to
+so a judge with and reporting 0.85 implies a true rate of . Also check the
+judge for the standard pathologies: preference for longer answers, preference for its own family&#x27;s outputs, and
+position bias in pairwise comparisons, which you neutralise by running both orderings and averaging.
+</p><h3 id="the-two-way-split-455">The two-way split</h3><p>
+This is the most useful procedure in the chapter. For every wrong answer, ask one question: was the necessary
+passage in the context? If no, it is a retrieval problem. If yes, it is a generation problem. The ratio of the two
+tells you where the next week goes, and it is usually lopsided in a way nobody predicted.
+371</p></section><section id="page-372"><small>Page 372</small><p>Wrong answer on eval
+question
+Gold passage in
+top k
+no
+yes
+Gold passage in
+top k1 candidates
+Answer cites the
+gold passage
+no
+yes
+no
+Gold passage
+exists in index
+Ranking failure - add or
+retrain reranker
+Context ignored - prompt
+position or model
+no
+yes
+Corpus gap - ingest
+source or teach
+abstention
+Recall failure -
+embeddings chunking
+filters
+Figure 14.3 — The two-way split
+372
+yes
+Grounding failure -
+contradiction or format</p></section><section id="page-373"><small>Page 373</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+The code that produces the split over a whole evaluation set:
+from __future__ import annotations
+from collections import Counter
+from dataclasses import dataclass
+from typing import Callable, Sequence
+import numpy as np
+@dataclass
+class EvalExample:
+qid: str
+question: str
+gold_passages: set[str] gold_answer: str
+# any one of these suffices
+Retriever = Callable[[str, int], list[str]] Generator = Callable[[str, Sequence[str]], str] Judge= Callable[[str, str, str], bool] # question, k -&gt; passage ids
+# question, passage ids -&gt; answer
+# question, answer, reference -&gt; correct
+def recall_at_k(retrieved: Sequence[str], gold: set[str], k: int) -&gt; float:
+if not gold:
+return float(&quot;nan&quot;)
+hits = sum(1 for pid in retrieved[:k] if pid in gold)
+return hits / len(gold)
+def ndcg_at_k(retrieved: Sequence[str], grades: dict[str, int], k: int) -&gt; float:
+gains= np.array([2 ** grades.get(pid, 0) - 1 for pid in retrieved[:k]], dtype=float)
+discounts = 1.0 / np.log2(np.arange(2, len(gains) + 2))
+dcg= float(gains @ discounts)
+ideal = np.sort(np.array([2 ** g- 1 for g in grades.values()], dtype=float))[::-1][:k]
+idcg= float(ideal @ (1.0 / np.log2(np.arange(2, len(ideal) + 2))))
+return dcg / idcg if idcg &gt; 0 else 0.0
+def diagnose(
+examples: Sequence[EvalExample],
+retrieve: Retriever,
+generate: Generator,
+judge: Judge,
+k: int = 8,
+k1: int = 100,
+) -&gt; tuple[Counter, list[dict]]:
+buckets: Counter = Counter()
+rows: list[dict] = []
+for ex in examples:
+candidates = retrieve(ex.question, k1)
+context = candidates[:k]
+answer = generate(ex.question, context)
+correct = judge(ex.question, answer, ex.gold_answer)
+in_context= any(pid in ex.gold_passages for pid in context)
+in_candidates= any(pid in ex.gold_passages for pid in candidates)
+if correct and in_context:
+bucket = &quot;correct&quot;
+elif correct and not in_context:
+bucket = &quot;correct_unsupported&quot; elif in_context:
+bucket = &quot;generation_failure&quot;
+elif in_candidates:
+bucket = &quot;ranking_failure&quot;
+# parametric knowledge - do not count as a win
+else:
+373</p></section><section id="page-374"><small>Page 374</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+bucket = &quot;retrieval_failure&quot;
+buckets[bucket] += 1
+rows.append({
+&quot;qid&quot;: ex.qid,
+&quot;bucket&quot;: bucket,
+&quot;recall_at_k&quot;: recall_at_k(context, ex.gold_passages, k),
+&quot;recall_at_k1&quot;: recall_at_k(candidates, ex.gold_passages, k1),
+})
+return buckets, rows
+def split_ratio(buckets: Counter) -&gt; float:
+&quot;&quot;&quot;Retrieval-side failures per generation-side failure.&quot;&quot;&quot;
+retrieval_side= buckets[&quot;retrieval_failure&quot;] + buckets[&quot;ranking_failure&quot;]
+generation_side= max(buckets[&quot;generation_failure&quot;], 1)
+return retrieval_side / generation_side
+Read the output like this. A ratio above roughly 2 means spend the week on retrieval, and the rank‐
+ing_failure count tells you whether that means a reranker or a better first stage. Below roughly 0.5 means
+the context is right and the generator is the problem: prompt, position of the evidence, or model size. And
+always inspect correct_unsupported by hand — those are answers the model produced from memory, which
+will silently become wrong when the corpus changes and will be wrong today on anything proprietary.
+</p><h3 id="the-failure-taxonomy-456">The failure taxonomy</h3><p>
+Failure Signature in the harness Intervention
+Information absent from
+corpus
+Gold passage not in index; label says un‐
+answerable
+Ingest the source, or train abstention and measure it
+Embedding mismatch Low recall at large k1; BM25 finds it, dense
+does not
+Better or domain-adapted embedding model, hybrid
+retrieval
+Bad chunk boundary Gold split across two chunks, each half-rel‐
+evant
+Structure-aware chunking, overlap, parent-document
+expansion
+Over-tight filter Recall high without metadata filter,
+collapses with it
+Relax filter, make it a soft boost, fix metadata extrac‐
+tion
+Query phrasing gap Recall recovers when you paste the
+passage wording
+Query rewriting, expansion, synonym or acronym
+dictionary
+Ranked below cutoff In top k1, not in top k Cross-encoder reranker, raise k, tune fusion weights
+Context ignored Gold in context, answer contradicts or
+omits it
+Reorder evidence to the ends, cut distractors,
+stronger model
+Hallucinated citation Citation precision low, groundedness fine Constrain citations to supplied ids, post-validate,
+reject and retry
+Unusable format Judge marks incomplete despite correct
+facts
+Output schema, few-shot exemplars, structured de‐
+coding
+Aggregation question Correct passages retrieved, count still
+wrong
+Route to SQL or an analytics tool; retrieval cannot
+count
+That last row is a boundary worth stating clearly in an interview: &quot;how many&quot; and &quot;which is the largest&quot;
+questions require a scan over the whole corpus, and top-k retrieval is the wrong instrument. Detect them with
+a classifier on the question and route them elsewhere.
+374</p></section><section id="page-375"><small>Page 375</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Interview probe. Your end-to-end accuracy is 61 percent and recall at 8 is 94 percent. What do you do? Strong
+answer. The retrieval ceiling is not binding, so the work is on the generation side. I would compute the split,
+expecting most failures in the generation bucket, then check three things in order: whether distractors in the eight
+passages are pulling the model off, whether the gold passage sits in the middle of the context where attention is
+weakest, and whether the failures are grounding or completeness. Trying a new embedding model here would
+burn a week for at most three points of headroom. Red flag. Candidate proposes upgrading the vector index or
+increasing k without looking at where the failures fall.
+</p><h3 id="the-improvement-loop-457">The improvement loop</h3><p>
+Change one component. Re-run the full harness. Compare with the sample size in mind. Keep or revert, and
+write the row into the ablation table.
+The statistics matter because evaluation sets are small. With of an unpaired estimate is
+and a metric near 0.70, the standard error
+so the 95 percent interval is roughly plus or minus 6 points and a 3-point &quot;improvement&quot; is noise. The fix is not
+a bigger set, it is pairing: both variants answer the same questions, so question difficulty cancels. Under
+McNemar&#x27;s test only the discordant pairs carry information — if 24 questions changed verdict and 17 went to
+the new variant, that is 17 successes out of 24 under a null of one half, roughly , not yet convincing. A
+paired bootstrap over per-question outcomes gives the same conclusion with a confidence interval you can put
+in a document:
+def paired_bootstrap(a: np.ndarray, b: np.ndarray, n_boot: int = 10_000, seed: int = 0):
+&quot;&quot;&quot;a, b: per-question scores for two variants, same questions, same order.&quot;&quot;&quot;
+rng = np.random.default_rng(seed)
+n = len(a)
+idx = rng.integers(0, n, size=(n_boot, n))
+deltas = (b[idx] - a[idx]).mean(axis=1)
+return float((b- a).mean()), float(np.percentile(deltas, 2.5)), float(np.percentile(deltas, 97.5))
+An ablation table is the deliverable that ends the argument. This one is illustrative — the shape is what
+matters, not the digits:
+Configuration Recall at 8 NDCG at 8 Groundedness End-to-end correct p95 latency ms
+BM25 only, k equals 8 0.61 0.44 0.81 0.48 120
+Dense only 0.68 0.52 0.83 0.55 140
+Hybrid fusion 0.79 0.58 0.84 0.63 160
+Hybrid plus cross-encoder rerank 0.86 0.74 0.88 0.71 410
+Plus query rewriting 0.91 0.78 0.88 0.75 690
+Plus citation-required prompt 0.91 0.78 0.95 0.77 710
+Read the columns against each other. The reranker buys 7 points of recall but 16 of NDCG and 250 ms — it is
+mostly moving the right passage upward, which is why end-to-end gains more than recall does. Query rewrit‐
+ing buys recall at the cost of an extra model call, so it belongs behind a cheap classifier that fires only on short
+375</p></section><section id="page-376"><small>Page 376</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+or ambiguous queries. The citation prompt moves groundedness 7 points and correctness 2, which is the trade
+you want when the cost of a confident wrong answer is high.
+Interview probe. Your ablation shows the reranker adds 4 points of end-to-end accuracy and 300 ms. Ship it?
+Strong answer. Depends on the interval and the product. I would check the paired bootstrap first — 4 points on
+200 questions may not clear zero. If it does, the question is whether 300 ms fits the latency budget, and whether
+the same 4 points are available more cheaply by reranking only the top 30 instead of 100, or by distilling the
+cross-encoder into a smaller one. I would also check the gain is not concentrated in one stratum I could route
+around. Red flag. Candidate ships on the point estimate and never mentions variance or the latency budget.
+</p><h3 id="production-monitoring-458">Production monitoring</h3><p>
+Offline sets go stale; production tells you how. Four signals cover most of it.
+•
+•
+•
+•
+Score distributions. Log the top-1 and mean top-k similarity per query and watch the distribution weekly.
+A leftward shift means queries are drifting away from the corpus, or an ingestion job silently stopped. A
+sudden change in shape usually means someone re-embedded with a different model or normalisation.
+No-result and low-score rates. The fraction of queries whose best score falls below the abstention
+threshold. This is your leading indicator of a corpus gap, and each such query is a candidate for the content
+backlog.
+Answers without citations. The fraction of responses that cite nothing, which should be close to the
+fraction of genuinely unanswerable questions. If it rises, either retrieval is failing or the generator has
+learned to hedge.
+User feedback. Thumbs down, copy-without-use, and follow-up rephrasings are all negative signals. Route
+them into a triage queue, label the passage that should have been retrieved, and they become new evalu‐
+ation examples. This is the flywheel: production failures become the set that prevents their recurrence.
+Sample a fixed number of live conversations per day — 20 is enough — and run the judge over them, so you
+have a continuous online estimate alongside the frozen offline number.
+</p><h3 id="ten-retrieval-interview-questions-459">Ten retrieval interview questions</h3><p>
+Q. Why is recall at k the gating metric rather than precision?
+Because the generator can only use what is in the context, so recall at upper-bounds end-to-end correctness.
+Precision affects cost, latency and distraction, all of which are secondary to a hard ceiling. Once recall is high,
+precision becomes the thing to optimise.
+Q. When would you prefer NDCG over recall at k?
+When position within the context matters — small , a position-sensitive generator, or a human reading the
+ranked list. NDCG also uses graded labels, so it distinguishes the passage that answers the question from one
+that merely mentions the topic. If the generator reads all passages roughly uniformly, recall is the honest tar‐
+get.
+Q. How do you pick k?
+Divide the context budget by mean chunk length, then reduce for latency and distraction. With a two-stage
+from what the reranker can afford and from the context budget, and report recall at both so
+pipeline, pick you can attribute failures.
+Q. Your synthetic evaluation set shows recall at 5 of 0.96 but users complain. Why?
+376</p></section><section id="page-377"><small>Page 377</small><p>Chapter 14. Retrieval and Retrieval-Augmented Generation
+Synthetic questions generated from passages share vocabulary with them, so lexical and dense retrieval both
+look excellent. Real questions use different words, are multi-hop, and are sometimes unanswerable — none of
+which the synthetic set contains. Fix by sourcing real questions and adding unanswerable and multi-hop
+strata.
+Q. How do you measure groundedness?
+Decompose the answer into atomic claims and judge each against the retrieved context for entailment; groun‐
+dedness is the fraction entailed. Report it with completeness, because an empty answer is perfectly grounded.
+Q. How do you know the judge is any good?
+Human-label 50 to 100 items on the same rubric, measure Cohen&#x27;s kappa rather than raw agreement, and
+correct the reported rate using measured sensitivity and specificity. Test for length bias, self-preference and
+position bias.
+Q. A wrong answer — how do you decide whether to fix retrieval or generation?
+Check whether the gold passage was in the context. Not present is retrieval; present is generation. Aggregate
+that split across the evaluation set and let the ratio set the week&#x27;s priorities.
+Q. Recall at 100 is 0.93 but recall at 8 is 0.62. Diagnosis?
+Ranking, not retrieval. The candidate set contains the answer and the ordering is wrong, so the intervention is
+a cross-encoder reranker or better fusion weights, not a new embedding model.
+Q. Your evaluation set has 150 questions and a change gains 3 points. Ship?
+Not on that evidence. Run the same questions through both variants and use McNemar or a paired bootstrap
+on the discordant pairs; unpaired, 3 points sits well inside the noise at that sample size. If the interval excludes
+zero, then weigh latency and cost.
+Q. How do you handle &quot;how many&quot; questions?
+Do not try to. Top-k retrieval samples the corpus and cannot count it. Classify aggregation questions at the
+front door and route them to a structured query over metadata or a database, and measure that route separ‐
+ately.
+</p><h3 id="chapter-14-checklist-460">Chapter 14 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+The evaluation harness is the first deliverable of a RAG project, before the index.
+Source 100 to 200 real questions, stratify by type, label relevant passages and required facts; budget one
+person-week.
+Synthetic questions bootstrap and flatter; they share vocabulary with their source passage and contain no
+unanswerable cases.
+Recall at NDCG discounts by is the ceiling on end-to-end accuracy; precision, MRR and NDCG are secondary.
+, modelling a consumer whose attention decays slowly, and grades gain ex‐
+ponentially.
+Choose as context budget divided by chunk length, then trim for latency; report recall at and at sep‐
+arately.
+End-to-end metrics are groundedness, answer relevance, citation precision and completeness; read
+groundedness and completeness together.
+Validate the judge against human labels with kappa, and invert its sensitivity and specificity to correct the
+score.
+377</p></section><section id="page-378"><small>Page 378</small><p>•
+•
+•
+•
+Chapter 14. Retrieval and Retrieval-Augmented Generation
+For every wrong answer ask whether the gold passage was in context; the retrieval-to-generation ratio sets
+the next week&#x27;s work.
+Change one component, re-run everything, compare paired with a bootstrap or McNemar, then keep or
+revert and log the ablation row.
+Monitor score distributions, no-result rate and uncited-answer rate in production; feedback becomes
+tomorrow&#x27;s evaluation examples.
+Aggregation questions are out of scope for retrieval — classify and route them.
+378</p></section><footer><a href="../chapter-13-inference-and-serving/">← Previous chapter</a><a href="../chapter-15-agents-and-tool-use/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

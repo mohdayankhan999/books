@@ -1,0 +1,1413 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 26. System Design Case Studies I: Recommendation and Ranking</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 26. System Design Case Studies I: Recommendation and Ranking</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=643">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#how-to-read-these-case-studies-795">How to read these case studies</a><a href="#design-a-video-recommendation-feed-796">Design: a video recommendation feed</a><a href="#requirements-and-clarifying-questions-797">Requirements and clarifying questions</a><a href="#framing-as-an-ml-problem-798">Framing as an ML problem</a><a href="#scale-and-constraints-799">Scale and constraints</a><a href="#data-and-labels-800">Data and labels</a><a href="#architecture-801">Architecture</a><a href="#model-and-features-802">Model and features</a><a href="#deep-dive-803">Deep dive</a><a href="#evaluation-804">Evaluation</a><a href="#serving-and-infrastructure-805">Serving and infrastructure</a><a href="#monitoring-and-retraining-806">Monitoring and retraining</a><a href="#trade-offs-and-alternatives-807">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-808">What the interviewer is listening for</a><a href="#design-e-commerce-search-ranking-809">Design e-commerce search ranking</a><a href="#requirements-and-clarifying-questions-810">Requirements and clarifying questions</a><a href="#framing-as-an-ml-problem-811">Framing as an ML problem</a><a href="#scale-and-constraints-812">Scale and constraints</a><a href="#data-and-labels-813">Data and labels</a><a href="#architecture-814">Architecture</a><a href="#model-and-features-815">Model and features</a><a href="#deep-dive-816">Deep dive</a><a href="#query-understanding-and-why-head-and-tail-are-different-problems-817">Query understanding, and why head and tail are different problems</a><a href="#hybrid-retrieval-and-why-pure-vector-search-fails-on-exact-tokens-818">Hybrid retrieval, and why pure vector search fails on exact tokens</a><a href="#learning-to-rank-formulation-position-bias-and-the-label-819">Learning-to-rank formulation, position bias and the label</a><a href="#personalisation-business-rules-and-the-revenue-tension-820">Personalisation, business rules and the revenue tension</a><a href="#evaluation-821">Evaluation</a><a href="#serving-and-infrastructure-822">Serving and infrastructure</a><a href="#monitoring-and-retraining-823">Monitoring and retraining</a><a href="#trade-offs-and-alternatives-824">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-825">What the interviewer is listening for</a><a href="#design-a-social-feed-ranking-system-826">Design: a social feed ranking system</a><a href="#requirements-and-clarifying-questions-827">Requirements and clarifying questions</a><a href="#framing-as-an-ml-problem-828">Framing as an ML problem</a><a href="#scale-and-constraints-829">Scale and constraints</a><a href="#data-and-labels-830">Data and labels</a><a href="#architecture-831">Architecture</a><a href="#model-and-features-832">Model and features</a><a href="#deep-dive-833">Deep dive</a><a href="#evaluation-834">Evaluation</a><a href="#serving-and-infrastructure-835">Serving and infrastructure</a><a href="#monitoring-and-retraining-836">Monitoring and retraining</a><a href="#trade-offs-and-alternatives-837">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-838">What the interviewer is listening for</a><a href="#design-an-ads-click-through-prediction-and-bidding-system-839">Design an ads click-through prediction and bidding system</a><a href="#requirements-and-clarifying-questions-840">Requirements and clarifying questions</a><a href="#framing-as-an-ml-problem-841">Framing as an ML problem</a><a href="#scale-and-constraints-842">Scale and constraints</a><a href="#data-and-labels-843">Data and labels</a><a href="#architecture-844">Architecture</a><a href="#model-and-features-845">Model and features</a><a href="#deep-dive-846">Deep dive</a><a href="#evaluation-847">Evaluation</a><a href="#serving-and-infrastructure-848">Serving and infrastructure</a><a href="#monitoring-and-retraining-849">Monitoring and retraining</a><a href="#trade-offs-and-alternatives-850">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-851">What the interviewer is listening for</a><a href="#chapter-26-checklist-852">Chapter 26 checklist</a></nav></details></aside><article><section id="page-643"><small>Page 643</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Chapter 26. System Design Case Studies I:
+Recommendation and Ranking
+This chapter works four recommendation and ranking designs end to end, at the depth a 45-minute system
+design round actually reaches when the interviewer is a practitioner. Each one is a complete pass through the
+framework of Chapter 19: requirements, framing, scale arithmetic, data and labels, architecture, model, deep
+dives, evaluation, serving, monitoring, trade-offs. The graded part is almost never the box diagram — it is
+whether you can defend the objective you chose, show the arithmetic that sizes the system, and name the
+failure mode your design creates. Recommendation is the most common system design prompt at large tech‐
+nology companies because it exposes all of that at once: a business metric nobody can measure directly, labels
+that are biased by the system that produced them, and a latency budget that forces a multi-stage cascade.
+</p><h3 id="how-to-read-these-case-studies-795">How to read these case studies</h3><p>
+Read the prompt, then close the book and spend ten minutes producing your own numbers before you read
+mine. The arithmetic is the part you cannot fake in an interview and the part that improves fastest with
+practice: requests per second from daily active users, index size in gigabytes from corpus size and embedding
+dimension, training rows per day from impressions and negative sampling. My numbers are plausible, not
+canonical. If yours differ by a factor of two because you assumed a different sessions-per-day, that is fine; if
+they differ by a factor of a thousand, find the mistake.
+The framing and the metric matter more than the architecture. Two candidates can draw the identical retriev‐
+al-plus-ranking cascade and receive different scores, because one of them optimised click-through rate without
+noticing that the product wanted something else, and the other spent four minutes on why the label they can
+measure is not the outcome they care about. Treat the architecture section as the cheap part. Spend your
+interview time where I spend the deep dives.
+</p><h3 id="design-a-video-recommendation-feed-796">Design: a video recommendation feed</h3><p>
+The prompt: recommend videos on a platform with 200 million daily active users and a catalogue of 800
+million videos. Return 20 recommendations in under 150 milliseconds. The business objective is long-term
+user satisfaction, not immediate clicks.
+</p><h3 id="requirements-and-clarifying-questions-797">Requirements and clarifying questions</h3><p>
+The business objective is long-term satisfaction: users come back next week, and the time they spend feels
+well spent. The ML objective is a per-request scoring function over candidate videos using signals observable
+within minutes. These differ because the outcome you care about is measured in weeks at the level of a user,
+while the decision you make is measured in seconds at the level of an item. No model can be trained directly
+on 28-day retention per impression — the label is delayed, sparse and attributable to hundreds of impressions
+at once. The whole design is a bridge: build a short-horizon surrogate, then prove with experiments that
+moving the surrogate moves retention.
+Questions I would ask:
+1.
+What is the north-star metric and who owns it — 28-day retention, satisfied watch minutes, or daily
+sessions? I need one number that decides launches.
+643</p></section><section id="page-644"><small>Page 644</small><p>2.
+3.
+4.
+5.
+6.
+7.
+Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Is the surface an infinite scroll with autoplay in slot 1, or a grid of 20 tiles? The layout determines the
+position-bias model.
+What fraction of the 800 million videos is actually servable after regional licensing, age gating, deletion
+and quality floors, and what is the daily upload rate?
+Do we have explicit negative feedback — a &quot;not interested&quot; control, a hide, a report — and is it logged with
+the impression?
+Are there creator-side guarantees: minimum distribution for new uploads, monetisation constraints, per-
+creator caps?
+Is 150 ms p50, p95 or p99, and is it server-side or client-perceived? Can the client prefetch the next page?
+What exists already: a feature store, an approximate nearest neighbour service, an experimentation
+platform with sequential testing?
+Assumptions I then state: 150 ms is server-side p99; the servable corpus is 62 million videos (items with at
+least one view in 90 days, plus everything uploaded in the last 14 days); uploads run at 620,000 per day;
+explicit like, hide and not-interested controls exist; one ranked list with autoplay in slot 1; three serving re‐
+gions.
+</p><h3 id="framing-as-an-ml-problem-798">Framing as an ML problem</h3><p>
+Inputs. A request context (user id, device, locale, time, session so far) and a candidate video. Outputs. A cal‐
+ibrated vector of engagement probabilities and a predicted watch duration, collapsed into one score. Task.
+Pointwise multi-task prediction over candidates retrieved by an earlier stage, then a listwise re-rank of the top
+of that list.
+Framings I rejected. Pure next-item sequence generation over an 800-million vocabulary: elegant, but the soft‐
+max and the policy filtering are both intractable at this corpus size, and you still need a ranking stage to trade
+off objectives. Classical matrix factorisation only: no cold start for 620,000 daily uploads, no context features.
+Full slate optimisation, scoring permutations of 20 items jointly: correct in principle because value is not
+additive across a slate, but the label is one slate per request, so the effective sample size collapses. I keep the
+slate idea, confined to a cheap re-rank over the top 60. Bandit-only: exploration is a component, not an archi‐
+tecture, at this corpus size.
+</p><h3 id="scale-and-constraints-799">Scale and constraints</h3><p>
+Assume 3.4 sessions per user per day and 3.2 feed pages fetched per session, so 10.88 requests per user per
+day.
+requests per day, where is total daily feed requests. Average rate is requests per
+second. With a peak-to-mean factor of 2.7 for the evening peak in the largest region, the fleet is sized for
+68,000 requests per second.
+Impressions: per day. At an engagement rate of 8.7 percent, positives are
+per day. Keeping all positives and 1 impression in 12 of the negatives gives
+negative rows, so training rows per day. At 340 bytes per encoded row that
+is 2.41 TB per day, and a 21-day training window is 50.6 TB — large but a routine daily job on a few hundred
+workers.
+644</p></section><section id="page-645"><small>Page 645</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Retrieval index: 62 million items at 128 dimensions in fp32 is GB. Int8 quantisation of
+the residuals plus an inverted-file structure brings the served footprint to roughly 9.4 GB per replica, which fits
+in host memory and removes any need to shard by item.
+</p><h3 id="data-and-labels-800">Data and labels</h3><p>
+Sources: the impression log (what was shown, in which slot, by which model version, with the retrieval source
+that produced it), the playback log (start, watched seconds, seek, completion, exit reason), the explicit
+feedback log (like, hide, not-interested, report, subscribe), the catalogue store (metadata, transcript, content
+embeddings, safety verdicts) and the user profile store.
+Label definition. A positive is not a click. I define six labels per impression: click; completion ratio above 0.75
+given a start; log watch seconds; like or share or subscribe; a skip within 3 seconds; and a hide, report or not-
+interested. The first four are rewards, the last two are penalties. Watch seconds are capped at the video
+duration and log-transformed, otherwise a single 90-minute background play dominates the batch gradient.
+Delay. Playback labels close after a 30-minute window per impression, so the streaming label joiner buffers
+impressions for 30 minutes and emits a row when the window closes or the session ends. Explicit feedback can
+arrive days later; those rows are appended and picked up by the next full retrain rather than the incremental
+one.
+Sampling. Negatives are downsampled 12:1 as above, and the logit is corrected at serving by model stays calibrated; retrieval training instead uses in-batch negatives, discussed below.
+so the
+Leakage risk, the one that actually bites: any feature computed from a user-item aggregate that includes the
+event being predicted. If creator_ctr_7d is recomputed nightly over a window that includes today&#x27;s impres‐
+sion, the model learns to read the label. The fix is point-in-time correctness — every aggregate feature is
+stamped with the timestamp at which it was materialised, and the training join only accepts feature values
+whose stamp precedes the impression. A second, subtler leak: the video&#x27;s own popularity counters update
+within seconds of the impression, so a &quot;views in last hour&quot; feature computed at training time from a batch
+table is systematically fresher than the one available at serving.
+645</p></section><section id="page-646"><small>Page 646</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="architecture-801">Architecture</h3><p>
+Impression and playback
+logs
+Streaming label joiner
+30 minute window
+Training tables with
+point in time features
+Multi task ranker
+trainer
+Two tower retrieval
+trainer
+Feed request
+Item embedding index
+build
+User and context feature
+fetch
+Model registry with
+version pinning
+Retrieval fanout over
+five sources
+Pre ranker scores 1150
+keeps 480
+Multi task ranker scores
+480
+Policy diversity and
+exploration re rank
+returns 20
+Figure 26.1 — Architecture
+</p><h3 id="model-and-features-802">Model and features</h3><p>
+Ship this first. A per-locale popularity list unioned with the follow graph, filtered by policy, ordered by a
+logistic regression on about 40 features with hashed crosses. It is two weeks of work, it establishes the logging,
+the feature store contract and the experiment harness, and it gives every later model an honest baseline. Every
+step up in complexity below has to beat it in an A/B test.
+Step 1: two-tower retrieval. A user tower over sequence and profile features and an item tower over content
+and identity features, trained with sampled softmax on in-batch negatives. Popular items appear in batches in
+646</p></section><section id="page-647"><small>Page 647</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+proportion to their frequency, which biases the model towards them, so correct the logit with the streaming
+frequency estimate of item being sampled:
+Here is the user embedding, trieved set collapses onto head content.
+the item embedding and a learned temperature. Without this term the re‐
+Step 2: a gradient-boosted tree ranker on dense features. It beats a small neural network on tabular features
+with far less tuning, and it is the right second model.
+Step 3: the multi-task neural ranker, justified only by what trees cannot do: consume the user&#x27;s recent
+sequence and share representation across objectives. Shared trunk, one head per objective, plus a position-bias
+tower.
+Key features. User: embedding of the last 128 watched videos with dwell weighting, attention-pooled against
+the candidate; locale, device, session position, time since last session. Item: creator id, topic, language,
+duration, age in hours, content embedding from the video and transcript, safety scores. Cross: user-topic
+affinity over 1, 7 and 30 days; prior impressions of this item to this user; creator affinity. Counters: item
+engagement rates over 1 hour and 24 hours, with Bayesian smoothing towards the topic prior so a video with
+11 impressions does not outrank one with 900,000.
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+CLS_TASKS= (&quot;click&quot;, &quot;complete&quot;, &quot;like&quot;, &quot;skip3s&quot;, &quot;hide&quot;)
+TASK_W= torch.tensor([0.20, 0.85, 0.35,
+-0.55,
+WATCH_W= 1.00
+-3.10]) # product strategy
+class MultiTaskRanker(nn.Module):
+def __init__(self, d_in: int = 1536, n_pos: int = 40, d_pos: int = 16) -&gt; None:
+super().__init__()
+self.trunk = nn.Sequential(
+nn.Linear(d_in, 1024), nn.ReLU(),
+nn.Linear(1024, 512), nn.ReLU(),
+nn.Linear(512, 256), nn.ReLU())
+self.cls_head= nn.Linear(256, len(CLS_TASKS))
+self.reg_head= nn.Linear(256, 1) # log watch seconds
+self.pos_emb= nn.Embedding(n_pos, d_pos)
+self.pos_tower= nn.Linear(d_pos, len(CLS_TASKS))
+def forward(self, x: torch.Tensor, pos: torch.Tensor | None = None):
+h = self.trunk(x)
+logits= self.cls_head(h)
+if pos is not None: # training only
+logits= logits + self.pos_tower(self.pos_emb(pos))
+return logits, self.reg_head(h).squeeze(-1)
+def train_loss(logits, watch, y_cls, y_watch, ips_w):
+bce = F.binary_cross_entropy_with_logits(logits, y_cls, reduction=&quot;none&quot;)
+per_ex = bce.sum(-1) + 0.4 * (watch- y_watch) ** 2
+return (ips_w * per_ex).mean() # ips_w = 1 / clipped propensity
+@torch.no_grad()
+def serving_score(model, x):
+logits, watch = model(x, pos=None) p = torch.sigmoid(logits).clamp_min(1e-6)
+return (TASK_W * torch.log(p)).sum(-1) + WATCH_W * watch
+# bias tower dropped
+647</p></section><section id="page-648"><small>Page 648</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="deep-dive-803">Deep dive</h3><p>
+Objective mismatch. Optimising click-through rate reliably degrades satisfaction because click is the cheapest
+signal to game and the one most correlated with thumbnail sensationalism. A model trained on click alone
+learns the mapping from &quot;surprising thumbnail&quot; to reward, and the user pays the cost after the click. The
+multi-objective score above encodes the correction: completion is weighted four times click, hide carries a
+weight of $-3.10$, and a 3-second skip carries $-0.55$. Those weights are product strategy expressed as
+numbers. Set them by starting from a rate-of-substitution argument — how many extra clicks is one hide
+worth? — then tune them with a small grid of A/B arms against the north star, not against offline AUC. Two
+properties of the log-additive form matter: it is scale-free in each head, so a head whose calibration drifts does
+not silently dominate, and a near-zero probability on a reward head cannot be rescued by another head, which
+is the behaviour you want for a penalty term.
+Interview probe. Your click-through rate is up 6 percent and 28-day retention is flat or down. What happened,
+and how would you detect it before launch? Strong answer. The surrogate and the objective diverged. Detect it
+with a guardrail panel that must not regress: hide rate per impression, 3-second skip rate, satisfied watch minutes
+where satisfied excludes sessions ending in a skip or hide, and survey-based relevance on a sampled panel. Add
+a long-horizon holdback of 3 to 5 percent of users kept on the old model for four weeks so retention effects are
+measurable at all. The launch decision uses retention plus guardrails; click-through is a diagnostic, never a
+decision metric. Red flag. Candidate reports AUC on the click head and calls it done, or proposes to &quot;add watch
+time later&quot;.
+The cascade. Latency forces a funnel, and the funnel is where the counts must be concrete.
+Stage Candidates in Candidates out Cost per item Budget
+Retrieval fanout, 5 sources 62,000,000 1,800 sublinear ANN 22 ms
+Filter, dedup, policy 1,800 1,150 bloom and rule checks 9 ms
+Pre-ranker, 2-layer MLP 1,150 480 41 kFLOPs 11 ms
+Multi-task ranker 480 60 4.46 MFLOPs 38 ms
+Diversity, exploration, slate 60 20 greedy MMR 11 ms
+Ranker cost per request is MFLOPs per candidate, times 480 can‐
+didates, giving 2.14 GFLOPs. At 68,000 requests per second that is 146 TFLOP/s across the fleet. In practice
+this model is not FLOP-bound: each candidate gathers roughly 30 sparse embeddings of 64 dimensions, so 3.7
+MB of random-access reads per request, and the embedding gather dominates. Size the fleet from a measured
+per-host capacity of 260 requests per second at 38 ms p99, giving $68{,}000/260 = 262$ hosts, times 1.45 for
+failover and utilisation headroom, so 380 hosts spread over three regions.
+Two-tower staleness and version skew. The item index is rebuilt in full every 4 hours (a 35-minute job) with
+incremental upserts every 6 minutes for new uploads, so an item embedding can be up to 4 hours behind its
+features. The dangerous failure is not staleness but skew: the user tower runs live from the model registry
+while the index was built from a snapshot. If a new retrieval model is deployed before its index is built, the
+two towers live in different embedding spaces and retrieval quality collapses silently — recall drops, but no
+error is thrown. The fix is a version-pinned pair: the index carries the model hash, the serving user tower
+refuses to query an index whose hash differs, and deployment promotes the pair atomically.
+Position and selection bias. Under the examination hypothesis, the observed click factorises into examination
+and relevance:
+648</p></section><section id="page-649"><small>Page 649</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+with the slot. Train the position tower on additively in logit space, and at serving pass no position, which is
+equivalent to evaluating at a fixed reference slot: relative ordering is then bias-free. For selection bias — you
+only observe labels for items the previous model chose — reweight by inverse propensity , clipped at a
+floor of 0.06 to bound variance, and estimate from a 0.4 percent randomised-slate traffic slice that also
+serves as the unbiased evaluation set.
+Interview probe. Why not simply include position as an input feature and set it to 1 at inference? Strong answer.
+Because in a jointly trained deep model, position leaks into the shared trunk and entangles with the item repres‐
+entation, so setting it to 1 does not remove its effect. Isolating position in a shallow additive tower that touches
+nothing else makes the removal exact in logit space. Red flag. Candidate treats position bias as a data-cleaning
+issue rather than a modelling one.
+Cold start and exploration. With 620,000 uploads a day, an item with no impressions has no counters, so
+score it from the content tower and creator priors only, and reserve an explicit budget: 2 of 20 slots, 10
+percent of impressions, allocated by an upper-confidence bound on the ranker&#x27;s predictive uncertainty. An item
+graduates out of the exploration pool after 1,200 impressions or 48 hours, whichever comes first — 1,200
+impressions is roughly the count at which the smoothed engagement-rate estimate has a standard error under
+1 percentage point at an 8.7 percent base rate. Track the cost of the budget with a no-exploration holdback; if
+exploration costs more than about 0.3 percent of satisfied minutes, shrink it.
+The popularity feedback loop. Impressions create engagement, engagement creates counter features, counter
+features create impressions. Left alone, the Gini coefficient of the impression distribution climbs month over
+month and the corpus effectively shrinks. Mitigations, in order of effectiveness: the correction in re‐
+trieval; an impression-frequency penalty in the ranker score; per-creator daily impression caps in the re-
+ranker; the exploration budget; and monitoring corpus coverage — the number of distinct items receiving at
+least 100 impressions per day — as a first-class dashboard metric.
+</p><h3 id="evaluation-804">Evaluation</h3><p>
+Offline: per-head AUC and calibration (predicted over actual, bucketed by decile), NDCG at 20 computed on
+the randomised-slate slice so it is not contaminated by the logging policy, and a doubly robust off-policy
+estimate of the combined reward. Online: satisfied watch minutes per daily active user as the primary, 28-day
+retention as the north star on a long holdback, with hide rate, skip rate, corpus coverage and p99 latency as
+guardrails.
+Experiment design. Take satisfied minutes per user-day with baseline mean 41.8 and standard deviation 36.5,
+and a minimum detectable effect of 0.8 percent, so minutes. With and :
+users per arm for independent observations. User-level clustering across 28 days inflates variance by a design
+effect near 2.8, so budget 525,000 users per arm — one percent of traffic per arm is comfortable. Retention
+has a smaller relative effect and higher variance, which is exactly why it needs a 5 percent holdback held for
+four weeks rather than a one-week test. Run interleaving first for a cheap ranking-quality read, then the A/B
+for the decision.
+649</p></section><section id="page-650"><small>Page 650</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Interview probe. Offline NDCG improved 4 percent, the online test is flat. Name three causes. Strong answer.
+Covariate shift, because the new ranker changes the candidate distribution and offline evaluation scored it on the
+old policy&#x27;s logged slates; a metric mismatch, because NDCG on clicks is not the weighted multi-objective
+reward; and a serving-training skew, most often a feature computed differently in the batch pipeline than in the
+online feature fetch. Diagnose the third by logging the online feature vector for a sample of requests and replaying
+it through the training pipeline, comparing distributions feature by feature. Red flag. Candidate concludes the on‐
+line test is underpowered without doing the power calculation.
+</p><h3 id="serving-and-infrastructure-805">Serving and infrastructure</h3><p>
+Budget against the 150 ms p99: 18 ms gateway and network, 12 ms user feature fetch, 22 ms retrieval fanout,
+9 ms filtering, 11 ms pre-ranking, 38 ms ranking, 11 ms re-ranking, 14 ms serialisation — 135 ms, leaving 15
+ms of slack. Retrieval sources are queried in parallel with a hard 25 ms deadline and a partial-result fallback: if
+the ANN shard misses its deadline, serve from the co-visitation and trending sources rather than failing.
+Candidates are batched into a single tensor of 480 rows per request, and requests are micro-batched with a 4
+ms window to raise accelerator utilisation. Cache the user embedding and profile features for 90 seconds
+keyed by user, which absorbs the 3.2 pages per session at a hit rate near 68 percent; never cache the final
+ranked list, or a scroll returns duplicates.
+</p><h3 id="monitoring-and-retraining-806">Monitoring and retraining</h3><p>
+Retrain the ranker daily on a rolling 21-day window with a warm start, and refresh embedding tables continu‐
+ously from a streaming trainer, because item counters and new items decay fastest. Retrain the retrieval towers
+weekly, since the index rebuild is the expensive coupled step. Monitor feature-level drift with population
+stability index per feature, prediction drift on the score distribution, calibration by decile per head, and the
+training-serving skew check above. Alert on corpus coverage and Gini, not just on engagement, since the
+feedback loop degrades slowly and no engagement metric will catch it early.
+</p><h3 id="trade-offs-and-alternatives-807">Trade-offs and alternatives</h3><p>
+Decision Chosen Rejected Why What flips it
+Retrieval Two-tower ANN plus 4
+heuristic sources
+Single learned re‐
+triever
+Heuristic sources cover freshness and
+follows that the tower under-serves
+Tower recall on fresh
+items reaches parity
+Ranker Shared-trunk multi-
+task network
+Separate model
+per objective
+Shared trunk cuts serving cost 5x and
+shares sparse signal
+Objectives conflict
+enough that gradients
+fight
+Bias
+handling
+Shallow position tower
+plus clipped IPS
+Position as ordin‐
+ary feature
+Additive isolation makes removal exact Layout has no reliable
+position order
+Slate Greedy diversity re-
+rank over top 60
+Listwise slate
+model
+One slate per request starves a listwise
+learner
+Slate-level randomised
+logging at scale
+Watch la‐
+bel
+Log seconds capped
+at duration
+Raw seconds Bounds the influence of background
+plays
+Product values total time
+literally
+Index re‐
+fresh
+4-hour full plus 6-
+minute upserts
+Continuous re‐
+build
+Rebuild cost dominates and skew risk
+rises
+Upload rate makes 4
+hours visibly stale
+</p><h3 id="what-the-interviewer-is-listening-for-808">What the interviewer is listening for</h3><p>
+•
+That you separate the business objective from the trainable surrogate, and say out loud how you would
+validate the bridge between them.
+650</p></section><section id="page-651"><small>Page 651</small><p>•
+•
+•
+•
+Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Concrete counts and latencies at each cascade stage, derived rather than recalled.
+Awareness that the training labels were produced by the previous model, and a specific correction with its
+variance cost.
+A named feedback loop and a metric that would detect it before it becomes irreversible.
+A launch decision procedure — which metric decides, which guardrails veto, how long the holdback runs.
+</p><h3 id="design-e-commerce-search-ranking-809">Design e-commerce search ranking</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-810">Requirements and clarifying questions</h3><p>
+The business objective is to grow marketplace value over the long run: more buyers completing purchases
+they do not regret, and enough exposure spread across sellers that supply keeps arriving. The ML objective is
+narrower — for one query, order 48 organic slots so that expected session value is maximised — and the two
+differ in three ways that generate most of the failure modes. The business outcome is delayed and session-
+level, not impression-level; it includes buyer trust, which no per-impression label measures; and it includes
+seller supply health, which is a property of the distribution of exposure, not of any single ranking. Everything
+in this design is a surrogate, and the interesting engineering is in bounding the surrogate gap.
+Questions I would ask:
+1.
+2.
+3.
+4.
+5.
+6.
+7.
+Is the north star conversion rate, GMV, or contribution margin after shipping subsidies and returns? A
+margin objective changes the label, not just a weight.
+Are sponsored slots inserted by a separate ads service into fixed positions, or does ranking blend organic
+and paid? Assume separate; a blended auction is a different design.
+What does seller fairness mean operationally — an exposure floor for new listings, or just no systematic
+penalty against small sellers? How is it measured and who signs off?
+Can we run result randomisation on a small traffic slice for propensity estimation, and how much?
+How fresh must price and inventory be inside ranking? Sub-minute changes the caching design completely.
+Is personalisation permitted in every locale, and what is the history retention window?
+What exists already — an inverted index, a feature store, an experiment platform with sequential testing?
+Stated assumptions: 300 million active listings, 50 million daily searches, 48 organic slots per page, 90 days of
+user history available in permitted locales, a 350 ms p99 budget for the whole search page of which ranking
+owns 220 ms, an inverted index sharded 24 ways, and daily retraining affordable.
+</p><h3 id="framing-as-an-ml-problem-811">Framing as an ML problem</h3><p>
+Input is a triple: a raw query string, a user context (identity or anonymous cookie, device, locale, session
+history), and the retrieved candidate set. Output is a permutation of the candidates, produced by scoring each
+one. The per-item prediction task is multi-task: given query, product and match features, predict the
+probability of click, of add-to-cart and of purchase attributable to this impression. Those heads are combined
+into a single ordering score.
+Framings I rejected. A pure relevance-classification framing — predict a human grade, sort by it — throws
+away the behavioural signal that separates two equally relevant listings by price, shipping speed and seller
+reliability. A pure generative framing, where a language model emits product ids, has no mechanism for
+inventory constraints and no calibrated probability to trade against revenue. A single-task purchase classifier is
+right in spirit but starves: purchase happens on roughly 0.3 percent of impressions, so gradients are dominated
+by negatives and the model never learns query-product matching, which clicks teach cheaply.
+651</p></section><section id="page-652"><small>Page 652</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="scale-and-constraints-812">Scale and constraints</h3><p>
+Mean query rate is $50{,}000{,}000 / 86{,}400 = 578.7$ searches per second. With a peak-to-mean factor of
+3.4 the design point is 1,968 searches per second. Pagination and facet refinement add about 0.62 extra
+ranking calls per search, so the ranker sees requests per second mean and 3,186 at peak.
+Corpus is 300 million listings over 24 shards, so 12.5 million documents per shard. Retrieval returns roughly
+1,150 lexical and 640 semantic candidates; after deduplication and hard filters, about 1,600 survive. A cheap
+L1 ranker cuts 1,600 to 220; a heavy L2 scores those 220.
+L2 arithmetic: a 512-input MLP with hidden widths 256 and 64 costs
+FLOPs per item, so MFLOP per request, and GFLOP/s at peak
+across the fleet. That is small enough that CPU inference is viable and the real cost is feature hydration, not
+arithmetic — a conclusion worth stating out loud, because it kills the reflex to reach for GPUs.
+Training data: 30 days is $1.5$ billion searches; about 58 percent carry an engagement, giving 870 million
+usable slates. Sampling one in 18 leaves 48.3 million slates, each keeping every engaged item plus 22 sampled
+non-engaged items, so billion rows. Rare queries are exempted from downsampling, other‐
+wise the tail — 19 percent of daily volume spread over 46 percent of distinct queries — is sampled out of ex‐
+istence.
+</p><h3 id="data-and-labels-813">Data and labels</h3><p>
+Sources: the search log with the full logged slate and positions, the click and add-to-cart stream, the order
+table, the returns and cancellation tables, the catalogue snapshot, and seller performance aggregates.
+Labels are graded, not binary: click 1.0, add-to-cart 3.4, purchase 9.0, and a purchase later returned as
+fraudulent or damaged is reset to 0. Clicks arrive in seconds, carts in minutes, purchases with a median lag
+near a day and a long right tail in considered categories. I attribute purchases to the search within a 14-day
+window using the last search that surfaced the item, which means the freshest 14 days of data have incom‐
+plete purchase labels. Two consequences: the daily retrain uses a label horizon that lags by 14 days for
+purchase heads while the click head trains on data up to yesterday, and any model comparison on the last
+fortnight is biased optimistic for whichever model gets more clicks.
+Leakage risks, in the order they actually bite. Product 7-day CTR features computed over a window that
+contains the impression being labelled. Rank-in-logged-slate leaking straight into a position-dependent score.
+Aggregate query-product engagement counts computed over the whole training window rather than as-of the
+request timestamp. Post-click signals such as dwell used as features rather than labels. The defence is an as-of
+join keyed on request time with a hard cut, plus a leakage canary: train with the label column shuffled and
+confirm offline NDCG collapses to chance.
+652</p></section><section id="page-653"><small>Page 653</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="architecture-814">Architecture</h3><p>
+Search request
+Query understanding
+Head query cache Hybrid retrieval lexical
+plus ANN
+L1 light ranker
+Feature hydration
+L2 multi task ranker
+Business rule re rank
+Results page
+Search and order event
+logs
+As of label joiner with
+14 day window
+Training tables and
+feature snapshots
+Trainer and model
+registry
+Figure 26.2 — Architecture
+</p><h3 id="model-and-features-815">Model and features</h3><p>
+Ship the baseline first: BM25 over a multi-field index, plus a static popularity prior, plus a hard in-stock filter.
+Then a LambdaMART-style gradient-boosted ranker over roughly 60 features trained on graded engagement
+labels. GBDTs are the right first learned ranker because the dominant features are counting features —
+smoothed conversion rates, price percentiles, BM25 field scores — where trees beat neural nets at this data
+scale and train in tens of minutes.
+653</p></section><section id="page-654"><small>Page 654</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Step up to a neural L2 only when you need three things trees cannot give: text embeddings for tail generalisa‐
+tion, a shared trunk for multi-task heads, and a user-history encoder. The L2 is a trunk feeding three sigmoid
+heads for click, cart and purchase, trained jointly; the sparse purchase head borrows representation from the
+dense click head.
+Feature families:
+•
+•
+•
+•
+•
+Query: token count, maximum and mean IDF, intent class posterior over leaf categories, intent type,
+whether spelling correction fired, head-query historical CTR and conversion.
+Product: price, price percentile within leaf category, smoothed conversion rate, review count and mean
+rating, image and title quality scores, shipping speed to the buyer&#x27;s postcode, stock depth, listing age.
+Query-product match: per-field BM25 for title, attributes and brand; fraction of high-IDF query tokens
+matched exactly; attribute-match booleans for brand, model, size and colour from the extractor; bi-encoder
+cosine; a cross-encoder score computed only for the top 60 candidates.
+Seller: defect rate, on-time dispatch rate, cancellation rate, response latency, tenure.
+Personalisation: brand affinity, price-band affinity, repeat-purchase indicator, in-session category continuity.
+Counting features need smoothing or they will rank a listing with one click out of one impression above a
+proven one. Use the category prior as a Beta prior:
+where is conversions, rates within the leaf category.
+impressions, and are fitted by matching the mean and variance of conversion
+</p><h3 id="deep-dive-816">Deep dive</h3><p>
+</p><h3 id="query-understanding-and-why-head-and-tail-are-different-problems-817">Query understanding, and why head and tail are different problems</h3><p>
+Head queries have their own behavioural data. For a query seen 40,000 times in 90 days, the empirical
+posterior over leaf categories from its own clicks is a near-perfect intent classifier, and its historical best-
+converting listings are a strong prior. No model beats counting. Tail queries have no such data, so every signal
+must be generalised from content: a text classifier over the query string, a bi-encoder embedding, an attribute
+extractor. The clean architecture is to distil: use head-query click distributions as free supervision to train the
+content models that serve the tail. That single idea — the head labels the tail&#x27;s model — is what an interviewer
+wants to hear.
+Spelling correction follows the same split. On the head, mine reformulation pairs: query rewritten to
+within 60 seconds where got a click and edit distance is at most 2. This captures real user corrections
+including ones no dictionary contains. On the tail, use a noisy-channel model whose language model is built
+from catalogue titles weighted by inventory, so corrections land on words that exist in the catalogue. The
+dangerous case is alphanumerics: correcting a genuine part number into a common word destroys the query.
+Guard with an inventory check — if a token matches a catalogue attribute value exactly, never correct it,
+regardless of dictionary evidence.
+Attribute extraction is BIO sequence tagging over query tokens into brand, model, size, colour, quantity and
+compatibility. Extracted attributes are used two ways: as hard filters when the tag confidence exceeds 0.88 and
+the filtered result count stays above 34, and as soft match features otherwise. The count condition matters
+more than the confidence condition; a correct filter that empties the page is worse than no filter.
+654</p></section><section id="page-655"><small>Page 655</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Interview probe. Your intent classifier has 0.94 accuracy offline but relevance complaints are rising. How would
+you find the problem? Strong answer. Accuracy is volume-weighted, so it is dominated by head queries where
+the classifier is effectively a lookup table. Slice by query frequency decile: head accuracy may be 0.98 and tail
+accuracy 0.71, and the tail is where users bring intents the head never expresses. Fix by evaluating on a
+frequency-stratified sample with equal weight per stratum, and by distilling content models on head-derived la‐
+bels. Red flag. Candidate reports one aggregate number and proposes more training data without asking where
+the errors concentrate.
+</p><h3 id="hybrid-retrieval-and-why-pure-vector-search-fails-on-exact-tokens-818">Hybrid retrieval, and why pure vector search fails on exact tokens</h3><p>
+A bi-encoder maps a query into a dense vector and finds neighbours by cosine similarity. It is trained to be
+smooth: nearby strings map to nearby vectors. That is exactly wrong for part numbers. Two SKUs differing in
+one character denote different physical objects, but a subword tokeniser shatters both into near-identical piece
+sequences, and a 768-dimensional vector compressing a 300-million-item catalogue averages away the one
+discriminative token. Recall at 100 collapses on part-number and exact-model queries while looking fine on
+the head. Lexical retrieval has the mirror weakness: &quot;kids water bottle&quot; misses a listing titled &quot;children&#x27;s flask&quot;.
+So retrieve with three legs and fuse. The lexical leg is BM25 over title, attributes and brand, with high-IDF
+alphanumeric tokens promoted to required clauses. The semantic leg is an ANN index; at 300 million vectors,
+storing fp16 768-dimensional vectors costs GB, so use IVF-PQ at 64 bytes per vector for
+$19.2$ GB, or 0.8 GB per shard. The structured leg issues a filtered lookup from extracted attributes. Fusion
+by reciprocal rank is robust because the three legs produce incomparable score scales.
+import numpy as np
+def rrf_fuse(rankings: dict[str, list[int]], weights: dict[str, float],
+k: int = 60, exact_ids: set[int] | None = None,
+exact_boost: float = 0.35) -&gt; list[tuple[int, float]]:
+&quot;&quot;&quot;Reciprocal-rank fusion with an exact-token override.&quot;&quot;&quot;
+scores: dict[int, float] = {}
+for leg, ids in rankings.items():
+w = weights[leg]
+for rank, doc_id in enumerate(ids):
+scores[doc_id] = scores.get(doc_id, 0.0) + w / (k + rank + 1)
+if exact_ids:
+for doc_id in exact_ids: # matched a required high-IDF token
+scores[doc_id] = scores.get(doc_id, 0.0) + exact_boost
+return sorted(scores.items(), key=lambda kv: -kv[1])
+Interview probe. Why not replace BM25 entirely with a well-trained bi-encoder? Strong answer. Because recall
+failures on exact identifiers are catastrophic rather than gradual — the right item is absent from the candidate set,
+so no reranker can recover it — and because the lexical index also carries the hard filters on stock, price and
+shippability cheaply. Detect it by measuring recall at 1,000 separately on queries containing a high-IDF
+alphanumeric token. Red flag. Candidate claims embeddings subsume lexical matching and offers no recall slice
+by query type.
+</p><h3 id="learning-to-rank-formulation-position-bias-and-the-label-819">Learning-to-rank formulation, position bias and the label</h3><p>
+Chapter 17 derives the LambdaRank gradient; the question here is which formulation survives e-commerce
+labels. Pointwise regression on graded labels is calibrated, which you need for the revenue blend, but it
+optimises absolute values rather than order and wastes capacity fitting easy negatives. Pairwise loses
+calibration and generates pairs dominated by trivial comparisons. Listwise softmax cross-entropy over
+the logged slate is the best fit: the natural unit of e-commerce feedback is a slate with one or two engaged
+items, which is precisely a softmax target, and it lets inverse-propensity weights enter as per-item weights.
+655</p></section><section id="page-656"><small>Page 656</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+The examination model says a click requires both examination and relevance:
+where is the display position. Write sitions, then weight each observed engagement by under full examination.
+. Estimate from a small randomised slice that swaps po‐
+, which makes the empirical risk unbiased for the risk
+import torch
+import torch.nn as nn
+torch.manual_seed(0)
+class SlateRanker(nn.Module):
+def __init__(self, n_features: int, hidden: int = 256) -&gt; None:
+super().__init__()
+self.mlp= nn.Sequential(
+nn.Linear(n_features, hidden), nn.ReLU(),
+nn.Linear(hidden, 64), nn.ReLU(),
+nn.Linear(64, 1),
+)
+def forward(self, x: torch.Tensor) -&gt; torch.Tensor:
+return self.mlp(x).squeeze(-1) # [B, S]
+def ips_listwise_loss(scores: torch.Tensor, grades: torch.Tensor,
+propensity: torch.Tensor, mask: torch.Tensor) -&gt; torch.Tensor:
+&quot;&quot;&quot;Softmax cross-entropy over a slate, weighted by inverse propensity.&quot;&quot;&quot;
+scores = scores.masked_fill(~mask,
+-1e9)
+logp= torch.log_softmax(scores, dim=1)
+w = (grades / propensity.clamp_min(0.02)) * mask
+return -((w * logp).sum(1) / w.sum(1).clamp_min(1e-6)).mean()
+B, S, F = 32, 48, 96
+x = torch.randn(B, S, F)
+mask = torch.ones(B, S, dtype=torch.bool)
+positions= torch.arange(S).expand(B, S)
+propensity= 1.0 / (1.0 + 0.11 * positions.float()) grades= torch.zeros(B, S)
+grades[torch.arange(B), torch.randint(0, S, (B,))] = 3.4
+# from randomisation
+model = SlateRanker(F)
+opt= torch.optim.AdamW(model.parameters(), lr=3e-4)
+for step in range(3):
+loss = ips_listwise_loss(model(x), grades, propensity, mask)
+opt.zero_grad(); loss.backward(); opt.step()
+print(step, round(loss.item(), 4))
+Clamping the propensity at 0.02 caps the weight at 50 and trades a little bias for a large variance reduction —
+unclamped IPS on deep positions is dominated by a handful of rows.
+</p><h3 id="personalisation-business-rules-and-the-revenue-tension-820">Personalisation, business rules and the revenue tension</h3><p>
+Personalisation helps on broad queries and hurts on specific ones. Gate it: scale the personalisation
+contribution by where is query specificity from maximum token IDF, so &quot;wireless earbuds&quot; gets person‐
+alised heavily and a part number barely at all. Shared accounts and gift shopping are the standing
+counterexample; monitor conversion on gift-intent queries as a guardrail.
+The re-ranking layer applies inventory truth, promotion eligibility and seller diversity on the final 48. Ranking
+by expected value , where is contribution margin, is revenue-optimal only if the probabilities
+are calibrated, so fit isotonic calibration per leaf category before blending money with probability. Seller
+656</p></section><section id="page-657"><small>Page 657</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+diversity is a per-slate constraint — at most 3 listings from one seller in the top 24 — imposed greedily after
+scoring rather than as a training penalty, because it is a policy that changes weekly and you do not want to
+retrain for it.
+Interview probe. Product asks for a margin term in the score. How do you set its weight? Strong answer. Run a
+small ladder of weights as an experiment and plot conversion loss against incremental margin per session; the
+curve is initially flat then bends, and you pick the largest weight before the bend. Fix the weight as a policy
+decision with a pre-registered relevance non-inferiority bound, and re-measure quarterly because the frontier
+moves as the model improves. Red flag. Candidate adds margin to the loss function, which entangles a business
+policy with the learned model and makes both harder to change.
+</p><h3 id="evaluation-821">Evaluation</h3><p>
+Offline: recall at 1,000 for retrieval, sliced by head, torso, tail and part-number queries; NDCG at 10 against
+human grades on a frequency-stratified sample with three raters per pair and an inter-rater agreement floor;
+and a counterfactual estimate of purchase rate on logged slates using self-normalised inverse propensity
+scoring, which is the only offline metric that speaks the online language.
+Online: purchases per search session is the primary metric. Guardrails are revenue per session, p99 latency,
+zero-result rate, share of GMV going to the top 1 percent of sellers, and a sampled human relevance audit. Use
+team-draft interleaving first for a fast relevance read at roughly a tenth of the traffic, then a full A/B for con‐
+version.
+Sizing the A/B: base conversion 4.6 percent per search, target relative lift 0.8 percent, so . With
+million searches per arm, inflated by a design effect near
+1.9 for multiple searches per session, giving 9.9 million searches per arm — about two days at 10 percent
+traffic per arm.
+Interview probe. Human graders say variant B is worse but conversion is up 1.2 percent. Ship it? Strong answer.
+Not yet. Diagnose the disagreement by slicing: usually B has learned a price or shipping-speed tilt that graders
+are not instructed to reward, in which case the guideline is stale and should be updated; or B is exploiting a
+cheap-accessory pattern that converts now and depresses repeat purchase, which shows up in a holdback co‐
+hort measured over weeks. Run the long-horizon holdback before shipping a change that trades judged relevance
+for conversion. Red flag. Candidate treats the online metric as automatically correct because it is causal, ignoring
+that it measures a short horizon.
+</p><h3 id="serving-and-infrastructure-822">Serving and infrastructure</h3><p>
+The 220 ms ranking budget: query understanding 14 ms, retrieval fan-out and merge across 24 shards 62 ms,
+feature hydration 38 ms, L1 scoring 9 ms, L2 scoring 46 ms, business-rule re-rank 7 ms, RPC and serialisation
+21 ms — 197 ms, leaving 23 ms of headroom. Feature hydration is the term to watch; it is a scatter-gather
+over a key-value store for 1,600 product keys, so batch it into one multi-get per shard and colocate the product
+feature cache with the ranker.
+Head-query caching exploits the frequency distribution: about 9.1 million distinct normalised queries a day,
+with the top 40,000 covering roughly 29 percent of volume. Cache the post-L1 candidate list, not the final
+ranking, so personalisation and inventory still apply per request. At 900 ids of 8 bytes plus a 4-byte score,
+MB fits in memory on every ranker replica. Refresh on a 22-minute cycle and inval‐
+idate a query&#x27;s entry on any out-of-stock event for an id in it. Cross-encoder scores for head query-product
+pairs are precomputed offline, which is how you afford a cross-encoder at all.
+Hardware: CPU inference for L1 and L2, given the 207 GFLOP/s peak derived above; GPUs only for the bi-
+encoder embedding of new listings and for nightly cross-encoder scoring.
+657</p></section><section id="page-658"><small>Page 658</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="monitoring-and-retraining-823">Monitoring and retraining</h3><p>
+Monitor input drift on the query mix, per-category candidate-set size, calibration of each head by decile, and
+the coverage of the head cache. The dangerous loop is self-reinforcement: the ranker&#x27;s top positions get the
+clicks, which become the training labels, which confirm the ranker. IPS weighting attenuates it but does not
+remove it, so reserve 2 percent of traffic for a mild exploration policy that perturbs positions 5 to 20, and keep
+a permanent 0.5 percent holdback on the previous model generation to measure cumulative drift.
+Cadence: click-head daily, purchase heads weekly because of the 14-day label lag, embeddings and the ANN
+index rebuilt every 6 hours with incremental inserts for new listings in between, and query-understanding
+lookup tables refreshed hourly.
+</p><h3 id="trade-offs-and-alternatives-824">Trade-offs and alternatives</h3><p>
+Option rejected Chosen instead Condition that flips the choice
+Single-stage ranking over all
+candidates
+Two-stage L1 then L2 Corpus small enough that one model fits the latency
+budget
+Pure ANN retrieval Hybrid lexical plus ANN plus
+structured
+Catalogue with no identifiers and heavy synonymy, such as
+fashion imagery
+Pointwise regression IPS-weighted listwise softmax Score calibration matters more than order, as in a bidding
+system
+GBDT for L2 Multi-task neural ranker Under a few hundred million rows, or when text features
+are unavailable
+Cache final rankings Cache post-L1 candidate lists Personalisation switched off and inventory near-static
+Diversity as a training penalty Diversity as a re-rank constraint Diversity policy stable for years and cheap to retrain
+</p><h3 id="what-the-interviewer-is-listening-for-825">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you split head and tail explicitly and let head behaviour supervise the tail&#x27;s content models, rather
+than treating query understanding as one classifier.
+That you can say precisely why dense retrieval fails on exact identifiers, and that you measure it with a
+sliced recall metric rather than an aggregate.
+That position bias is a bias with an estimator, not a vague caveat: an examination model, propensities from
+randomisation, IPS weights with clipping and the variance argument for clipping.
+That business rules and revenue tilt live outside the learned model, with a measured conversion-versus-
+margin frontier instead of a hand-set loss weight.
+That you treat human relevance and online conversion as two instruments that can disagree, and know
+which diagnostic separates a stale rating guideline from a short-horizon exploit.
+</p><h3 id="design-a-social-feed-ranking-system-826">Design: a social feed ranking system</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-827">Requirements and clarifying questions</h3><p>
+The business objective is long-term retention of a two-sided ecosystem: consumers keep opening the app for
+months, producers keep posting because their content reaches people, and the platform does not amplify
+material it will later have to apologise for. The ML objective is narrower and mechanical: given a user, a
+658</p></section><section id="page-659"><small>Page 659</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+request context and a bounded set of candidate items, order a slate of twelve so that expected value is maxim‐
+ised.
+These differ for three reasons an interviewer wants you to name. Retention is measured per user per quarter,
+not per impression, so it gives you roughly one label per user per month against billions of ranking decisions
+per day. Retention is confounded by everything else the company ships. And the per-impression signals that
+are easy to move — taps, dwell, outrage-driven comments — are only weakly, and sometimes negatively,
+correlated with the thing you actually want. So you optimise a per-impression proxy and you treat the
+mapping from proxy to business objective as an explicit, versioned, experimentally validated artefact rather
+than an assumption.
+Questions I would ask:
+1.
+2.
+3.
+What is today&#x27;s in-network versus out-of-network mix, and is there a product mandate on it, or is the mix
+itself something ranking is allowed to learn?
+Is the 200 ms budget server-side p99 for the ranking call, or client-perceived time to first item? Those
+imply different systems.
+Does an integrity taxonomy already exist with removal decisions owned elsewhere, so that ranking only
+ever demotes and never deletes?
+4.
+Can we log the exact feature vector that was served, or must training features be reconstructed from batch
+tables?
+5.
+What is the appetite for a long-horizon holdback — can we keep 0.5 percent of users on a frozen model for
+6.
+7.
+ninety days?
+How is the slate consumed downstream? Sponsored injection and notification systems both read it, and
+both change the effective ordering.
+What is the tail of the follow graph — the p99 following count and the largest producer&#x27;s follower count?
+Assumptions I then state: 200 ms is server-side p99 for the ranking call; a page is twelve items and a session
+pages about three times; out-of-network share is allowed to float between roughly 20 and 40 percent; served-
+feature logging exists; a 1 percent ninety-day holdback exists; ads are injected downstream and are out of
+scope here.
+</p><h3 id="framing-as-an-ml-problem-828">Framing as an ML problem</h3><p>
+Inputs are a request triple: the viewer with their history, the candidate item with its content and author, and
+the context — time of day, device, session depth, position in the session. Output is a vector of calibrated
+probabilities for distinct engagement events, plus a quality score, combined into one scalar used to sort.
+The prediction task is pointwise multi-task binary classification, with listwise correction applied only in a
+cheap final re-rank over the top few dozen items. Pointwise scoring is what lets you shard 500 candidates
+across a batch dimension and finish in tens of milliseconds.
+Framings I rejected:
+•
+•
+•
+Single binary &quot;engaged&quot; label. Collapses a like, a comment, a reshare and a report onto one axis, so you
+can never trade them off, and the product cannot change the trade-off without retraining.
+Regression on dwell time. Heavy-tailed, dominated by media length, and directly incentivises content
+that holds attention through irritation.
+Full slate optimisation. The combinatorial object is right in principle but you cannot search it under 55 ms
+for 500 candidates. Keep it for the last twenty slots.
+659</p></section><section id="page-660"><small>Page 660</small><p>•
+Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Session-level reinforcement learning. Correct in spirit — the value weights below are a crude value
+function — but credit assignment across a session with off-policy variance at this scale is a research project,
+not a launch.
+</p><h3 id="scale-and-constraints-829">Scale and constraints</h3><p>
+400 million daily actives, 5.4 sessions each, 3.2 ranked pages per session:
+Divided by 86,400 seconds that is 80,000 requests per second mean; with a 2.3 times diurnal peak, 184,000
+rps. Each request scores about 500 candidates, so peak item-scorings per second is .
+Corpus. In-network is bounded by the follow graph: a mean following count of 293, of which about 18 percent
+post on a given day, at 1.7 posts each, gives roughly 90 fresh items per day, or about 190 unseen items over a
+three-day window. The p99 user following 11,000 accounts sees roughly 7,000. Out-of-network is effectively
+unbounded: with 8 percent of actives producing public content at 2.1 posts each,
+new public posts per day, so a three-day eligible pool near . Six orders of
+magnitude separate the two sources. That asymmetry is the whole candidate-sourcing problem.
+Training data. About 9 of the 12 items on a page are actually viewed, so per day. Logging a 4 percent request-level sample gives rows, at roughly 310 bytes of compressed sparse features each, about 10.8 TB.
+impressions
+rows per day; a 14-day window is
+</p><h3 id="data-and-labels-830">Data and labels</h3><p>
+Sources: the impression log with the served feature vector, the engagement event stream, the follow and
+content graphs, the integrity classifier outputs, and a survey stream (&quot;is this worth your time&quot;) used to anchor
+the quality model.
+Labels are per impression, one binary column per task: dwell beyond a threshold, like, comment, reshare,
+profile visit, follow-from-feed, and the negative set — hide, unfollow, report, mute-author. Positive rate for any
+action is around 4.6 percent of impressions; reshare is near and report near , so the rare
+heads need loss weighting or they are learned as constants.
+Label delay is the subtle part. A comment can arrive six hours after the impression. If you close the attribution
+window at and train immediately, every late positive is a false negative and the model is systematically
+under-calibrated on slow-burn content. Two fixes, usually combined: keep a short window for the fast heads
+and a long window for the slow ones, and importance-weight observed positives by the inverse of the
+probability the delay fell inside the window,
+where is the delay, so the expected positive mass is restored.
+Sampling: keep every positive, downsample negatives by a factor near 25, and correct the resulting logit shift
+analytically rather than leaving the model uncalibrated. If negatives are kept with probability , the recovered
+probability is
+with the model&#x27;s output on the sampled distribution.
+660</p></section><section id="page-661"><small>Page 661</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Leakage risk. The dominant one here is time-travel in item-level counters. If the training table joins &quot;the post&#x27;s
+total like count&quot; from a daily aggregate, an item that later went viral carries its final like count into a row
+logged at minute three of its life, and the model learns to predict engagement from engagement. The only
+robust defence is to log the exact feature vector served at request time and never recompute features offline.
+The second leak is the seen-set: if &quot;user has seen this item&quot; is computed as of table-build time, every positive
+row looks unseen and every negative looks seen.
+</p><h3 id="architecture-831">Architecture</h3><p>
+Client feed request
+Feed gateway and session
+state
+In network sourcing over
+follow graph
+Out of network retrieval
+via two tower ANN
+Candidate union dedup
+and L0 filter
+Feature hydration from
+online store
+Multi task ranker
+Integrity multiplier and
+value model
+Served feature logs
+Diversity rerank and
+slate return
+Engagement event stream
+Point in time training
+tables
+Trainer and model
+registry
+Figure 26.3 — Architecture
+661</p></section><section id="page-662"><small>Page 662</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="model-and-features-832">Model and features</h3><p>
+Ship a baseline first: a gradient-boosted tree on 60 dense features (author affinity, historical click-through rate
+of the author-viewer pair, item age, media type, viewer&#x27;s rate for each action type) predicting a single &quot;any
+positive action&quot; label, with a hand-tuned recency decay and a hard integrity filter. That is one week of work, it
+beats reverse-chronological on engagement by a wide margin, and it establishes the logging you need for
+everything after.
+Step up to the production model for one reason: you need separate heads to trade off actions, and you need
+embeddings for the sparse identity features that trees handle badly. The production ranker is a shared-bottom
+multi-task network — sparse embedding tables for author, topic cluster, viewer, and hashed cross features; a
+sequence encoder over the viewer&#x27;s last 128 actions; a shared trunk; then one small tower per task.
+import torch
+import torch.nn as nn
+TASKS = (&quot;dwell&quot;, &quot;like&quot;, &quot;comment&quot;, &quot;reshare&quot;, &quot;follow&quot;, &quot;negative&quot;)
+class FeedRanker(nn.Module):
+def __init__(self, sparse_dim: int = 1408, dense_dim: int = 96, hidden: int = 1024):
+super().__init__()
+self.trunk = nn.Sequential(
+nn.Linear(sparse_dim + dense_dim, hidden), nn.ReLU(),
+nn.Linear(hidden, 512), nn.ReLU(),
+)
+self.towers = nn.ModuleDict(
+{t: nn.Sequential(nn.Linear(512, 128), nn.ReLU(), nn.Linear(128, 1))
+for t in TASKS}
+)
+def forward(self, sparse: torch.Tensor, dense: torch.Tensor) -&gt; torch.Tensor:
+h = self.trunk(torch.cat([sparse, dense], dim=-1))
+return torch.cat([self.towers[t](h) for t in TASKS], dim=-1) # logits B x K
+def masked_loss(logits: torch.Tensor, labels: torch.Tensor,
+mask: torch.Tensor, pos_weight: torch.Tensor) -&gt; torch.Tensor:
+&quot;&quot;&quot;mask is 0 where a task label is undefined for that impression.&quot;&quot;&quot;
+per = nn.functional.binary_cross_entropy_with_logits(
+logits, labels, pos_weight=pos_weight, reduction=&quot;none&quot;)
+return (per * mask).sum() / mask.sum().clamp(min=1.0)
+def value(logits: torch.Tensor, w: torch.Tensor, quality: torch.Tensor) -&gt; torch.Tensor:
+&quot;&quot;&quot;w has one weight per task, negative for the negative-feedback head.&quot;&quot;&quot;
+p = torch.sigmoid(logits)
+return quality * (p * w).sum(dim=-1).clamp(min=1e-6)
+The mask matters: reshare is undefined for an impression that never rendered, and the negative head is only
+observed where a hide affordance was shown. Training on undefined labels as zeros is one of the commonest
+silent bugs in multi-task feed models.
+Key features: viewer-author affinity over a 28-day window; the viewer&#x27;s action sequence with time deltas; item
+age in minutes; early velocity of the item, computed only over the window preceding the request; author-side
+quality priors; topic-cluster embedding; and the request context.
+</p><h3 id="deep-dive-833">Deep dive</h3><p>
+Blending a bounded source with an unbounded one. In-network sourcing is a graph read: fetch the inboxes
+of followed authors, cap at six items per author to stop one prolific account owning the slate, and you have at
+most a few thousand items. Out-of-network is a retrieval problem over items, solved by roughly thirty
+662</p></section><section id="page-663"><small>Page 663</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+parallel sources — a two-tower ANN over the viewer embedding, co-engagement expansion from items the
+viewer recently liked, second-degree graph walks, topic-follow feeds, and a fresh-and-rising pool. Each returns
+20 to 60 items with a source tag.
+The naive blend, &quot;score everything with one model and sort&quot;, fails, and it fails for a measurable reason: the
+two populations have different label distributions. In-network items have higher like rates because the viewer
+opted into the author; out-of-network items have higher reshare and follow rates. A single ranker trained on
+logged data inherits whatever mix the previous policy served, so the mix is self-reinforcing. Three defences.
+Train the ranker with a source feature but calibrate per source on held-out data. Enforce a mix through a slot-
+level policy — a target out-of-network share with slot positions reserved — rather than through score
+comparison. And run a small exploration budget, one or two slots per page drawn from the out-of-network
+pool with a randomised score, to keep the training data from collapsing onto the current policy.
+Multi-task heads and the value model. The combination is
+where is the calibrated probability of event , its weight, and the quality multiplier. The weights are a
+product decision, not a learned parameter, because they encode what the company believes a reshare is worth
+relative to a like. But they should be informed: regress a long-horizon per-user outcome on that user&#x27;s event
+counts over a prior period, and use the coefficients as a starting point.
+import numpy as np
+def value_weights(events: np.ndarray, retention: np.ndarray, lam: float = 1e-3) -&gt; np.ndarray:
+&quot;&quot;&quot;events: N users x K event counts, standardised. retention: N x 1 in {0,1}.&quot;&quot;&quot;
+X = (events- events.mean(0)) / (events.std(0) + 1e-9)
+A = X.T @ X + lam * len(X) * np.eye(X.shape[1])
+return np.linalg.solve(A, X.T @ retention)
+This is observational, so the coefficients are associations, not causal effects — a user who comments a lot is a
+retained user for reasons that precede commenting. Treat the output as a prior and let a sequence of weight-
+sweep experiments move it.
+Why the integrity score multiplies. Let be the probability the item is low quality or violating, and
+suppose the harm is proportional to the engagement the item would otherwise earn — a misleading post that
+nobody shares does little damage. Writing and harm as :
+so falls out as a multiplier, not a subtraction. Operationally the multiplicative form is
+scale-free: in log space it is a constant shift, , so a 0.4 multiplier costs the same number of
+rank positions whether the item was going to be modestly or wildly engaging. An additive penalty is swamped
+by a viral item exactly when you most need it to bite. Keeping as a separate model also lets the integrity
+team retrain and set thresholds without touching the engagement ranker, and lets you audit demotion volume
+directly.
+663</p></section><section id="page-664"><small>Page 664</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Interview probe. Why not just add a negative-feedback head to the multi-task model and give it a large negative
+weight? Strong answer. Predicted hide-or-report rate is a viewer-taste signal on a base rate; it is not a
+policy signal. Additively it competes on the same scale as engagement, so a post with a 30 percent predicted like
+rate outranks the penalty. Multiplicatively, demotion is proportional and auditable, and policy thresholds live
+outside the engagement model&#x27;s release cycle. Red flag. Candidate treats integrity as a hard filter only, with no
+graded demotion — that pushes every borderline decision into a binary the classifier is not accurate enough to
+make.
+Freshness forces real-time scoring. Most of a post&#x27;s engagement arrives within its first few hours, so the top
+of the feed is dominated by items minutes old. That kills precomputation of final scores: to be useful a cached
+slate would need a TTL below about 90 seconds, and with 5.4 sessions per user per day the probability that a
+request lands inside a 90-second window after a previous one is negligible. What you can cache is the
+expensive, less time-sensitive stage — out-of-network retrieval results with an eight-minute TTL and incre‐
+mental merge of a fresh-and-rising pool — which removes most of the ANN cost while leaving scoring live.
+Feature freshness at one second. A user likes a post and immediately pulls to refresh. If the sequence feature
+is hydrated from an online store fed by a stream, the write path is client event, ingest, store, typically 300 to
+900 ms and p99 near 3 seconds — so the refresh can miss it. Two fixes. Carry a short server-signed action
+buffer on the request itself, so the last handful of actions arrive with the request and bypass the stream. And
+keep session-scoped state in the feed service with session affinity. The same applies to the seen-set: a Bloom
+filter of the last 2,000 item ids at 1 percent false-positive rate needs 9.6 bits per element,
+bits, or 2.4 kB per user, so GB sharded in memory — cheap enough to keep strongly
+consistent within a session.
+Feedback loops and diversity. The ranker only ever sees labels for items it chose to show, so a topic the model
+under-ranks generates no data to correct it. Over months this narrows exposure. Interventions, in order of
+cost: log the propensity of each served item and weight training examples by its inverse so under-served
+regions are not systematically underweighted; reserve exploration slots; and apply a greedy diversity re-rank
+over the top 40, selecting item to maximise against the already-selected set , with hard
+caps of two items per author and four per topic cluster per page. Set gagement and usually pays back in session count within a few weeks.
+by experiment: it costs short-term en‐
+Cold start. A new user has no follow graph, so in-network sourcing returns nothing and the entire feed is out-
+of-network. Use registration locale and language, an onboarding interest picker, and a contextual bandit over a
+few thousand topic clusters, with per-cluster estimates shrunk toward the population prior:
+where is observed positives out of impressions, the prior rate and the prior strength, typically 30 to 80
+impressions. The dominant metric for this cohort is not engagement but follows-acquired in the first three
+sessions, because that is what makes the in-network source exist at all.
+Heavy tails on both sides. Producer side: an account with 90 million followers cannot be fanned out on write
+— at 3 million inbox writes per second that single post takes 30 seconds to deliver. Use push for producers
+below roughly 120,000 followers and pull at read time for those above, merging the two lists in the sourcing
+stage. Consumer side: the p99 viewer follows 11,000 accounts and produces roughly 37 times the median
+candidate volume, which turns into tail latency and hot shards. Cap the draw at the top 40 authors by affinity,
+six items each, and place a cheap L0 scorer — a 30-feature model or a plain dot product — between union and
+hydration to cut roughly 2,000 candidates to 500 before you pay for features.
+664</p></section><section id="page-665"><small>Page 665</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="evaluation-834">Evaluation</h3><p>
+Offline, per task: PR-AUC rather than ROC-AUC for the rare heads, log loss against the base rate, and expected
+calibration error, because the value model is only meaningful if the are on a common probability scale.
+Ranking-wise: NDCG at 10 and recall of the engaged item in the top 12. Because the logs are policy-biased,
+add an off-policy estimate — self-normalised inverse propensity scoring on the logged exploration slots — as
+the only offline number you allow to gate a launch.
+Online, the primary metric is a composite of the value model&#x27;s component rates, with guardrails on reports per
+thousand impressions, integrity prevalence in the top 12, out-of-network share, producer-side reach Gini, and
+sessions per user.
+Experiment sizing, for sessions per user per day with mean 5.4 and standard deviation 4.1, detecting a 0.3
+percent relative lift, :
+so about 1.03 million users per arm, a 0.26 percent allocation — cheap. CUPED with a pre-period correlation
+of 0.6 cuts that by 36 percent.
+Interview probe. Offline AUC improved by 0.004 and the online test is flat. What happened? Strong answer.
+Most likely the gain is on items the current policy already ranks highly, so it does not change the top 12; or the
+model got better at predicting position bias rather than relevance; or per-task gains did not survive the value
+combination because calibration shifted. Diagnose by measuring AUC restricted to top-of-slate pairs, by checking
+whether the ordering of the served slate actually changed, and by comparing calibration curves before and after.
+Red flag. Candidate proposes shipping on offline metrics because the experiment was &quot;underpowered&quot;, without
+computing power.
+Long-horizon measurement. Short-term engagement is easy to move and often misleading — a change that
+boosts outrage-adjacent content lifts comments in week one and depresses sessions by week six. The
+instrument is a long holdback: 0.5 to 1 percent of users kept on a frozen model for 90 days, refreshed on a
+rolling schedule, measured on 28-day retention and sessions. It measures the cumulative effect of every launch
+in the quarter, not any single one, so it is a portfolio check rather than an attribution tool. Complement it with
+reverse experiments — turn a shipped change off for a cohort for six weeks — when you need per-launch attri‐
+bution.
+Interview probe. Your A/B tests all show gains but the long holdback shows the treated population is worse off.
+How is that possible? Strong answer. Two-week tests capture the fast, positive part of a response and miss slow
+habituation and producer-side effects. Also, standard user-level randomisation is contaminated by network inter‐
+ference: if treatment changes what people reshare, control users see it too, which biases each test toward zero or,
+for producer metrics, toward the wrong sign. Use cluster randomisation over social communities for producer-side
+questions and trust the holdback over the sum of the tests. Red flag. Candidate says the holdback must be
+broken because &quot;the p-values were significant&quot;.
+</p><h3 id="serving-and-infrastructure-835">Serving and infrastructure</h3><p>
+The 200 ms p99 budget, allocated:
+665</p></section><section id="page-666"><small>Page 666</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Stage Budget in ms Notes
+Gateway, auth, session state 18 includes request signing of the action buffer
+Candidate sourcing, parallel fan-out 42 in-network read and 30 out-of-network sources race a deadline
+Feature hydration 35 one batched multi-get per shard
+Multi-task ranker 55 500 candidates in one batch
+Integrity, value model, diversity rerank 22 rerank over top 40 only
+Content hydration and response assembly 20
+Slack 8
+Sourcing runs under a hard deadline: any source that has not answered in 42 ms is dropped, which is safe
+because the sources are redundant.
+The scoring cost is not what candidates expect. Dense FLOPs are modest — a 2.75 million parameter dense
+stack is about 5.5 MFLOP per item, so FLOP/s at peak, roughly 506 TFLOP/s,
+spread over an accelerator fleet. The binding constraint is embedding lookup: 22 item-side sparse lookups per
+item at 64 dimensions in fp16 is 2,816 bytes per item, so bytes per second of ran‐
+dom reads. Random access achieves a fraction of peak bandwidth, so the table shards, not the matrix multi‐
+plies, size the fleet. Viewer-side embeddings are looked up once and broadcast across the 500-item batch — do
+not let the framework materialise them per row.
+Batching is intra-request, not cross-request: the 500 candidates are the batch dimension, which is why you
+never need a queueing delay. Caching: out-of-network retrieval results with an eight-minute TTL, viewer
+embeddings recomputed every few minutes, and content payloads at the edge. Nothing caches final scores.
+</p><h3 id="monitoring-and-retraining-836">Monitoring and retraining</h3><p>
+Monitor feature-level population stability index against a trailing baseline, per-task calibration by slice — new
+users, heavy users, each content type, each candidate source — prediction-distribution drift, source-level
+coverage in the final slate, and the fraction of requests that dropped a source on deadline. A silent partial
+outage of one out-of-network source shows up as a mix shift long before it shows up in engagement.
+Retraining: continuous incremental training on the streaming log with a recency-weighted objective, publish‐
+ing sparse embedding updates every 20 to 40 minutes, because author and item identity distributions turn
+over in hours. Full retrain of the dense trunk weekly from a 14-day window. The quality model retrains on a
+slower cadence tied to policy changes and human-labelled data, and is versioned independently so that a
+demotion change is never entangled with an engagement change in the same experiment.
+666</p></section><section id="page-667"><small>Page 667</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="trade-offs-and-alternatives-837">Trade-offs and alternatives</h3><p>
+Decision Chosen Rejected What would flip it
+Delivery Push for small produ‐
+cers, pull for large
+Pure fan-out on write If the follower distribution were bounded near a few
+thousand, pure push wins
+Task structure Multi-task shared bot‐
+tom
+One model per task Serving cost per task drops or tasks stop sharing signal,
+then separate models win on iteration speed
+Integrity com‐
+bination
+Multiplicative quality
+score
+Additive penalty in the
+value sum
+If demotion needed to be absolute rather than
+proportional to reach
+Slate as‐
+sembly
+Pointwise scoring plus
+greedy rerank
+Full listwise optimisa‐
+tion
+A larger latency budget or a much smaller candidate set
+Freshness Real-time scoring Precomputed feeds If content half-life were days rather than hours, as in some
+long-form products
+Out-of-net‐
+work mix
+Slot policy plus explora‐
+tion
+Let the score decide If calibration across sources were reliable and exposure
+data were unbiased
+Value weights Product-set, experi‐
+ment-tuned
+Learned end-to-end
+from retention
+If a credible causal estimate of per-event long-term value
+existed
+</p><h3 id="what-the-interviewer-is-listening-for-838">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you separate the business objective from the ML proxy out loud, and that you treat the proxy weights
+as a governed product artefact with an experimental validation path.
+That you notice the sourcing asymmetry — a bounded follow graph versus an unbounded corpus — and
+that you do not solve it by scoring both with one model and sorting.
+That the integrity layer is a separate model whose output multiplies, and that you can derive why
+multiplication is the right functional form.
+That you can defend real-time scoring with an arithmetic argument about content half-life and cache hit
+rate, and that you know where feature staleness actually bites.
+That you distinguish moving short-term engagement from improving the product, and can name the specif‐
+ic instrument — long holdback, reverse experiment, cluster randomisation for network interference — for
+each question.
+</p><h3 id="design-an-ads-click-through-prediction-and-bidding-system-839">Design an ads click-through prediction and bidding system</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-840">Requirements and clarifying questions</h3><p>
+The business objective is platform revenue subject to advertiser outcomes staying good enough that budgets
+renew. The ML objective is a calibrated probability of click for a candidate ad shown to a user in a context.
+They differ in a way that drives the whole design: revenue is produced by an auction that consumes as a
+number, not as a rank. A model that orders ads perfectly but reports probabilities inflated by six percent will
+misprice, mis-pace and mis-floor every auction it touches.
+Questions I would ask:
+1.
+What do advertisers bid on — cost per click, cost per mille, or an optimised cost-per-action target where
+the platform computes the bid itself? This decides whether the click model is the only model.
+667</p></section><section id="page-668"><small>Page 668</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+2.
+3.
+4.
+5.
+6.
+7.
+What is the auction mechanism and are there reserve prices expressed in effective cost per mille? Reserves
+are where calibration error stops cancelling.
+Is ad load fixed, or does the ranker decide whether to show an ad at all against organic content? A dynamic
+ad load makes absolute load-bearing.
+What is the attribution window for conversions, and what fraction of conversions land after one hour?
+How fast does the creative inventory turn over — how many campaigns launch per day with zero history?
+Is there a budget pacing controller downstream, and does it modify the bid or filter candidates?
+Do we have request-time feature logging, or must training features be recomputed from a warehouse?
+Assumptions I then state: generalised second price on effective cost per mille, mixed CPC and CPM bidders,
+per-campaign daily budgets with a pacing controller, a seven-day click-through attribution window for
+conversions, and request-time feature logging available.
+</p><h3 id="framing-as-an-ml-problem-841">Framing as an ML problem</h3><p>
+Input: the tuple of user, request context, placement and one candidate ad. Output: , a probability,
+consumed as in the auction. The task is binary probabilistic classification trained with log loss, because
+log loss is a strictly proper scoring rule — it is minimised uniquely at the true conditional probability, which is
+exactly the guarantee the auction needs.
+Framings I rejected. Pairwise or listwise learning to rank: optimises ordering and is invariant to any mono‐
+tone transform of the score, which destroys the quantity the auction consumes. Regression on eCPM directly:
+entangles the advertiser&#x27;s bid, which changes hourly and is not a property of the user, into the model. A single
+multi-task model over click and conversion with a shared head: kept as a target, but the click and conver‐
+sion labels have different delays and different base rates by two orders of magnitude, so they get separate
+heads on a shared backbone rather than one output.
+</p><h3 id="scale-and-constraints-842">Scale and constraints</h3><p>
+Five billion impressions per day is impressions per second on average. With a diurnal
+peak factor of 2.4, peak is about 138,900 per second. If targeting and retrieval leave 380 eligible candidates
+per request, scoring load is million ad scores per second average and 52.8 million at peak.
+At a click rate of 0.42 percent the platform sees positive signal; everything else is a negative.
+million clicks per day. That is the entire
+Raw logged rows at roughly 1.8 KB of features each would be 9 PB per day. That is the forcing constraint on
+the training pipeline and the reason negatives are downsampled before they are ever written (below). Keeping
+all positives and 4 percent of negatives gives million rows per day, about
+396 GB per day, 8.3 TB over a three-week retention window.
+Latency: 30 ms for the model inside a 100 ms auction, measured at p99, for a batch of 380 candidates.
+</p><h3 id="data-and-labels-843">Data and labels</h3><p>
+Sources: the impression log written by the ad server at serve time containing the exact feature vector used
+(not a reconstruction), the click stream, the conversion stream from advertiser pixels and server-side APIs, and
+the campaign metadata store.
+Label definition. A click is attributed to an impression within a short window — say 90 seconds — after which
+the impression is a confirmed negative. This makes the click label essentially real-time, which is why click is
+the primary model. A conversion is attributed within seven days, which makes it a delayed label and a
+separate problem.
+668</p></section><section id="page-669"><small>Page 669</small><p>Sampling. Uniform negative downsampling at rate Chapter 26. System Design Case Studies I: Recommendation and Ranking
+lifts the positive density from 0.42 percent to
+a 22.7-fold increase in positive density for a 25-fold reduction in data volume. Positives are never dropped.
+Leakage risk. The dangerous features are historical rate counters. If the counter for &quot;click-through rate of this
+creative on this placement&quot; is computed over a window that includes the row being labelled, the feature
+contains the label. Offline AUC jumps, online lift is zero. The deep dive covers the fix.
+669</p></section><section id="page-670"><small>Page 670</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+</p><h3 id="architecture-844">Architecture</h3><p>
+Ad request
+Targeting and retrieval
+Feature store lookup
+Sharded CTR model
+Calibration layer
+Pacing multiplier
+Auction and pricing
+Impression log with
+served features
+Label joiner with click
+window
+Negative downsampler
+Streaming trainer
+Model registry
+Figure 26.4 — Architecture
+</p><h3 id="model-and-features-845">Model and features</h3><p>
+Ship the baseline first: logistic regression on hashed categorical crosses plus smoothed historical rate
+features, trained daily with per-coordinate Adagrad. It is trivially calibrated, its coefficients are auditable
+when an advertiser disputes delivery, and it establishes the log-loss floor everything else must beat.
+Step two is a gradient-boosted tree ensemble on the dense and rate features. Trees handle the twenty or so
+continuous features well but cannot consume a billion-cardinality user identifier, so they plateau.
+670</p></section><section id="page-671"><small>Page 671</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Step three is the model that ships long-term: a sparse embedding network — embedding tables for every cat‐
+egorical, a small dense tower, an explicit second-order interaction between embedding pairs, and a multilayer
+perceptron of sizes 1536, 1024, 512, 256, 1. The explicit interaction matters because a plain MLP over
+concatenated embeddings learns feature crosses inefficiently; giving it the pairwise dot products directly is
+worth more than another hidden layer.
+Feature groups: identifiers (user, creative, campaign, advertiser, placement, app or domain), context (hour,
+device, connection, position in the slate), user history (the last 100 engaged ad categories, attended over by
+the candidate embedding), and smoothed historical rates at four levels of a hierarchy.
+</p><h3 id="deep-dive-846">Deep dive</h3><p>
+Why calibration and not ranking quality is binding. For a CPC bidder with bid , expected revenue per impression is . The auction allocates to price, charges the winner per click
+and true click probability
+and, under generalised second
+Realised revenue per impression is . Now suppose the model is inflated uniformly,
+for all ads. Both allocation and price are unchanged: the cancels. This is the observation that separates
+a strong candidate from a memorised one — uniform multiplicative bias is harmless in a pure CPC second-
+price auction.
+It stops cancelling in four places. First, reserve prices are absolute: an ad clears the floor when , so
+inflation lets inventory through that should have gone unfilled. Second, mixed bid types: a CPM bidder states
+eCPM directly, so inflating systematically shifts allocation from CPM to CPC advertisers. Third, optimised
+bidding, where the platform sets the bid as for an advertiser cost-per-action target ; a six percent in‐
+flation overbids by six percent and the realised cost per action overshoots the target, which is the number the
+advertiser churns on. Fourth, segment-correlated bias, which is what real miscalibration looks like.
+Make the fourth concrete. Ad one has , , so eCPM $4.42$. Ad two has ,
+, eCPM $4.27$. Ad one should win. If the model over-predicts by six percent only on the segment ad
+two belongs to, its scored eCPM becomes $4.53$ and it wins instead. Each such impression loses $4.42 - 4.27
+= 0.15$ per mille, or currency units. If eight percent of five billion daily impressions sit near a
+flipped boundary, that is per day of pure allocative loss, with no offsetting advert‐
+iser benefit. This is why per-slice calibration, not global calibration, is the acceptance test.
+Interview probe. Your new model improves offline AUC by 0.4 points but revenue drops 2 percent. What
+happened? Strong answer. AUC is invariant to any monotone transform of the score, so it can improve while
+calibration degrades. The likely cause is a systematically shifted on one slice — a new placement type, or the
+effect of a changed negative sampling rate that was not compensated in the correction term. I would plot the
+calibration ratio per placement, per bid type and per predicted-probability decile, and check whether the
+flipped auctions concentrate where CPC and CPM bidders compete. Red flag. Candidate proposes to fix it by re‐
+training with more data, or treats AUC and revenue as the same axis.
+Embedding memory arithmetic. Sizing the tables: 1.4 billion user rows at dimension 32, 41 million creatives
+at 64, 3.2 million campaigns at 64, 480 thousand advertisers at 64, 26 million placements at 32, 12 million
+apps or domains at 32, plus six hashed cross tables of rows at dimension 16. That totals para‐
+meters — 298.7 GB in fp32. Row-wise Adagrad adds one scalar per row: rows at 4 bytes is 12.4 GB.
+Training state is therefore about 311 GB before activations, which does not fit on any single 80 GB-class
+accelerator. The tables are sharded model-parallel across eight devices at roughly 39 GB each while the dense
+671</p></section><section id="page-672"><small>Page 672</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+MLP is replicated data-parallel; each step does an all-to-all of gathered embeddings and an all-reduce of dense
+gradients.
+Serving is the harder half, because a remote parameter fetch does not fit in 30 ms. Int8 rows with an fp16 per-
+row scale give $74.7 + 6.2 = 80.9$ GB. Then prune: rows seen fewer than 12 times in 30 days are collapsed
+into a shared bucket per table, which typically removes most of the user table. Dropping it from 1.4 billion to
+310 million active rows saves GB, taking the serving footprint to roughly 46 GB — resid‐
+ent in host DRAM on every scoring machine, no network hop. Frequency pruning is not a compression nicety
+here; it is what buys the latency budget.
+Negative downsampling and its correction. Downsampling negatives at rate . If the model trained on sampled data outputs , then
+multiplies the prior odds by
+so the corrected probability is
+which in logit space is just an additive shift, . With that is a constant
+$-3.2189$ added to the logit — implemented as a bias adjustment, not a post-hoc transform, so downstream
+code never sees the uncorrected number.
+import numpy as np
+def correct_for_downsampling(q: np.ndarray, keep_rate: float) -&gt; np.ndarray:
+&quot;&quot;&quot;Map probabilities from negative-downsampled space back to true space.&quot;&quot;&quot;
+return keep_rate * q / (keep_rate * q + 1.0 - q)
+def normalised_entropy(p: np.ndarray, y: np.ndarray) -&gt; float:
+&quot;&quot;&quot;Log loss divided by the entropy of the empirical base rate.&quot;&quot;&quot;
+eps = 1e-12
+p = np.clip(p, eps, 1.0 - eps)
+ll = -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))
+r = float(np.mean(y))
+h = -(r * np.log(r) + (1 - r) * np.log(1 - r))
+return float(ll / h)
+rng = np.random.default_rng(0)
+p_true= np.clip(rng.beta(1.4, 330.0, size=2_000_000), 1e-6, 1.0)
+y = (rng.random(p_true.shape) &lt; p_true).astype(np.float64)
+q = p_true / (p_true + (1 - p_true) * 0.04) # model in sampled space
+print(np.mean(correct_for_downsampling(q, 0.04)), np.mean(p_true))
+print(normalised_entropy(correct_for_downsampling(q, 0.04), y))
+Validation must be done on unsampled data after correction. Log loss computed on the sampled validation set
+is a different quantity and improves for the wrong reasons.
+Delayed conversions. For an optimised-cost-per-action objective the label arrives up to seven days after the
+impression. Training only on rows older than seven days gives a model a week stale against inventory that
+turns over daily. The principled treatment models conversion and delay jointly: let be the eventual conver‐
+sion probability and let the delay be exponential with rate , both heads of the same network. For a row
+observed to convert at delay the likelihood is ; for a row not yet converted after elapsed
+time it is , because an unconverted row is either a true negative or a pending posit‐
+ive.
+672</p></section><section id="page-673"><small>Page 673</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+import torch
+def delayed_feedback_loss(
+logit_p: torch.Tensor, # conversion logit
+log_lambda: torch.Tensor, # log delay rate
+converted: torch.Tensor, # 1 if conversion observed so far
+elapsed: torch.Tensor, # hours since impression
+delay: torch.Tensor, # hours to conversion, valid where converted == 1
+) -&gt; torch.Tensor:
+log_p= torch.nn.functional.logsigmoid(logit_p)
+log_1mp= torch.nn.functional.logsigmoid(-logit_p)
+lam = torch.exp(log_lambda)
+pos = log_p + log_lambda- lam * delay
+neg = torch.logaddexp(log_1mp, log_p- lam * elapsed)
+return -(converted * pos + (1.0 - converted) * neg).mean()
+The streaming alternative is to emit every impression as a negative immediately and re-emit it as a positive
+when the conversion lands, correcting the induced bias with importance weights — cheaper to operate but it
+doubles the effective negative mass and needs the weight derivation to be exactly right.
+Rate features and leakage. For an entity with clicks in hierarchy creative to campaign to advertiser to vertical:
+impressions, shrink towards the parent level in the
+with the prior strength and the parent mean. With a parent mean of 0.0042 and strength 1200,
+. A creative with 2 clicks in 800 impressions gets $(2 + 5.04)/(800 + 1200) = 0.00352$ rather than
+the raw 0.0025, which is noise.
+The leakage rules are three. The counter must be strictly causal — counts up to , where is the real
+click-join delay, never up to . It must be computed with the same code path offline and online, which in
+practice means logging the value the server actually used rather than recomputing it in the warehouse. And
+when a counter is built over the same window the model trains on, use leave-one-out or out-of-fold counting
+so a row never sees its own label.
+Interview probe. A candidate feature — creative click-through rate over the last hour — gives a large offline lift
+and nothing online. Why? Strong answer. Almost certainly a temporal join that includes the labelled impression,
+or a warehouse recomputation whose value at training time differs from what the server could have known at
+request time. Diagnose by checking whether the offline lift concentrates on low-impression creatives, where a
+single self-click dominates the counter, and by replaying logged serving-time feature values against the
+warehouse-computed ones. Red flag. Candidate says the feature is fine and blames online-offline infrastructure
+skew without proposing to measure it.
+Cold start and exploration. A brand-new campaign has , so shrinkage puts it at its advertiser or vertical
+prior, and the embedding for its creative identifier is untrained. Content features — creative text and image
+embeddings, category, landing page — plus the advertiser embedding carry it. How long? To estimate a rate of
+0.0042 to within 20 percent relative, we need the standard error , so
+impressions. That is the exploration budget per creative. Allocate it
+with Thompson sampling on the Beta posterior of the rate feature, capped as a fixed fraction of traffic —
+reserving 1.8 percent of impressions for under-explored ads bounds the expected revenue give-up at roughly
+1.8 percent times the average eCPM gap of explored versus unexplored inventory.
+Budget pacing as a control loop. Each campaign carries a multiplier few-minute cadence against planned spend and actual spend :
+applied to its bid, updated on a
+673</p></section><section id="page-674"><small>Page 674</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Two interactions matter. The pacer masks calibration error: if inflates, spend accelerates, and the pacer pulls
+down until spend matches plan, so total spend looks correct while allocation across campaigns has silently
+shifted. And the pacer selects the training data — the impressions logged tomorrow are the ones today&#x27;s pacer
+allowed. Keep the pacer&#x27;s time constant well slower than the model refresh interval; a pacer that reacts faster
+than the model updates produces limit cycles in delivery.
+Latency and what 30 ms permits. Budget: 3 ms request handling, 9 ms feature-store round trip at p99, 2 ms
+embedding gather, 11 ms forward pass, 3 ms calibration and pacing, 2 ms slack. The forward pass over 380
+candidates with the 1536-1024-512-256-1 MLP costs $2 \times (1536 \cdot 1024 + 1024 \cdot 512 + 512
+\cdot 256 + 256) = 4.46$ MFLOP per candidate, so 1.69 GFLOP per request; finishing that in 11 ms needs
+about 154 GFLOP/s dedicated to the request, roughly three to four AVX-512 cores on a batched GEMM. Fleet-
+wide at peak, MFLOP is 235 TFLOP/s of dense math; at 600 GFLOP/s effective per host and
+40 percent target utilisation that is about 980 scoring hosts.
+The budget forbids per-candidate transformer encoding of user history. Instead the user-side tower runs once
+per request into a 256-dimensional vector, and only target attention over 100 history items —
+MFLOP — is per-candidate. Shared computation per request, cheap computation per
+candidate, is the shape every ads ranker converges to.
+</p><h3 id="evaluation-847">Evaluation</h3><p>
+Offline: log loss on unsampled, corrected predictions, and normalised entropy, log loss divided by the en‐
+tropy of the base rate, which makes runs comparable across days when the base rate moves. At a 0.42 percent
+base rate the entropy is nats, so a log loss of 0.02485 is a norm‐
+alised entropy of 0.9144. Alongside those, the calibration ratio globally and per slice, expected calibra‐
+tion error over predicted deciles, and AUC purely as a sanity check that ordering has not collapsed.
+Online: revenue per thousand impressions is the headline, but it must be read with advertiser outcomes —
+realised cost per action against target, conversion volume at fixed budget, and fill rate. A model that raises
+RPM while pushing realised cost per action above target is borrowing revenue from next quarter&#x27;s budgets.
+Experiment design. A naive user-split A/B is contaminated by budget coupling: the treatment arm spends a
+shared campaign budget faster and starves control, so measured lift is an artefact of the split. Use budget-split
+tests where each arm gets its own pro-rated budget, and for pacing changes use switchback in time rather than
+a user split. Run at least two full weeks to cover weekly seasonality and to let seven-day conversions land.
+Interview probe. Your treatment shows plus 3 percent revenue in a 50/50 user-split test but flat when launched to
+100 percent. Explain. Strong answer. Budget interference. Campaigns have shared daily budgets, so a treatment
+that wins more auctions consumes budget that would otherwise have been available to control, inflating measured
+lift and deflating control. At full launch there is no control to cannibalise. Rerun as a budget-split test with
+duplicated pro-rated budgets, or use a small holdback with campaign-level randomisation. Red flag. Candidate
+attributes it to novelty effects without considering shared-budget interference.
+</p><h3 id="serving-and-infrastructure-848">Serving and infrastructure</h3><p>
+Model shards hold pruned int8 embedding tables in host DRAM with the dense MLP in fp16; requests fan out
+to the feature store with a hedged second request at the p95 deadline and a documented default when a
+lookup times out, because a missing feature must degrade the prediction, never the deadline. Batch all 380
+candidates into one GEMM per layer. Cache the user-side tower output for 90 seconds keyed by user and
+coarse context, which cuts the per-request user work to near zero on repeat requests within a session.
+674</p></section><section id="page-675"><small>Page 675</small><p>Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Calibration is a small isotonic or Platt layer fitted hourly on the most recent unsampled traffic, applied in logit
+space, with per-placement offsets.
+</p><h3 id="monitoring-and-retraining-849">Monitoring and retraining</h3><p>
+Streaming training consumes the joined click log continuously with a recency-weighted one-pass update; a
+refreshed checkpoint is validated and pushed roughly every 15 minutes. A full retrain runs weekly to reset
+embedding drift, absorb feature schema changes and re-fit the vocabulary pruning. Monitor: prediction mean
+versus realised click rate per slice on a rolling hour, feature coverage rates, embedding row hit rate, training-
+serving skew on logged feature values, and input volume as a circuit breaker — a logging outage that starves
+the stream of positives will teach the online learner that nothing is ever clicked within minutes. Automatic
+rollback triggers on calibration ratio drifting outside a band such as 0.97 to 1.03.
+</p><h3 id="trade-offs-and-alternatives-850">Trade-offs and alternatives</h3><p>
+Option rejected Why rejected What flips the choice
+Pairwise ranking loss Not calibrated; the auction needs a
+probability
+Fixed ad load, single bid type, and pricing decoupled
+from the model
+Daily batch retraining only Stale against campaigns launched
+today
+Slow-turnover inventory, or a strict model-audit re‐
+quirement
+Full user-history transformer per
+candidate
+Exceeds the 30 ms budget at 380
+candidates
+Far fewer candidates after a heavier pre-ranker, or
+accelerator serving
+No negative downsampling 9 PB per day of logs for 21 million
+positives
+Much smaller platform where all negatives fit
+Post-hoc isotonic as the only
+calibration fix
+Hides segment bias behind a global
+curve
+Bias genuinely is global and stationary
+GBDT on hashed features Cannot use billion-cardinality identi‐
+fiers
+Small advertiser corpus with dominant dense fea‐
+tures
+</p><h3 id="what-the-interviewer-is-listening-for-851">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you name calibration as the binding constraint and can show where uniform bias cancels and where it
+does not.
+That you do the embedding memory arithmetic out loud and connect pruning and quantisation to the
+latency budget rather than to cost alone.
+That you state the downsampling correction as a logit shift and insist on evaluating in unsampled space.
+That you treat delayed conversions as a modelling problem with an explicit likelihood, not as a data-
+engineering delay.
+That you anticipate budget interference in the experiment design before being prompted.
+</p><h3 id="chapter-26-checklist-852">Chapter 26 checklist</h3><p>
+•
+•
+•
+•
+Distinguish the business objective from the ML objective in the first two minutes, and say why they diverge.
+Show the arithmetic: requests per second, candidates per request, scores per second, bytes per day.
+Start from a baseline that could ship this week, then justify each step up in complexity by what it buys.
+Log loss is a proper scoring rule; ranking losses are not — say which one the downstream consumer needs.
+675</p></section><section id="page-676"><small>Page 676</small><p>•
+•
+•
+•
+•
+•
+•
+•
+Chapter 26. System Design Case Studies I: Recommendation and Ranking
+Uniform multiplicative bias cancels in a pure CPC second-price auction; reserves, mixed bid types,
+optimised bidding and segment-correlated bias are where it costs money.
+Negative downsampling with keep rate shifts the logit by ; correct it in the model, evaluate un‐
+sampled.
+Embedding tables, not the MLP, set the memory bill; frequency pruning plus int8 is what keeps parameters
+local to the scoring host.
+Historical rate features need shrinkage towards a parent level and strictly causal counting, with request-
+time feature logging as the anti-leakage mechanism.
+Cold start is quantifiable: the impression count needed for a target relative standard error is the
+exploration budget.
+Delayed labels get a joint conversion-and-delay likelihood, not a week-long training lag.
+Shared budgets create interference; use budget-split or switchback experiments and read revenue
+alongside advertiser outcomes.
+Every latency claim should decompose into a budget that sums to the deadline, with a documented
+degradation path for each dependency.
+676</p></section><footer><a href="../chapter-25-general-coding-and-algorithms-for-ml-engineers/">← Previous chapter</a><a href="../chapter-27-system-design-case-studies-ii-prediction-perception-and-time/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

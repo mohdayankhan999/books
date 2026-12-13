@@ -1,0 +1,1643 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 24. Foundational Designs</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 24. Foundational Designs</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=619">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#s1-design-a-url-shortener-598">S1. Design a URL shortener</a><a href="#requirements-599">Requirements</a><a href="#scale-estimates-600">Scale estimates</a><a href="#api-601">API</a><a href="#data-model-602">Data model</a><a href="#high-level-design-603">High-level design</a><a href="#deep-dives-604">Deep dives</a><a href="#generating-codes-at-scale-without-coordination-605">Generating codes at scale without coordination</a><a href="#the-cache-plus-database-read-path-606">The cache-plus-database read path</a><a href="#click-analytics-that-never-slow-the-redirect-607">Click analytics that never slow the redirect</a><a href="#expiry-and-cleanup-608">Expiry and cleanup</a><a href="#failure-modes-and-bottlenecks-609">Failure modes and bottlenecks</a><a href="#the-scaling-ladder-610">The scaling ladder</a><a href="#trade-offs-611">Trade-offs</a><a href="#follow-ups-they-ask-612">Follow-ups they ask</a><a href="#s2-design-pastebin-613">S2. Design Pastebin</a><a href="#requirements-614">Requirements</a><a href="#scale-estimates-615">Scale estimates</a><a href="#data-model-616">Data model</a><a href="#high-level-design-617">High-level design</a><a href="#deep-dive-1-where-the-content-lives-618">Deep dive 1. Where the content lives</a><a href="#deep-dive-2-direct-client-upload-with-a-presigned-url-619">Deep dive 2. Direct client upload with a presigned URL</a><a href="#expiry-privacy-and-the-things-that-stay-on-the-client-620">Expiry, privacy and the things that stay on the client</a><a href="#trade-offs-621">Trade-offs</a><a href="#follow-ups-they-ask-622">Follow-ups they ask</a><a href="#s3-design-a-distributed-unique-id-generator-623">S3. Design a distributed unique ID generator</a><a href="#requirements-first-as-a-matrix-624">Requirements first, as a matrix</a><a href="#the-options-625">The options</a><a href="#snowflake-exactly-626">Snowflake, exactly</a><a href="#trade-offs-627">Trade-offs</a><a href="#follow-ups-they-ask-628">Follow-ups they ask</a><a href="#s4-design-a-distributed-rate-limiter-as-a-service-629">S4. Design a distributed rate limiter as a service</a><a href="#requirements-630">Requirements</a><a href="#scale-estimates-631">Scale estimates</a><a href="#api-632">API</a><a href="#data-model-633">Data model</a><a href="#high-level-design-634">High-level design</a><a href="#deep-dives-635">Deep dives</a><a href="#atomic-check-and-increment-with-the-bucket-in-lua-636">Atomic check and increment, with the bucket in Lua</a><a href="#failure-behaviour-fail-open-fail-closed-or-fail-local-637">Failure behaviour: fail open, fail closed, or fail local</a><a href="#local-plus-global-leases-and-the-accuracy-you-sell-638">Local plus global: leases, and the accuracy you sell</a><a href="#hot-keys-when-one-tenant-dominates-639">Hot keys when one tenant dominates</a><a href="#where-the-limiter-runs-640">Where the limiter runs</a><a href="#response-contract-and-client-behaviour-641">Response contract and client behaviour</a><a href="#multi-region-limits-642">Multi-region limits</a><a href="#failure-modes-and-bottlenecks-643">Failure modes and bottlenecks</a><a href="#trade-offs-644">Trade-offs</a><a href="#follow-ups-they-ask-645">Follow-ups they ask</a><a href="#s5-design-a-distributed-key-value-store-646">S5. Design a distributed key-value store</a><a href="#requirements-647">Requirements</a><a href="#scale-estimates-648">Scale estimates</a><a href="#api-649">API</a><a href="#data-model-650">Data model</a><a href="#high-level-design-651">High-level design</a><a href="#deep-dives-652">Deep dives</a><a href="#deep-dive-1-the-write-path-end-to-end-653">Deep dive 1. The write path, end to end</a><a href="#deep-dive-2-membership-and-what-the-system-does-during-a-partition-654">Deep dive 2. Membership, and what the system does during a partition</a><a href="#deep-dive-3-conflict-resolution-and-node-addition-and-removal-arithmetic-655">Deep dive 3. Conflict resolution, and node addition and removal arithmetic</a><a href="#deep-dive-4-secondary-indexes-the-thing-this-store-does-badly-656">Deep dive 4. Secondary indexes, the thing this store does badly</a><a href="#failure-modes-and-bottlenecks-657">Failure modes and bottlenecks</a><a href="#trade-offs-658">Trade-offs</a><a href="#follow-ups-they-ask-659">Follow-ups they ask</a></nav></details></aside><article><section id="page-619"><small>Page 619</small><p>Chapter 24. Foundational Designs
+Chapter 24. Foundational Designs
+The designs in this chapter are the ones you are most likely to be handed in a first round, and they are graded
+less on the architecture than on the method. The URL shortener is the teaching case: it is run slowly here, with
+every number carried out, so that the later designs can move faster.
+</p><h3 id="s1-design-a-url-shortener-598">S1. Design a URL shortener</h3><p>
+Asked at. Big tech phone screens · mid-size product companies · startups screening for pragmatism · Very com‐
+mon
+What they are really testing. Whether you can be honest about a system that is genuinely small. The func‐
+tional requirements take ten minutes; the signal is in your code-generation argument, your read-path arith‐
+metic, and whether you resist sharding a 1 TB database. Candidates fail this by over-building it.
+</p><h3 id="requirements-599">Requirements</h3><p>
+Functional.
+1.
+2.
+3.
+4.
+5.
+Create a short link from a long URL and return it. Optional custom alias.
+Redirect a short code to its target URL.
+Optional expiry on a link; disable a link on demand.
+Per-link click analytics: total clicks, plus a time series by hour with country and referrer.
+Abuse controls: rate limits on creation, and a blocklist for malicious targets.
+Non-functional. Redirect availability 99.99% — a broken redirect breaks somebody else&#x27;s page, so this is the
+tighter SLO of the two paths. Creation can live at 99.9%. Redirect p99 under 50 ms server-side. Codes are
+immutable and never reused. Creation is read-your-own-writes: the person who just created a link will paste it
+immediately, so it must resolve. Click counts may be eventually consistent and approximate.
+Out of scope. Link preview cards, QR generation, browser extensions, per-user billing. I would confirm with
+the interviewer that analytics is in scope, because it doubles the design.
+</p><h3 id="scale-estimates-600">Scale estimates</h3><p>
+Assumptions, stated so they can be argued with: 10M new links per day, and a read-to-write ratio of 100:1,
+which is the defining property of this system.
+619</p></section><section id="page-620"><small>Page 620</small><p>Chapter 24. Foundational Designs
+Quantity Assumption Result
+Writes 10M links per day 116 per second average
+Write peak 3x average 350 per second
+Reads 100 redirects per link created 1B per day, 11,574 per second
+Read peak 3x average 34,700 per second
+Row size 100 B URL, 7 B code, 60 B metadata, 80 B index and page overhead 250 B per link
+Link storage 10M x 250 B 2.5 GB per day, 0.9 TB per year
+Redirect response 500 B of headers 5.8 MB/s egress, trivial
+Click event code, timestamp, IP, user agent, referrer 200 B, so 200 GB per day raw
+Hot working set links created in the last 7 days 70M links x 200 B in cache, 14 GB
+Two conclusions fall straight out. First, the read path is 100x the write path, so essentially all engineering
+effort belongs there, and a cache is not an optimisation but the primary design element. Second, the link table
+grows at 0.9 TB per year. A single database server with NVMe storage holds 5 to 16 TB, so one primary with
+replicas is correct for four to five years.
+Rule of thumb. Anything under about 5 TB and under a few thousand writes per second belongs in one relational
+database with read replicas. Say the number that would change your mind, then move on.
+</p><h3 id="api-601">API</h3><p>
+POST /v1/links
+Authorization: Bearer &lt;api_key&gt;
+{&quot;long_url&quot;: &quot;https://...&quot;, &quot;custom_alias&quot;: &quot;spring-sale&quot;, &quot;expires_at&quot;: null}
+201 {&quot;code&quot;: &quot;3xF9kQa&quot;, &quot;short_url&quot;: &quot;https://sho.rt/3xF9kQa&quot;, &quot;expires_at&quot;: null}
+409 {&quot;error&quot;: &quot;alias_taken&quot;}
+GET /{code} 302 with Location header, or 404, or 410 if expired
+GET /v1/links/{code} 200 metadata for the owner
+DELETE /v1/links/{code} 204, sets status to disabled; the code is never released
+GET /v1/links/{code}/clicks?from=&amp;to=&amp;granularity=hour
+200 {&quot;total&quot;: 91422, &quot;buckets&quot;: [...]}
+</p><h3 id="data-model-602">Data model</h3><p>
+CREATE TABLE links (
+code VARCHAR(16) PRIMARY KEY, -- partition key
+long_url TEXT NOT NULL,
+owner_id BIGINT,
+status SMALLINT NOT NULL, -- 1 active, 2 disabled, 3 flagged
+is_custom BOOLEAN NOT NULL,
+created_at TIMESTAMPTZ NOT NULL,
+expires_at TIMESTAMPTZ
+);
+CREATE INDEX links_by_owner ON links (owner_id, created_at DESC);
+CREATE TABLE id_ranges ( -- for the counter scheme below
+range_start BIGINT PRIMARY KEY, claimed_by TEXT, claimed_at TIMESTAMPTZ
+);
+620</p></section><section id="page-621"><small>Page 621</small><p>Chapter 24. Foundational Designs
+The partition key is code, hashed. Every redirect is a point lookup by code and there is no range query on the
+read path, so hash partitioning is free of downside here — and because the code determines the shard, the
+primary-key uniqueness constraint keeps working after sharding, which is the property that makes custom
+aliases safe. The owner index supports the dashboard only; that traffic is roughly one thousandth of redirect
+traffic, so a scatter-gather across shards is acceptable rather than a reason to denormalise.
+Click data does not live in this table. A counter column updated on every redirect turns a read-only path into
+11,574 row updates per second on the hottest rows in the database, and hot links would serialise on a single
+row&#x27;s lock. Analytics goes to its own store.
+</p><h3 id="high-level-design-603">High-level design</h3><p>
+Browser or client
+Edge load balancer
+Redirect service Create service
+Click event log Cache cluster
+ID range allocator
+Rollup consumer
+Link database
+Analytics store
+Figure 24.1 — High-level design
+One write. A create request arrives with an API key. The create service checks the caller&#x27;s token bucket,
+validates the URL — scheme in http and https, host is public and is not our own domain, length under 2 KB
+— and takes the next id from the range it holds in memory. It encodes that id into a seven-character code,
+inserts the row, and writes the code into the cache before responding. That last step is what gives read-your-
+own-writes: the creator&#x27;s first click is a cache hit and never races replication lag.
+One read. GET /3xF9kQa hits the load balancer, then a stateless redirect service. It checks its in-process LRU,
+then the shared cache, then the database. On a hit it returns 302 with Location, Cache-Control: no-store
+and nothing else — no body worth sending. It then appends a click event to a local buffer that flushes to the
+621</p></section><section id="page-622"><small>Page 622</small><p>Chapter 24. Foundational Designs
+event log asynchronously; the redirect does not wait for it. Total server work on the hot path is one hash
+lookup and one 200-byte response.
+</p><h3 id="deep-dives-604">Deep dives</h3><p>
+</p><h3 id="generating-codes-at-scale-without-coordination-605">Generating codes at scale without coordination</h3><p>
+There are four candidate schemes, and the comparison is the heart of this problem.
+Scheme Unique‐
+ness
+Extra reads per
+create
+Enumerable Notes
+Base-62 of an auto-increment id Guaran‐
+teed
+0 Yes, trivially One counter is a bottleneck and a
+single point of failure
+Base-62 of a range-allocated
+distributed counter
+Guaran‐
+teed
+1 per 100k cre‐
+ates
+Yes unless per‐
+muted
+The answer to give
+Random 7 chars plus a collision
+check
+Probabil‐
+istic
+1, plus retries No Needs a uniqueness check on every
+insert
+Truncated hash of the URL Probabil‐
+istic
+1, plus salted re‐
+tries
+No Deterministic, which is both the
+feature and the trap
+Start with the key space. Base 62 uses [0-9a-zA-Z], avoiding the + and / of base 64 that need URL-escaping.
+Seven characters give codes. At 10M links per day that is 352,000 days, or 964 years of
+runway. Six characters give , which is 15 years of runway — enough, but with much worse col‐
+lision behaviour, as below. Seven is the right answer and you should show the division rather than assert it.
+Random with a collision check. With freshly drawn code is taken is codes and . At a billion links that is links already stored, the probability that a
+, one in 3,520.
+Links stored Occupancy Chance the next code collides Retries per day at 10M creates
+1M 0.000028% 1 in 3.5M 3
+100M 0.0028% 1 in 35,200 284
+1B 0.028% 1 in 3,520 2,840
+1B, 6-char codes 1.76% 1 in 57 176,000
+The birthday bound says the chance of some collision passes 50% at million links, so your
+first collision arrives on day one and you will have handled about of them by the time you
+hold a billion links. Both facts matter: the check is mandatory, and it is also nearly free, since 2,840 retries
+against 10M inserts is 0.03% extra work. A second consecutive collision has probability ,
+so a retry loop with three attempts never exhausts. Implement the check as INSERT ... ON CONFLICT DO
+NOTHING and retry on zero rows affected — never SELECT then INSERT, which is a race under concurrency.
+Truncated hash. Take SHA-256 of the long URL and base-62 the low 42 bits. The output is uniform, so the
+collision arithmetic is identical to random. What differs is determinism: the same URL always yields the same
+code. That gives you free deduplication, but it means two customers shortening the same landing page share
+one code and therefore share analytics, share expiry and share a disable action — and anyone can test
+whether a given URL has ever been shortened. Collisions also need care: you must read the stored row and
+compare URLs, salting and rehashing only if the URLs genuinely differ. Choose this only if the product actually
+wants one code per URL.
+622</p></section><section id="page-623"><small>Page 623</small><p>Chapter 24. Foundational Designs
+Range-allocated counter. The scheme to lead with. Each create-service instance claims a block of 100,000 ids
+in one transaction against id_ranges, then hands them out from memory with an atomic increment. At 10M
+links per day that is 100 coordination writes per day rather than 10M, and there is no collision check at all —
+uniqueness is structural. A crashed instance leaks up to 100,000 ids, which against a 964-year runway is not
+worth a line of recovery code.
+The objection is that sequential ids produce sequential codes, so a competitor can walk your entire corpus and
+read the increment rate off two codes an hour apart. Fix it with a bijection instead of a check: encode the id
+through a keyed permutation of the 42-bit space — a small Feistel network with a secret key, or the cheaper
+code = base62((id * P) mod 62^7) where P is a large odd constant coprime with . Both are one-to-one,
+so uniqueness survives exactly; both scatter consecutive ids across the space. The Feistel version is the one to
+name if pushed, because multiply-mod leaks structure to anyone who collects enough samples.
+Interview probe. Your counter service is down. What happens? Strong answer. Nothing, for up to 100,000 more
+creates per instance, because the range is already in memory. That is the reason for range allocation rather than a
+per-create INCR. If the allocator stays down past the range, creates fail closed with a 503 and redirects are
+entirely unaffected, since the two paths share no dependency. Red flag. Candidate puts a single Redis INCR on
+the create path and calls it a distributed counter, then cannot say what happens when Redis fails over and loses
+the last few increments.
+Custom aliases. Same table, same primary key, is_custom = true. Uniqueness is the primary-key constraint
+and nothing else: attempt the insert, translate a unique-violation into 409 alias_taken. Add a reserved-word
+list — api, admin, login, static, terms, favicon.ico — checked before the insert so aliases cannot shad‐
+ow your own routes, and a minimum length of five to stop squatting on the short tail. A generated code can in
+principle equal an existing custom alias; the insert conflicts, you burn that id and take the next one. That is the
+whole mechanism, and it is worth saying out loud that it works only because code is the partition key: any
+scheme where uniqueness spans shards would need a coordination step here.
+</p><h3 id="the-cache-plus-database-read-path-606">The cache-plus-database read path</h3><p>
+Redirects are 34,700 per second at peak against rows that are immutable in practice. Cache-aside with a long
+TTL is the right pattern; Chapter 7 covers the pattern itself, so what matters here is sizing it.
+The hot set is not the whole corpus. Clicks on a short link decay fast — most links get the bulk of their traffic
+within days of creation — so take &quot;links created in the last 7 days&quot; as the base working set: 70M entries at
+roughly 200 B of key, URL and overhead is 14 GB. Add a long-lived tail of evergreen links, round to 24 GB,
+and run three cache nodes with replicas rather than one, so that losing a node costs a third of the hit rate
+rather than all of it.
+Cache hit rate Database read QPS average At 3x peak What the database needs
+0% 11,574 34,722 6 or more replicas, and you have designed badly
+80% 2,315 6,944 Primary plus 2 replicas
+90% 1,157 3,472 Primary plus 1 replica
+95% 579 1,736 One primary comfortably
+99% 116 347 One primary, and a cold start now kills you
+A point lookup on a primary-key b-tree with the index in RAM costs about 0.2 ms, so a single well-provisioned
+primary sustains several thousand of them per second. That means 90% is already enough, and the interesting
+row is the last one: at 99% the database is sized for 116 QPS and a cache flush hands it 11,574. Guard against
+623</p></section><section id="page-624"><small>Page 624</small><p>Chapter 24. Foundational Designs
+that with three cheap things. An in-process LRU of the 10,000 hottest codes on each redirect node costs 2 MB
+and typically absorbs a double-digit share of traffic, which also removes the hot-key problem from the cache
+tier. Request coalescing so that a thousand concurrent misses on the same code become one database read.
+And a warm-up path that repopulates from a read replica, not the primary, so a cold cache cannot take down
+writes.
+Negative caching matters more here than in most systems. Scanners walk the code space looking for live links,
+and every miss is a database read. Cache 404s for 60 seconds and rate-limit the per-IP miss rate. Note the
+enumeration arithmetic: at 0.028% occupancy a random guess hits a live link once in 3,520 tries, which is
+cheap for an attacker, so unguessability is a speed bump and not a security control.
+Staleness: the only mutation is disable or edit. Delete the cache entry on write and accept that a replica-served
+read can repopulate a stale value for the length of replication lag. If an interviewer presses on takedown
+latency, the honest answer is to set the TTL to 5 minutes for flagged links and publish invalidations to cache
+nodes, not to make the read path consistent.
+Interview probe. The cache node holding a viral link dies mid-campaign. Strong answer. The in-process LRU on
+each redirect node still serves it, because a viral link is by definition in every node&#x27;s top 10,000. Behind that,
+consistent hashing moves the key to a new node and coalescing collapses the refill to one database read. The
+blast radius is one third of the shared cache, not the whole tier.
+</p><h3 id="click-analytics-that-never-slow-the-redirect-607">Click analytics that never slow the redirect</h3><p>
+The rule is that no analytics write blocks the 302. The redirect service appends the event to an in-memory ring
+buffer and returns; a background thread ships batches of a few thousand to an append-only event log parti‐
+tioned by code. If the log is unreachable, the buffer drops oldest-first and a counter increments — losing click
+events is strictly preferable to failing redirects, and you should say that explicitly, because interviewers are
+listening for whether you know which requirement yields.
+The volume is the part candidates miss. 1B events per day at 200 B is 200 GB per day raw, 73 TB per year —
+roughly 80x the link table. So: keep 30 days of raw events for debugging and fraud work, about 6 TB
+compressed to perhaps 1 TB columnar, and roll up continuously into hourly buckets keyed by (code, hour,
+country, referrer_domain). Active codes per day are far fewer than clicks, so rollup rows land near 100M
+per day at 40 B, or 4 GB per day — served happily by ClickHouse or any columnar store ordered by (code,
+hour).
+Delivery is at-least-once, so a consumer retry double-counts. Do not build exactly-once for click counters; state
+that counts are approximate within a fraction of a percent and that if billing ever depends on them you would
+deduplicate on an event id in the rollup window. Unique-visitor counts should use HyperLogLog per bucket
+rather than storing visitor sets.
+</p><h3 id="expiry-and-cleanup-608">Expiry and cleanup</h3><p>
+expires_at is checked in two places: lazily on read, returning 410 Gone rather than 404, so an expired link
+never needs to have been deleted to behave correctly; and by a nightly job for actual reclamation. Do not DE‐
+LETE 10M rows a night — partition links by expiry month and drop partitions, so cleanup is a metadata op‐
+eration. Links with no expiry, which is the default and the product promise at Bitly, go in a permanent parti‐
+tion.
+Never recycle a released code. Old QR codes, printed material, cached 301s and third-party databases all still
+point at it, and reissuing it silently redirects someone else&#x27;s audience to a new destination. Keep the row as a
+tombstone with status = disabled; at 250 B per row, permanence costs 0.9 TB a year, which you have
+already budgeted.
+624</p></section><section id="page-625"><small>Page 625</small><p>Chapter 24. Foundational Designs
+</p><h3 id="failure-modes-and-bottlenecks-609">Failure modes and bottlenecks</h3><p>
+•
+•
+•
+•
+Cache tier down. 34,700 QPS hits a database sized for 3,500. Shed load first: serve from the in-process
+LRU, and return 503 with Retry-After for misses rather than queueing them into a database collapse.
+Chapter 13 covers load shedding.
+Replica lag on create. A creator clicks their link 200 ms after creation and a follower has not seen the row.
+Solved by writing the cache entry at create time, not by reading from the primary.
+Hot key. One link on a national television advert takes 20,000 QPS alone. Absorbed entirely by the in-
+process LRU; nothing reaches the shared cache after the first miss per node.
+Abuse as a load event. A phishing campaign creates 50,000 links in an hour and drives 100M clicks. Per-
+key and per-IP token buckets on create — Chapter 11 covers the algorithm — plus asynchronous checks of
+new targets against a safe-browsing feed, an interstitial warning page for flagged links, and status =
+flagged rather than deletion, so the code stays burned and the evidence stays queryable. Reject targets
+resolving to private address ranges, which is how link-preview fetchers turn a shortener into an SSRF
+proxy.
+•
+Redirect loops. Refuse to shorten your own domain, and cap chained redirects.
+</p><h3 id="the-scaling-ladder-610">The scaling ladder</h3><p>
+Step Configuration Holds until The number that forces the next
+step
+1 One VM, app plus Postgres About 2,000 redirects per second Page cache misses push p99 past
+50 ms
+2 3 stateless app nodes, load balancer,
+shared cache
+35,000 redirects per second at 90% hit
+rate
+Database misses exceed 3,500 per
+second
+3 Add 2 read replicas for misses About 100,000 redirects per second Replica fan-out cost, or write
+volume
+4 Read-only copies per region, single
+write region
+Global p99 in-region 5 ms versus 120
+ms cross-region
+Creates from a distant region feel
+slow
+5 Shard links by hash of code, 8
+shards
+8 x 0.6 TB, 44 writes per second each 4 TB on one primary, or 5,000 writes
+per second
+Step 5 is where most candidates start, and starting there is the mistake. At 10M links per day you reach 4 TB
+in year four. The impressive answer is step 2 with the trigger for step 5 stated as a number. Pre-create 1,024
+logical shards mapped onto 8 physical ones so that the eventual split is a remapping rather than a rewrite;
+every operation is single-key, so no cross-shard transaction is ever needed.
+625</p></section><section id="page-626"><small>Page 626</small><p>Chapter 24. Foundational Designs
+</p><h3 id="trade-offs-611">Trade-offs</h3><p>
+Decision Chosen Given up Choose otherwise when
+Code gen‐
+eration
+Range-allocated counter
+through a keyed permutation
+Free URL deduplication; a
+secret key to manage
+No counter infrastructure — use random plus a
+check, which costs one extra read per create
+Code length 7 base-62 characters 1 byte per row versus 6
+chars
+Human transcription matters — base 32 at 8
+characters, accepting the extra length
+Redirect
+status
+302 with Cache-Control: no-
+store
+The ability to offload clicks
+to browser caches
+Analytics is not a requirement and read cost
+dominates — 301 with a short max-age
+Click write
+path
+Asynchronous, at-least-once Exact counts; some events
+lost on buffer overflow
+Clicks drive billing — then deduplicate on event
+id
+Storage One primary plus replicas Linear write scaling past
+5,000 per second
+Above 4 TB or above 5,000 writes per second
+Cache
+strategy
+Cache-aside, delete on write Sub-second takedown con‐
+sistency
+Legal takedown SLAs — add invalidation fan-out
+and 5-minute TTLs
+Expired
+codes
+Tombstone forever 0.9 TB per year of dead
+rows
+Never — recycling codes hijacks live traffic
+Interview probe. Why not 301, given it would cut your read traffic by most of 11,574 QPS? Strong answer. Be‐
+cause a 301 is cached by browsers and intermediaries, so after the first click you stop seeing that user entirely: no
+analytics, and no ability to disable or retarget the link, which are both stated functional requirements. The nuance
+is that the status code alone does not decide caching — Cache-Control does. Bitly has historically returned 301
+with Cache-Control: private, max-age=90, which buys most of the load relief while keeping revocation within a
+90-second window. In an interview, choose 302 and mention that hybrid; it shows you know the header is the real
+control. Red flag. Candidate says &quot;301 is for permanent redirects and 302 is temporary&quot; and stops there, with no
+mention of caching, analytics or takedown.
+</p><h3 id="follow-ups-they-ask-612">Follow-ups they ask</h3><p>
+•
+How do you support billions of links without changing the code length? You already do. Seven base-62
+codes, so a billion links is 0.028% occupancy. Length is not the constraint; storage
+•
+•
+•
+•
+characters give and write throughput are.
+Two users shorten the same URL. One code or two? Two, unless the product wants deduplication. Sep‐
+arate codes mean separate analytics, expiry and takedown, which is almost always what customers expect
+from a paid shortener.
+How do you make the redirect fast globally? Terminate at the edge, and replicate the read-only link data
+per region. Cross-region round trips of 80 to 150 ms dominate any server-side work, so no amount of
+database tuning substitutes for locality. Creates stay in one region.
+Would you use a NoSQL store instead? DynamoDB or Cassandra fit the access pattern — single-key reads
+and writes with no joins — and remove the sharding step entirely. What you give up is the free uniqueness
+constraint for custom aliases, which becomes a conditional write, and the ability to run ad-hoc queries for
+the dashboard. At this scale the relational answer is simpler; at ten times this scale I would switch.
+What is different at mid, senior and staff level? Mid: correct components and a working redirect. Senior:
+the code-generation comparison with collision arithmetic, and the cache hit-rate table. Staff: refusing to
+shard, naming the trigger number, and treating abuse and analytics volume as first-class design constraints
+rather than follow-ups.
+626</p></section><section id="page-627"><small>Page 627</small><p>Chapter 24. Foundational Designs
+</p><h3 id="s2-design-pastebin-613">S2. Design Pastebin</h3><p>
+Asked at. Consumer product companies, developer-tools startups, mid-size SaaS · Very common
+What they are really testing. Whether you notice that the payload changed. The id-generation and redirect
+machinery is the same as a link shortener; the interesting question is where a 200 KB body lives, who pays the
+bytes to move it, and how it gets deleted on schedule. Candidates who treat this as &quot;shortener with a bigger
+column&quot; get downlevelled.
+</p><h3 id="requirements-614">Requirements</h3><p>
+Functional. Create a paste from raw text and get back a short URL. Read a paste by URL. Set an expiry at
+create time from a fixed set of choices. Support unlisted pastes that are not enumerable and password-
+protected pastes. Delete a paste by owner.
+Non-functional. Read availability 99.99 percent, write 99.9 percent. p99 under 200 ms for reads of the
+common size. Content is immutable once committed, which removes almost every consistency question.
+Durability matters more than latency: losing a paste is the only unrecoverable failure.
+Out of scope. Full-text search, editing and version history, collaborative editing, syntax highlighting on the
+server. I would confirm each of these with the interviewer before parking it, because search in particular is
+sometimes the whole point of the question.
+</p><h3 id="scale-estimates-615">Scale estimates</h3><p>
+Assume 10 million new pastes per day and a 10 to 1 read to write ratio.
+Quantity Arithmetic Result
+Write QPS 10M / 86,400 s 116 average, 350 at 3x peak
+Read QPS 10x writes 1,160 average, 3,500 peak
+Size distribution assumed median 3 KB, mean 10 KB, p99 500 KB, hard cap 5
+mean is what storage follows
+MB
+Storage per day 10M x 10 KB 100 GB per day, 36.5 TB per year
+Storage after replica‐
+tion
+36.5 TB x 3 110 TB per year of retained con‐
+tent
+Read bandwidth 1,160 x 10 KB 11.6 MB/s average, 35 MB/s peak
+Three numbers decide the design: 100 GB per day of content, a 10 KB mean with a 5 MB tail, and only 350
+writes per second. The QPS is small. The bytes are not.
+</p><h3 id="data-model-616">Data model</h3><p>
+One metadata row per paste, and content that lives in one of two places depending on size.
+627</p></section><section id="page-628"><small>Page 628</small><p>Chapter 24. Foundational Designs
+Field Type Note
+paste_id char 11, PK partition key; base62 of a Snowflake id, see S3
+owner_id bigint, nullable anonymous pastes allowed
+size_bytes int drives the inline versus blob decision
+content_inline bytea, nullable populated only when size_bytes is under the threshold
+blob_key text, nullable object key when content is in blob storage
+language text a hint for the client, never interpreted server side
+visibility enum public, unlisted, private
+password_hash text, nullable argon2id, never the password
+status enum pending, ready
+created_at, expires_at timestamptz expires_at indexed for the sweeper
+The partition key is paste_id because every read is a point lookup by id. A secondary index on owner_id,
+created_at serves the &quot;my pastes&quot; list. A second index on expires_at serves deletion, and it is the only index
+that is scanned rather than probed.
+</p><h3 id="high-level-design-617">High-level design</h3><p>
+Client
+CDN edge
+presigned PUT and
+GET
+Paste service
+Expiry sweeper
+Redis for hot metadata
+Metadata database
+Object store
+Figure 24.2 — High-level design
+A write for a large paste is two calls. POST /pastes sends only metadata plus size_bytes; the service alloc‐
+ates a paste_id, writes a row with status = pending, and returns the id plus a presigned PUT URL scoped
+to exactly that object key, that content length and a 15-minute expiry. The client uploads the body straight to
+the object store, then calls POST /pastes/{id}/commit, which flips status to ready. A write for a small
+paste is one call: the body rides in the POST and lands in content_inline.
+628</p></section><section id="page-629"><small>Page 629</small><p>Chapter 24. Foundational Designs
+A read is GET /p/{id}. The CDN serves it if the paste is public and already cached. On a miss, the service
+loads metadata, checks status = ready and expires_at &gt; now, and either returns content_inline directly
+or returns a 302 to a short-lived presigned GET. Public pastes get a long Cache-Control: public, max-
+age=31536000, immutable because content never changes; private ones get no-store.
+</p><h3 id="deep-dive-1-where-the-content-lives-618">Deep dive 1. Where the content lives</h3><p>
+The real decision. Three options, priced against the same 36.5 TB per year of content.
+Option Storage cost per month at 36.5 TB Read latency Failure mode
+Inline in the data‐
+base
+roughly 36.5 TB x 3 replicas x 0.115
+USD per GB-month, about 12,600
+USD
+1 to 3 ms from the
+buffer pool
+Buffer pool is destroyed by blob pages;
+backups take hours; a single 5 MB row
+bloats replication
+Blob storage,
+metadata in the
+database
+36.5 TB x 0.023 USD per GB-month,
+about 840 USD
+20 to 50 ms p50, 100
+ms plus p99 for the
+object GET
+Two systems to keep consistent;
+orphaned objects
+Hybrid, threshold at
+4 KB
+about 900 USD, since roughly 55
+percent of pastes are under 4 KB but
+under 4 percent of bytes
+1 to 3 ms for the medi‐
+an paste, blob latency
+for the tail
+Two code paths in the read handler
+Take the hybrid and say why. Object storage is 15x cheaper per byte once replication is counted, and it is the
+only one of the three that survives a 5 MB paste without hurting neighbours. But routing a 900-byte paste
+through a second network hop doubles its latency for no saving, and most pastes are short. Postgres already
+draws this line for you: values above roughly 2 KB get compressed and pushed out of line into TOAST, so a 4
+KB threshold keeps inline content in the main heap page where the point lookup is genuinely one page read.
+On DynamoDB the line is drawn for you harder — the item limit is 400 KB, so anything above that must be a
+blob reference regardless of your preference.
+Rule of thumb. Put a payload in the database if it fits in one page and you would happily SELECT * it a thousand
+times a second. Put it in blob storage if you would ever want to serve it through a CDN without touching your
+application. Between 4 KB and 400 KB either works, and the tiebreaker is whether your backup window can
+absorb the bytes.
+The cost of the hybrid is the orphan problem. A pending row whose upload never arrives, and an object
+whose commit never arrives, are different leaks and need different fixes: a sweeper deletes pending rows
+older than one hour, and an object-store lifecycle rule aborts incomplete multipart uploads after one day and
+expires objects under the staging/ prefix. Neither is optional.
+</p><h3 id="deep-dive-2-direct-client-upload-with-a-presigned-url-619">Deep dive 2. Direct client upload with a presigned URL</h3><p>
+Proxying uploads through the service looks simpler, and at the mean it is cheap: 116 writes per second at 10
+KB is 1.16 MB/s. The tail is what kills it. Suppose 5 percent of writes are 1 MB. That is 17.5 uploads per
+second at peak, and a 1 MB body on a 5 Mbps mobile uplink takes 1.6 seconds. By Little&#x27;s law the service holds
+concurrent connections doing nothing but buffering bytes from slow clients, plus the memory to hold them.
+Add one bad network and that number is 200. Those are worker slots your 3,500 reads per second also want,
+and the failure is ugly: a slow-client flood starves real requests without any single metric looking saturated.
+This is exactly the pattern a presigned URL exists to break. The upload path becomes client to object store,
+which has no shared worker pool to exhaust and no egress through your VPC NAT gateway to pay for.
+629</p></section><section id="page-630"><small>Page 630</small><p>Chapter 24. Foundational Designs
+What you give up: the service no longer sees the bytes, so you cannot validate size, content type or abuse
+signals inline. Recover most of it by binding the presigned PUT to a single key, a Content-Length range and a
+short expiry, then scanning asynchronously on the commit event and quarantining rather than blocking. Say
+that out loud — an interviewer who has run an upload service is waiting to hear that presigned URLs move
+validation from synchronous to asynchronous, not that they eliminate it.
+Interview probe. The client gets a presigned URL, uploads 3 MB successfully, then the user closes the tab before
+the commit call. What does a reader see, and what cleans up? Strong answer. The reader sees 404, because the
+read path requires status = ready, not the existence of the object. The row is swept after one hour and the
+object is expired by a lifecycle rule on the staging prefix. Alternatively, skip the client commit entirely and drive the
+status flip from an object-created event, which removes the client from the critical path but makes the paste
+readable a few hundred milliseconds after the upload rather than immediately. Red flag. Candidate marks the row
+ready at create time, before the upload has happened, and lets readers get an object-store 404 as a 500 from
+their own API.
+</p><h3 id="expiry-privacy-and-the-things-that-stay-on-the-client-620">Expiry, privacy and the things that stay on the client</h3><p>
+Expiry has to be enforced in two places for two different reasons. The read path checks expires_at &gt; now on
+every request and returns 404 — that is the correctness guarantee, and it is immediate. Physical deletion is the
+space guarantee and it is eventual: object-store lifecycle rules have daily granularity and run some hours after
+UTC midnight, so an object can outlive its logical expiry by 24 to 48 hours. If the requirement is &quot;gone means
+gone within a minute&quot;, lifecycle rules are not enough and you need an explicit delete driven by a sweeper
+reading the expires_at index in batches, plus a cache purge at the CDN. Say which guarantee you are giving.
+Privacy has three levels and they cost different amounts. unlisted is free — an unguessable id and X-Robots-
+Tag: noindex is the whole implementation. private means the read must be authorized, so those objects can
+never be served from a shared CDN cache and must go through the service or through a presigned GET with a
+60-second expiry. password means storing an argon2id hash and gating the read; note honestly that this
+protects against casual access, not against the operator, because the content itself is stored in plaintext. If the
+interviewer wants real secrecy, encrypt in the browser with a key held in the URL fragment, which is never
+sent to the server — that is the design a secrets-sharing product actually uses, and it costs you the ability to
+scan for abuse entirely.
+Syntax highlighting stays on the client. The server stores raw bytes plus a language string; highlight.js or
+Shiki renders in the browser. Doing it server side would produce a different HTML document per language and
+per theme, which multiplies the CDN cache key space and burns CPU on the write path for output that most
+readers never see. Full-text search is deferred deliberately: a search index over 36.5 TB per year of arbitrary
+user text is a second full copy of the corpus in a system with much worse cost-per-byte, and a large fraction of
+pastes are credentials and stack traces that you actively do not want queryable. If pushed, index public pastes
+only, asynchronously via change data capture, capped at the first 10 KB of each paste.
+630</p></section><section id="page-631"><small>Page 631</small><p>Chapter 24. Foundational Designs
+</p><h3 id="trade-offs-621">Trade-offs</h3><p>
+Decision Chosen Gave up Choose otherwise when
+Content loc‐
+ation
+Hybrid, inline under 4
+KB
+Two read paths and two
+delete paths
+All pastes are tiny, then inline everything; regulatory
+encryption requirements, then blob only
+Upload path Presigned direct PUT Inline validation and simple
+single-call API
+Payloads are always under 100 KB, then proxying is
+simpler and fine
+Ids Random 66-bit, base62
+to 11 chars
+Sortability, so no cheap &quot;re‐
+cent pastes&quot; scan
+Ids may be sequential, then use S3 and read the
+creation time out of the id
+Physical de‐
+letion
+Lifecycle rules plus
+read-path check
+Deletion is up to 48 hours
+late
+A hard deletion SLA exists, then run an explicit
+sweeper and pay the IOPS
+Search Deferred The feature The interviewer says search is in scope, then index
+public pastes via change data capture
+</p><h3 id="follow-ups-they-ask-622">Follow-ups they ask</h3><p>
+•
+What breaks first? Not QPS. The expires_at sweep and the backup window break first, because both
+scale with bytes, not requests. At 100 GB per day a full logical backup stops fitting in a night once inline
+content is more than a few TB.
+•
+•
+•
+How do you stop one user uploading 5 MB pastes in a loop? Rate-limit by bytes, not requests, at the
+presigned-URL issuing step, since that is the only point the service still controls.
+A paste goes viral at 50,000 reads per second. Immutable content plus a CDN handles it with no origin
+change. Verify the object is cacheable and the id is not private; a private hot paste is the genuinely hard
+case and needs a signed-cookie CDN configuration.
+Deduplicate identical pastes? Content-addressed keys by SHA-256 save real bytes for popular boilerplate,
+but they break per-paste deletion and expiry because two pastes now share an object. Needs reference
+counting; usually not worth it.
+</p><h3 id="s3-design-a-distributed-unique-id-generator-623">S3. Design a distributed unique ID generator</h3><p>
+Asked at. Infrastructure teams everywhere, and as a 10-minute sub-question inside almost every other design ·
+Very common
+What they are really testing. Whether you can turn a vague &quot;we need ids&quot; into a requirement matrix, then
+pick from a small set of known schemes for stated reasons. It is also the most common place to catch a
+candidate who has never thought about what a clock actually does in production.
+</p><h3 id="requirements-first-as-a-matrix-624">Requirements first, as a matrix</h3><p>
+Every argument below is downstream of which of these you actually need.
+631</p></section><section id="page-632"><small>Page 632</small><p>Chapter 24. Foundational Designs
+Require‐
+ment
+Question to ask Why it changes the answer
+Uniqueness Global, or per tenant? Per-tenant lets you use a small counter per tenant
+Sortability Strictly increasing, roughly time-ordered, or un‐
+ordered?
+Strict ordering requires coordination; rough ordering does
+not
+Size 64 bits, 128 bits, or a string? 64 bits fits a bigint and halves index size
+Coordination Allowed on the hot path? A network hop per id caps you at thousands, not millions
+Opacity Is the id ever shown to a user? Sortable ids leak volume and ordering
+Throughput Ids per second, per node and per cluster? Determines the sequence width
+Two scale numbers to hold: a large service needs perhaps 100,000 ids per second globally, and 64 bits with 41
+bits of millisecond timestamp gives you 69.7 years of headroom because .
+</p><h3 id="the-options-625">The options</h3><p>
+Scheme Bits Sortable Coordination
+on hot path
+Verdict
+Database auto-
+increment
+64 Strictly Yes, one round
+trip and one row
+lock
+Fine to a few thousand per second and one writer. Single point
+of failure; sharding it means offsets and stride, which breaks
+the moment you add a shard
+Ticket server
+with range alloc‐
+ation
+64 Roughly No, once per
+block
+Node claims 1,000 ids at a time, so the ticket server sees
+throughput / 1,000. Simple and underrated. Cost: a crash
+burns the rest of the block, and ordering is only per node
+UUIDv4 128 No No Trivially correct, terrible as a clustered primary key
+UUIDv7 128 Roughly, 48-bit
+millisecond pre‐
+fix
+No The right default in 2026 if 128 bits is acceptable. RFC 9562,
+native in Postgres 18 and most drivers
+Snowflake 64 Roughly No, after ma‐
+chine-id assign‐
+ment
+The interview answer. 64 bits, no coordination per id, at the
+cost of a machine-id assignment problem and a clock depend‐
+ency
+The UUIDv4 problem is worth arithmetic because it is the most common real production mistake. Chapter 5
+covers B-tree page splits; the consequence here is that random keys write to a random leaf page per insert.
+Take a 200 GB primary-key index and a 64 GB buffer pool: the resident fraction is about 32 percent, so
+roughly 0.68 of every insert costs a random read before it can write, and at 5,000 inserts per second that is
+3,400 extra IOPS you did not budget for, plus a fill factor that settles near 70 percent from mid-page splits. A
+time-prefixed key keeps the right-most page hot: one page read per hundreds of inserts. Stored as a 36-
+character string instead of 16 bytes it is worse still, and in InnoDB every secondary index carries the primary
+key, so the multiplier compounds.
+</p><h3 id="snowflake-exactly-626">Snowflake, exactly</h3><p>
+64 bits: 1 unused sign bit, 41 bits of milliseconds since a custom epoch, 10 bits of machine id, 12 bits of
+sequence. Twitter&#x27;s epoch was 2010-11-04; pick your own launch date, because the epoch is what buys you the
+69.7 years — Unix-epoch milliseconds already consume 41 bits by 2039. Ten bits is 1,024 nodes. Twelve bits is
+4,096 ids per millisecond per node, which is 4.096 million per second per node and 4.19 billion per second
+632</p></section><section id="page-633"><small>Page 633</small><p>Chapter 24. Foundational Designs
+across 1,024 nodes. Against a requirement of 100,000 per second that is 40x headroom on a single node, so
+the bit split is nearly always right as-is; if you have more than 1,024 nodes, take bits from the sequence, not
+the timestamp.
+Service pod A
+Local chrony in slew
+only mode
+Service pod B
+Embedded id library
+Embedded id library
+Coordination store
+holding machine id
+leases
+Sharded database with
+time sorted primary key
+Alert on lease loss or
+clock regression
+Figure 24.3 — Snowflake, exactly
+The generator is a library in the process, not a service. A service would add a network round trip and a
+dependency to every insert, and the only thing it buys is centralised machine-id handling, which etcd already
+does. Machine ids come from a lease: the node takes a keyed lease on a free slot in 0 to 1023 with a TTL of,
+say, 30 seconds, renews it in the background, and refuses to generate if the renewal fails for longer than the
+TTL. The cheap alternative is a Kubernetes StatefulSet ordinal, which is stable by construction and requires no
+coordination at all — say this, because it is what most teams actually do. What you must never do is derive the
+machine id from the pod IP or a hash of the hostname: address reuse gives two live nodes the same id, and
+duplicate ids from a generator that promises uniqueness is a silent data-corruption incident, not an outage.
+from __future__ import annotations
+import threading
+import time
+class ClockMovedBackwards(RuntimeError):
+pass
+class Snowflake:
+EPOCH_MS= 1_700_000_000_000 # 2023-11-14T22:13:20Z, this system&#x27;s launch
+TS_BITS, NODE_BITS, SEQ_BITS= 41, 10, 12
+MAX_NODE= (1 &lt;&lt; NODE_BITS) - 1
+SEQ_MASK= (1 &lt;&lt; SEQ_BITS) - 1
+def __init__(self, node_id: int, tolerated_drift_ms: int = 5) -&gt; None:
+if not 0 &lt;= node_id &lt;= self.MAX_NODE:
+raise ValueError(f&quot;node_id must be 0..{self.MAX_NODE}&quot;)
+self._node= node_id
+self._tolerated= tolerated_drift_ms
+self._lock= threading.Lock()
+633</p></section><section id="page-634"><small>Page 634</small><p>Chapter 24. Foundational Designs
+self._last_ms= -1
+self._seq = 0
+@staticmethod
+def _now_ms() -&gt; int:
+return time.time_ns() // 1_000_000
+def next_id(self) -&gt; int:
+with self._lock:
+now = self._now_ms()
+if now &lt; self._last_ms:
+drift = self._last_ms- now
+if drift &gt; self._tolerated:
+# Refuse rather than risk a duplicate. Page someone.
+raise ClockMovedBackwards(f&quot;clock went back {drift} ms&quot;)
+while now &lt; self._last_ms:
+time.sleep(drift / 1000)
+now = self._now_ms()
+if now == self._last_ms:
+self._seq = (self._seq + 1) &amp; self.SEQ_MASK
+if self._seq == 0: # 4096 ids used in this millisecond
+while now &lt;= self._last_ms:
+now = self._now_ms()
+else:
+self._seq = 0
+self._last_ms= now
+elapsed= now- self.EPOCH_MS
+if elapsed &gt;= 1 &lt;&lt; self.TS_BITS:
+raise RuntimeError(&quot;epoch exhausted, widen the timestamp&quot;)
+return (
+(elapsed &lt;&lt; (self.NODE_BITS + self.SEQ_BITS))
+| (self._node &lt;&lt; self.SEQ_BITS)
+| self._seq
+)
+Three behaviours in that code are the whole interview. Sequence overflow spins until the next millisecond —
+the generator applies backpressure to the caller rather than reusing a sequence value, and 4,096 in a
+millisecond means the caller is asking for more than 4 million per second from one node, which is a capacity
+conversation, not a correctness one. An alternative is to borrow from the future by advancing _last_ms past
+wall-clock time, which keeps latency flat and is what several production forks do, at the cost of ids briefly
+claiming timestamps that have not happened. Clock regression under the tolerance is absorbed by waiting;
+above it, the generator refuses. That is correct: emitting an id after the clock has stepped back 200 ms can
+collide with an id already emitted. Configure the host with chrony in slew-only mode so NTP never steps the
+clock, and monitor the offset. Note also that _seq = 0 on every new millisecond biases the low bits toward
+zero, which matters if anything downstream shards on id % n; starting each millisecond at a random
+sequence fixes it.
+Interview probe. A VM is live-migrated and its clock jumps backwards 300 ms. What does your generator do?
+Strong answer. It raises and the process stops issuing ids until the clock catches up, roughly 300 ms later,
+surfacing as a short spike in write errors and a page. Refusing is the only safe option, because the alternative is
+duplicate primary keys that no downstream system will detect. If a 300 ms write outage is unacceptable, the
+escape hatch is a second machine-id slot that the node can lease to get a fresh sequence space, not a relaxed
+clock check. Red flag. Candidate says the clock never goes backwards because they run NTP, or takes max(now,
+last_ms) and issues the id anyway without reasoning about the sequence space.
+634</p></section><section id="page-635"><small>Page 635</small><p>Chapter 24. Foundational Designs
+Interview probe. Your ids are in the URL of every order confirmation. What did you leak? Strong answer. Cre‐
+ation time to the millisecond, and volume: two ids sampled an hour apart give an attacker your order rate and,
+over a week, your growth curve. A competitor scraping two ids per day gets your business metrics for free. If ids
+are externally visible, either use a random 128-bit id externally and keep the Snowflake id internal, or keep one id
+and encrypt it for display with a format-preserving permutation so the public form is unordered. Sortability and
+opacity are in direct conflict; you cannot have both in a single identifier. Red flag. Candidate presents time-sort‐
+able ids as a pure win and never mentions enumeration.
+</p><h3 id="trade-offs-627">Trade-offs</h3><p>
+Decision Chosen Gave up Choose otherwise when
+Scheme Snowflake, 64 bits A clock dependency and a machine-id lease
+to operate
+128 bits is fine, then UUIDv7 removes both
+problems for one line of code
+Deployment Library in process Centralised control over the algorithm and
+easy version rollout
+Many languages in the fleet, then a sidecar
+keeps one implementation
+Machine id etcd lease, or
+StatefulSet ordinal
+Setup complexity, or the requirement to run
+on Kubernetes
+Fixed small fleet, then static config in an en‐
+vironment variable is honest and correct
+Ordering Roughly time-sor‐
+ted
+Strict monotonicity across nodes; ids from
+different nodes in the same millisecond in‐
+terleave
+A ledger needs a total order, then use a
+single sequencer and accept its throughput
+ceiling
+Overflow Spin to the next
+millisecond
+Tail latency spikes under a burst above
+4,096 per millisecond
+Latency must stay flat, then borrow from the
+future
+External ex‐
+posure
+Separate opaque
+public id
+An extra column and a lookup Ids are internal only, then expose the
+Snowflake id directly
+</p><h3 id="follow-ups-they-ask-628">Follow-ups they ask</h3><p>
+•
+•
+•
+•
+•
+Why not just use the database&#x27;s auto-increment? One writer, and the id is not known until after the
+insert, so you cannot build the child rows or the outbox record in the same transaction without a round
+trip. Client-generated ids also make retries idempotent for free.
+How would you serialise a 64-bit id in JSON? As a string. JavaScript numbers lose precision above ,
+and a Snowflake id crosses that immediately.
+Can you get strictly increasing ids? Only per node, and only if you never move backwards on the clock.
+Across the cluster, no, without consensus per id. Say that plainly.
+What if you need more than 4,096 per millisecond on one node? Shard the machine-id space so one
+process holds several slots, or widen the sequence to 13 bits and halve the node count. Both are
+configuration, not redesign.
+How do you verify uniqueness in production? A unique constraint on the column is the real guarantee.
+Also alert on lease-renewal failures and on any node whose observed clock offset exceeds a few
+milliseconds, since those are the two ways duplicates become possible.
+</p><h3 id="s4-design-a-distributed-rate-limiter-as-a-service-629">S4. Design a distributed rate limiter as a service</h3><p>
+Asked at. API platforms and developer-facing products, payments, cloud infrastructure, any company with a
+gateway team · Very common
+635</p></section><section id="page-636"><small>Page 636</small><p>Chapter 24. Foundational Designs
+What they are really testing. Whether you can reason about shared mutable counters at high QPS without
+hand-waving, and whether you have a defensible answer for what the system does when the limiter&#x27;s own
+store is unreachable. Chapter 22 covers the single-node algorithms; nobody is testing whether you can code a
+token bucket. They are testing the distributed part and the failure part.
+</p><h3 id="requirements-630">Requirements</h3><p>
+Functional.
+1.
+2.
+3.
+4.
+5.
+Enforce limits on several dimensions independently: per user ID, per API key, per endpoint, per tenant or
+organisation, and per source IP at the edge. A single request is typically checked against 3 to 5 of these.
+When multiple rules match, all of them are enforced and the most restrictive one that trips is the one
+reported. Rules are not &quot;most specific wins&quot; — a per-key limit and a per-tenant limit both apply.
+Requests carry a cost. A cheap GET costs 1 token; a bulk export costs 50. The check is consume(key,
+cost), not increment(key).
+Reject with HTTP 429, Retry-After, and the RateLimit-* headers, and name the rule that tripped in an
+internal header for support.
+Rules are changed at runtime by an operator, no deploy, propagated in under 30 seconds. Rate limits are an
+incident-response tool; if changing one needs a release you will not use it during an incident.
+Non-functional. These are the numbers I would write on the board first, because two of them drive the whole
+design.
+•
+Added latency. p50 under 0.5 ms, p99 under 2 ms. On a 100 ms p99 API budget, the limiter may spend
+2%.
+•
+Accuracy is a requirement, not an implementation detail. State it per class of limit, because the answer
+differs.
+•
+•
+Availability 99.99% or fail open. The limiter is in the path of every request, so the composed availability
+of the API is bounded above by the limiter&#x27;s. A limiter at 99.9% caps a perfectly healthy API at 99.9% — 43
+minutes of downtime a month that you caused with a safety feature.
+Scale. 1M requests per second at peak, 330k average at a 3x peak-to-average ratio, 2M distinct API keys
+active in any two-minute stretch.
+Limit class Example Accuracy tol‐
+erance
+Consequence of over‐
+shoot
+Mechanism
+Abuse and DoS
+protection
+100 req/min per IP ±20% Slightly more junk traffic Local buckets, loose sync
+Fairness and capa‐
+city
+1000 req/min per tenant ±5% One tenant crowds others Local plus global with
+leases
+Billing quota 10,000 calls/month on
+the paid tier
+±0.1% Revenue given away, con‐
+tract breach
+Central atomic counter, no
+local slack
+Third-party pass-
+through
+30 SMS/s allowed by the
+provider
+0% over Provider bans your account Central counter, fail closed
+Out of scope. Volumetric L3 and L4 DDoS (that is a scrubbing layer upstream), WAF rules, quota invoicing
+and metering reconciliation, and concurrency limits (max in-flight requests) which are a different primitive. I
+would confirm with the interviewer that they want request-rate limits and not concurrency limits, because
+candidates routinely design the wrong one.
+636</p></section><section id="page-637"><small>Page 637</small><p>Chapter 24. Foundational Designs
+</p><h3 id="scale-estimates-631">Scale estimates</h3><p>
+Every number below carries its assumption. A single Redis instance is single-threaded; it serves roughly 80–
+100k trivial commands per second per core, and a small Lua script costs 15–25 μs of CPU, so I budget 50k
+script evaluations per second per shard and treat anything above that as needing a shard.
+Quantity Arithmetic Result
+Peak request rate given 1M req/s
+Rules checked per request key, user, endpoint, tenant 4
+Naive: one round trip per rule 1M × 4 4M ops/s → 80 shards
+Batched: one script, 4 keys, one slot 1M × 1 1M ops/s → 20 shards
+With local leases, block size 25 1M ÷ 25 40k ops/s → 2 shards, run 6
+Active key cardinality 2M subjects × 4 rules 8M keys
+Memory 8M × 150 B hash plus key name 1.2 GB, 60 MB per shard at
+20
+Sliding window log instead of counters 100 timestamps × 16 B × 8M keys 12.8 GB — 10x worse
+Latency added, out-of-process limiter 0.3 ms hop plus 0.3 ms Redis, p99 1.0 plus
+p50 0.6 ms, p99 2.2 ms
+1.2
+Latency added, in-process with sidecar Redis
+proxy
+one Redis round trip p50 0.3 ms, p99 1.2 ms
+Two conclusions fall out of that table and they are the spine of the answer. First, the 80-shard line is what &quot;the
+limiter must not become the bottleneck&quot; means concretely: a naive implementation needs a Redis fleet
+comparable in size to the service it is protecting, at which point the limiter has its own capacity problem, its
+own on-call rotation and its own outages. Batching the rules into one script and then adding local leases takes
+it from 80 shards to 2. Second, the difference between a 2.2 ms p99 and a 1.2 ms p99 is an entire extra
+network hop, and that is the argument for running the check inside the gateway process rather than as a
+separate service.
+Rule of thumb. If the rate limiter needs more than about 5% of the fleet it protects, you have designed it wrong.
+The check should be cheaper than the work it is guarding.
+</p><h3 id="api-632">API</h3><p>
+The limiter exposes one hot call and a config plane. I would model the hot call on Envoy&#x27;s rate limit service,
+because it is the interface every gateway already speaks and reusing it is free.
+POST /v1/check
+{
+&quot;descriptors&quot;: [
+{&quot;entries&quot;: [{&quot;k&quot;: &quot;api_key&quot;, &quot;v&quot;: &quot;ak_918&quot;}, {&quot;k&quot;: &quot;endpoint&quot;, &quot;v&quot;: &quot;POST /v1/charges&quot;}]},
+{&quot;entries&quot;: [{&quot;k&quot;: &quot;tenant&quot;, &quot;v&quot;: &quot;t_44&quot;}]}
+],
+&quot;cost&quot;: 1
+}
+200 {&quot;allowed&quot;: true, &quot;matched&quot;: null, &quot;remaining&quot;: 873, &quot;reset_ms&quot;: 41200}
+200 {&quot;allowed&quot;: false, &quot;matched&quot;: &quot;r_tenant_burst&quot;, &quot;remaining&quot;: 0, &quot;retry_after_ms&quot;: 2400}
+637</p></section><section id="page-638"><small>Page 638</small><p>Chapter 24. Foundational Designs
+The check returns 200 with allowed: false rather than 429; translating to 429 is the gateway&#x27;s job, because
+the gateway is the thing that knows whether this caller is on an allowlist or in a shadow-mode rollout. Config
+plane: PUT /v1/rules/{id} and GET /v1/rules?subject=, plus POST /v1/rules/{id}/shadow to evaluate a
+rule and emit metrics without enforcing — that endpoint is what makes limit changes safe, and mentioning it
+reads as operational experience.
+</p><h3 id="data-model-633">Data model</h3><p>
+Rule store. (rule_id, scope, subject_pattern, endpoint_pattern, limit, window_ms, algorithm,
+priority, enforce_mode). This is small — 10k rules at 300 bytes is 3 MB — so it is not sharded. It lives in
+Postgres as the source of truth and is pushed as a compiled snapshot to every gateway and limiter node, which
+hold it in memory and match against it with no network call. Partition key: none; full replication is correct at
+this size.
+Counter store. Redis Cluster. Key shape:
+rl:{ak_918}:r_key_burst # token bucket hash: tokens, ts
+rl:{ak_918}:r_month:2026-09 # billing quota counter
+The partition key is the subject — the API key or tenant — placed inside hash-tag braces. Redis Cluster hashes
+only what is between the braces, so every rule for one subject lands on one slot, which is what lets a single Lua
+script check all four rules in one round trip. The cost of that choice is that the subject becomes a hot key when
+one tenant dominates, which is a deep dive below. The alternative, hashing on subject + rule_id, spreads
+load perfectly and costs you four round trips or a cross-slot pipeline that Redis Cluster will not accept inside a
+script.
+</p><h3 id="high-level-design-634">High-level design</h3><p>
+Start with the simplest thing that works. Each gateway node keeps an in-process token bucket per key. Zero
+added latency, no new dependency. It breaks the moment you have more than one gateway node: with 20
+nodes and a 100 req/min limit, a caller spread across the fleet by a round-robin load balancer gets 2000 req/
+min, 20x the intended limit. And the effective limit changes every time you autoscale, which means the
+number in your API docs is a lie. So the counter must be shared.
+638</p></section><section id="page-639"><small>Page 639</small><p>Chapter 24. Foundational Designs
+Client
+Edge with coarse IP
+limits
+Rule control plane
+API gateway node
+Local lease cache in
+process
+Backend services
+Limiter library or
+sidecar
+Redis Cluster shards Usage metrics pipeline
+Figure 24.4 — High-level design
+One allowed request. The gateway authenticates the caller, extracts the descriptors, and matches them
+against the in-memory rule snapshot, producing four (key, limit, window) triples. It checks its local lease
+cache: if it holds unspent tokens for all four keys it decrements them and forwards to the backend, having
+added about 5 μs. If any lease is empty it calls the limiter, which runs one EVALSHA against the shard owning
+{ak_918}, gets back four verdicts and a new block of tokens, and returns. Total added p99: 1.2 ms.
+One rejected request. The script finds the tenant bucket empty, computes the time until one token refills, and
+returns allowed=0, retry_ms=2400. The gateway emits 429 with Retry-After: 3 and the RateLimit-*
+headers, records the rule ID on the access log line, and never touches the backend.
+The algorithms, revisited only far enough to justify the choice:
+Algorithm State per key Burst behaviour Distributed cost Accuracy
+Fixed window
+counter
+1 int Allows 2x the limit
+across a boundary
+1 INCR — cheapest Poor at boundaries
+Sliding window
+log
+N timestamps Exact Sorted set, O(log n)
+plus 16 B per event
+Exact, 10x memory
+Sliding window
+counter
+2 ints Smooth, small over‐
+count
+1 script ~0.003% wrong decisions on Cloud‐
+flare&#x27;s traffic as published in 2017
+Token bucket 2 fields, tokens
+and ts
+Configurable burst 1 script Exact given one clock
+GCRA or leaky
+bucket
+1 timestamp Perfectly smooth, no
+burst
+1 script, smallest state Exact, harsher on clients
+639</p></section><section id="page-640"><small>Page 640</small><p>Chapter 24. Foundational Designs
+I default to token bucket for request limits because burst capacity is a product requirement — clients retry in
+bursts and a smooth limiter feels broken — and to fixed window counters for billing quotas, because a calen‐
+dar month is genuinely a fixed window. Where a sliding window is wanted, the counter approximation
+estimates the count as
+with the window and the elapsed time in the current window. Worked: s, limit 100, at s with
+80 in the previous window and 30 so far, the estimate is , so allow. It is wrong when the pre‐
+vious window&#x27;s traffic was bunched at one end, and the error is bounded by the previous count — for a 100-
+per-minute limit that is at most 100 requests of slack, which is inside the ±5% tolerance for a fairness limit
+and outside the ±0.1% tolerance for a billing quota.
+</p><h3 id="deep-dives-635">Deep dives</h3><p>
+</p><h3 id="atomic-check-and-increment-with-the-bucket-in-lua-636">Atomic check and increment, with the bucket in Lua</h3><p>
+The naive implementation reads the counter, compares it to the limit, and writes it back. With 20 gateway
+nodes that is a lost-update race: 20 nodes all read tokens=1, all decide to allow, all write tokens=0, and 20
+requests pass a limit of 1. WATCH/ MULTI fixes correctness but converts contention into retries, and under a hot
+key the retry rate rises with concurrency until the key livelocks — exactly the wrong failure shape. INCR is
+atomic but cannot express &quot;increment only if under the limit&quot;, so you either increment first and refund on
+rejection (leaky, because a crash between the two leaks a token permanently) or accept overshoot.
+The answer is to move the decision to the data: one Lua script, executed atomically on the shard, single-
+threaded, no retries.
+-- KEYS[1] = rl:{ak_918}:r_key_burst
+-- ARGV = capacity, refill_per_sec, now_ms, cost, ttl_ms
+local cap, rate = tonumber(ARGV[1]), tonumber(ARGV[2])
+local now, cost, ttl = tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
+local st = redis.call(&#x27;HMGET&#x27;, KEYS[1], &#x27;tokens&#x27;, &#x27;ts&#x27;)
+local tokens, ts = tonumber(st[1]), tonumber(st[2])
+if tokens == nil then tokens, ts = cap, now end
+tokens = math.min(cap, tokens + math.max(0, now- ts) * rate / 1000.0)
+local allowed, retry_ms= 0, 0
+if tokens &gt;= cost then
+tokens = tokens- cost
+allowed = 1
+else
+end
+retry_ms= math.ceil((cost- tokens) * 1000.0 / rate)
+redis.call(&#x27;HSET&#x27;, KEYS[1], &#x27;tokens&#x27;, tokens, &#x27;ts&#x27;, now)
+redis.call(&#x27;PEXPIRE&#x27;, KEYS[1], ttl)
+return {allowed, math.floor(tokens), retry_ms}
+Four details are what the interviewer is listening for.
+Expiry. ttl_ms is the time for an empty bucket to refill to capacity, seconds, plus a small slack. At
+that point a missing key and a full key are indistinguishable, so expiring is free. Expiring earlier is a
+correctness bug — it silently resets a drained bucket and lets a burst through. Expiring later, or never, is the
+memory leak that takes the limiter down two weeks after launch: without PEXPIRE the key count grows with
+the number of API keys ever seen rather than the number active now, and the 1.2 GB in the table above
+640</p></section><section id="page-641"><small>Page 641</small><p>Chapter 24. Foundational Designs
+becomes unbounded. PEXPIRE on every call is deliberate — it makes the working set self-trimming and makes
+the memory estimate a function of active traffic.
+Time comes from the caller. Reading TIME inside the script works under Redis&#x27;s effect-based replication but
+binds you to the shard&#x27;s clock. Passing now_ms from the gateway means clock skew across gateway nodes,
+bounded to roughly 10 ms by NTP, appears as bucket jitter. At a 60-second window that is 0.02% error and
+irrelevant; at a 100 ms window it is 10% and you must use the shard clock instead.
+One script, four keys. All four rule keys share the {subject} hash tag, so a single EVALSHA with KEYS[1..4]
+is legal in Redis Cluster and turns four round trips into one. The script must evaluate all four and only commit
+the decrements if all four allow — otherwise a request rejected by the tenant rule has already spent a token
+from the per-key bucket, and a heavily throttled tenant slowly starves its own individual keys.
+EVALSHA, not EVAL. Shipping the script body on every call adds roughly 700 bytes per request; at 1M req/s
+that is 700 MB/s of pointless network. Cache the SHA, fall back to SCRIPT LOAD on NOSCRIPT.
+Interview probe. Your Redis primary fails over mid-window. What happens to the counters? Strong answer. Re‐
+dis replication is asynchronous, so the promoted replica can be tens of milliseconds behind and a subject can get
+a partial refund of tokens equal to the replication lag times the arrival rate — at 5k req/s for that key and 40 ms
+lag, about 200 extra requests. For abuse and fairness limits I accept it and say so. For a billing quota I do not run
+the quota counter on an asynchronously replicated cache at all: I keep the authoritative count in the transactional
+store, use Redis only as a fast pre-check with a safety margin, and reconcile. Red flag. Candidate claims Redis
+Sentinel or Cluster failover is lossless, or proposes WATCH/ MULTI on the hottest key in the system without
+mentioning retries.
+</p><h3 id="failure-behaviour-fail-open-fail-closed-or-fail-local-637">Failure behaviour: fail open, fail closed, or fail local</h3><p>
+This is the best follow-up in the problem and the one that separates levels. The question is what the gateway
+does when the limiter store times out, and the answer is not a single policy — it depends on what the limit is
+for.
+Fail open means the limiter&#x27;s unavailability costs you nothing in availability and everything in protection. Fail
+closed means a Redis blip becomes a full outage: the limiter, a feature added for reliability, becomes the largest
+single point of failure in the stack. Neither is right globally, so the rule attaches to the rule.
+Limit purpose Store unreachable Reasoning
+IP and abuse
+protection
+Fail local, then open Attack traffic is high-volume, so even a loose per-node bucket at limit/N
+catches most of it; blocking all users to stop some bots is a bad trade
+Tenant fairness Fail local at last known share Nodes already hold recent lease sizes; degrade to those and accept ±30%
+Billing quota Fail closed on the paid overage
+path, open on the free path
+Admitting unmetered paid usage gives away revenue and is unrecoverable
+— you cannot bill retroactively for calls you did not record
+Third-party
+pass-through
+Fail closed The provider&#x27;s cap is contractual; exceeding it gets your account
+suspended, which is worse than a 503
+The mechanics: the limiter client gets a hard 5 ms timeout, a circuit breaker, and a per-rule on_error field
+with values allow, deny, local. Failure is per-shard, not global — if 1 of 20 shards is down, only the 5% of
+subjects hashing to it degrade, and failing open globally because one shard is sick multiplies your blast radius
+twentyfold. Every degraded decision increments a counter tagged with the rule and the mode, and the alert
+fires on that counter, not on Redis health, because the degraded-decision rate is the thing that actually matters
+to the business.
+641</p></section><section id="page-642"><small>Page 642</small><p>Chapter 24. Foundational Designs
+Interview probe. Redis is up but its p99 has gone to 40 ms. What now? Strong answer. Slow is worse than
+down. The 5 ms timeout converts it to the fail-open-or-local path immediately, and the circuit breaker stops
+sending traffic after the error ratio crosses the threshold so the limiter stops adding 5 ms to every request. Without
+a timeout, a slow limiter consumes the gateway&#x27;s connection pool and takes down the API by exhausting threads,
+which is how most rate limiter incidents actually happen.
+</p><h3 id="local-plus-global-leases-and-the-accuracy-you-sell-638">Local plus global: leases, and the accuracy you sell</h3><p>
+Central checks on every request cost 20 shards and a network round trip. The optimisation is to let each node
+hold a lease: a block of tokens fetched in one script call and spent locally at memory speed. With , the
+1M ops/s from the table drops to 40k ops/s, and 20 shards become 2.
+What you sell is precision, and the amount is calculable. With nodes each holding up to unspent
+tokens, plus the tokens spent since the last reconciliation, the worst-case overshoot of a limit per window is
+bounded by . Concretely: 200 gateway nodes with can overshoot by 4,800 requests. Against a
+limit of 100,000 per minute that is 4.8%, inside the fairness tolerance. Against a limit of 1,000 per minute it is
+480%, which is not a rate limiter. So the block size is derived, not chosen:
+for tolerance . At , $L = 100{,}000$, : . At $L = 1{,}000$: , meaning every re‐
+quest goes central, which is the correct answer — low limits are cheap to enforce centrally because low limits
+mean low traffic. The rule &quot;distribute locally only when &quot; makes the hybrid self-tuning, and the node
+count comes from service discovery so autoscaling does not silently change the effective limit.
+Leases are also returned. A node reconciles every 100 ms or when its block is exhausted, whichever comes
+first, handing back unspent tokens; a node that dies holds its lease until it expires, and the lease TTL should be
+a small multiple of the reconciliation interval so a crash costs at most tokens of the window. The alternative
+design — every node counts locally and broadcasts its count every — sounds simpler but its overshoot is
+arrival rate times , which at 1M req/s and ms is 200,000 requests. That is fine for a coarse abuse
+limit and useless for anything else.
+In practice. Stripe published a Redis-backed token bucket approach in 2017 and Envoy ships a reference rate‐
+limit service backed by memcached; both are central-check designs, and both are usually deployed with the
+central check plus a much looser local guard in the proxy. The two-layer answer is the industry norm, not a clever
+optimisation.
+</p><h3 id="hot-keys-when-one-tenant-dominates-639">Hot keys when one tenant dominates</h3><p>
+Traffic is never uniform. If one tenant is 40% of 1M req/s, the shard owning {t_44} sees 400k script evalu‐
+ations per second against its 50k ceiling — an 8x overload on one single-threaded process, while 19 shards
+idle. Resharding does not help: the unit of load is one key, and one key cannot span shards.
+Three fixes, in the order I would apply them.
+1.
+2.
+Leases, sized for the whale. A tenant at 400k req/s necessarily has a large limit, so is
+large, and the central op rate collapses. At $L = 30$M/min and with is large, , $b = 7{,}500$,
+which turns 400k ops/s into 53 ops/s. Hot keys are usually solved by the same mechanism that solves
+throughput, and saying that is a strong moment.
+Sub-counter sharding. Split the counter into keys rl:{t_44#3}:r_tenant each carrying , with each
+node picking its sub-counter by hashing its node ID. raises the ceiling to 800k ops/s. The cost is that
+traffic across sub-counters is uneven: if the busiest sub-counter runs 1.5x the mean, it exhausts its share
+while others hold tokens, and the effective limit is about . Mitigate by letting a node that finds its sub-
+642</p></section><section id="page-643"><small>Page 643</small><p>Chapter 24. Foundational Designs
+counter empty steal from one other sub-counter chosen at random — two probes instead of one, which
+recovers most of the loss.
+3.
+Isolate the whale. Detect top-K subjects by op rate and route them to a dedicated Redis shard or, for the
+largest few, a dedicated instance. This is a capacity fix, not an accuracy fix, and it also protects the other
+99.9% of tenants from a whale&#x27;s traffic spike — the blast radius argument.
+The same hot key also breaks your observability: per-key usage metrics at 400k/s cannot be emitted per
+request. Aggregate in-process and flush counters every second.
+</p><h3 id="where-the-limiter-runs-640">Where the limiter runs</h3><p>
+Placement Added latency Protects Trade-off
+Edge or CDN 0, already there Origin bandwidth and
+volumetric abuse
+Only sees IP and path, no authenticated identity,
+and counters are per-POP so limits are per-POP
+API gateway or ser‐
+vice mesh sidecar
+0.3–1.2 ms Everything behind the
+gateway, uniformly
+One more thing in the hot path; gateway team owns
+availability of a feature product teams configure
+In-process library 5 μs local, plus Re‐
+dis on lease refill
+Only the service that links
+it
+Version skew across services, and every language
+needs a client
+Standalone limiter
+service
+0.6–2.2 ms Everything, and non-
+HTTP callers too
+An extra hop and an extra fleet to run for no
+accuracy gain
+The default answer is the gateway, with coarse IP limits at the edge in front of it and an in-process library for
+internal service-to-service limits. The standalone service is worth it only when several gateways and non-HTTP
+entry points must share one budget; otherwise it buys an extra hop.
+</p><h3 id="response-contract-and-client-behaviour-641">Response contract and client behaviour</h3><p>
+Return 429 — not 503, which tells clients to retry immediately and tells your own dashboards you had an
+outage. Emit Retry-After: 3 in seconds, plus the draft-standard headers RateLimit-Limit, RateLimit-Re‐
+maining, RateLimit-Reset and RateLimit-Policy so a well-written client can pace itself before being
+rejected. Publishing remaining quota is what turns a limiter from a punishment into an API.
+The failure mode here is synchronised retry. If 10,000 clients are rejected in the same second and all told
+Retry-After: 30, then at you receive 10,000 simultaneous requests — a thundering herd you sched‐
+uled yourself. Fix it in two places: jitter the value you send, using a random draw in $[r, 1.5r]$, and require
+clients to apply full-jitter exponential backoff on top. Publish that in the SDK, because you cannot rely on
+third-party clients: expect naive clients to retry in a tight loop, so the limiter must reject cheaply, with the
+check happening before authentication for IP-scoped rules and with rejections short-circuited at the gateway
+rather than logged synchronously.
+</p><h3 id="multi-region-limits-642">Multi-region limits</h3><p>
+A global limit across regions is expensive for one arithmetic reason: a cross-region round trip is 60–150 ms
+against 0.3 ms in-region. Consulting a single global counter turns a 2 ms latency budget into a 150 ms one —
+a 75x increase, larger than the entire request budget. Consensus over regions is worse. So a truly global,
+strongly consistent limit is available only if you are willing to pay tens of milliseconds per request, and the
+honest answer is that almost nobody is.
+The options, in the order I would offer them: partition the limit by region in proportion to observed traffic
+share (60/40 for two regions), and rebalance every few minutes from a control plane — cheap, and the failure
+643</p></section><section id="page-644"><small>Page 644</small><p>Chapter 24. Foundational Designs
+mode is that a traffic shift leaves one region throttling while the other has spare budget, until rebalancing
+catches up. Or pin each tenant to a home region for limiting purposes, so its counter is always local and only
+cross-region failover traffic is imprecise. Or enforce region-local limits and detect global excess asynchronously,
+revoking the key minutes later — appropriate for abuse, not for quotas. CRDT or active-active counters
+converge, but convergence is not the property you need: the overshoot is still replication lag times arrival rate,
+so they buy availability, not accuracy.
+For billing quotas across regions, the answer that actually ships is a hard local limit per region summing to
+slightly less than the global quota, plus a nightly reconciliation against the metering ledger. You give up
+exactness in the hour and keep it in the month.
+</p><h3 id="failure-modes-and-bottlenecks-643">Failure modes and bottlenecks</h3><p>
+•
+•
+•
+•
+•
+First to break: the hot key, at roughly 50k ops/s for one subject, long before the cluster is loaded. Lease
+sizing and sub-counters, above.
+Second: memory, if PEXPIRE is missing or the TTL exceeds the window. Watch key count, not bytes; bytes
+look fine until they do not.
+Third: the gateway&#x27;s connection pool when Redis slows down. Timeout plus circuit breaker plus bounded
+pool with load shedding.
+A bad rule push. A typo turning 10,000/min into 10/min rejects a tenant&#x27;s whole traffic in 30 seconds.
+Mitigate with shadow mode, a staged rollout by percentage of nodes, and an automatic rollback triggered
+by the 429 rate.
+Cascading retry amplification. Rejections cause retries which cause more rejections. Backoff in the SDK
+plus a rejection response cheap enough that the retry storm costs almost nothing.
+</p><h3 id="trade-offs-644">Trade-offs</h3><p>
+Decision Chose Gave up Choose otherwise when
+Algorithm Token bucket, fixed window for
+quotas
+Perfect smoothing of GCRA Downstream cannot absorb any burst
+Counter
+state
+Central Redis Cluster with Lua A dependency-free design Limits are tiny and single-node traffic suffices
+Local leases Yes, block sized from tolerance Exactness, bounded by Billing quotas, where
+Partition
+key
+Subject in a hash tag Even shard load, hot keys
+appear
+Subjects are uniform and rules are numerous
+Failure
+policy
+Per-rule: open, closed, or local A single simple policy Everything you limit is a hard external cap
+Placement Gateway, edge for IP Per-service tuning Only one service needs limiting
+Multi-region Per-region shares A true global limit A regulator or partner contract demands a hard
+global cap
+</p><h3 id="follow-ups-they-ask-645">Follow-ups they ask</h3><p>
+•
+How do you rate-limit an unauthenticated endpoint like login? By IP plus a coarse global limit, accept‐
+ing that NAT and mobile carriers put thousands of users behind one IP. Add a per-account failed-attempt
+counter so credential stuffing is caught by identity rather than by address, and keep the IP limit loose
+enough not to lock out an office.
+644</p></section><section id="page-645"><small>Page 645</small><p>•
+•
+•
+•
+Chapter 24. Foundational Designs
+A customer says they were throttled but their dashboard shows 800 of 1000 used. Almost always
+lease slack or the sliding window approximation. This is why you log the matched rule ID and the observed
+count on every rejection: without it the question is unanswerable, and answering it is 90% of operating a
+limiter.
+Can you give a tenant a burst allowance without raising the sustained rate? That is exactly what token
+bucket capacity is: set capacity to 3x the per-second refill so a client may burst 3 seconds&#x27; worth, then is
+held to the sustained rate.
+How would you migrate an existing fleet onto this? Shadow mode first: evaluate every rule, emit the
+verdict as a metric and a response header, enforce nothing. Compare predicted 429 rates against real traffic
+for a week, fix the rules that would have broken a major customer, then enforce per tenant starting with
+internal ones.
+Mid, senior, staff calibration. Mid level is expected to reach a shared Redis counter with an atomic opera‐
+tion. Senior is expected to produce the ops-per-second arithmetic, the latency budget, and a per-rule failure
+policy unprompted. Staff is expected to argue about which limits should exist at all — that a fairness limit
+and a billing quota are different products with different accuracy requirements — and to talk about the
+rule rollout process as part of the design.
+</p><h3 id="s5-design-a-distributed-key-value-store-646">S5. Design a distributed key-value store</h3><p>
+Asked at. Cloud and storage infrastructure teams · database companies · large-scale platform teams · well-
+funded infrastructure startups · Common
+What they are really testing. Whether you can assemble the primitives from Part I — consistent hashing, rep‐
+lication, quorums, gossip, LSM storage — into one coherent system and then reason about what each knob
+costs. This is the design where nobody is impressed by the diagram. The score comes from the partition and
+node-replacement discussion.
+</p><h3 id="requirements-647">Requirements</h3><p>
+Functional.
+1.
+2.
+3.
+4.
+5.
+get(key), put(key, value), delete(key) on opaque byte values.
+conditional_put(key, value, expected_version) — compare-and-set, including &quot;put only if absent&quot;.
+Per-request consistency level chosen by the caller, from ONE, QUORUM, ALL.
+Optional per-item TTL.
+Online capacity change: add or remove nodes without downtime and without a read-only window.
+Non-functional.
+•
+Availability: 99.99% for get and put at QUORUM, measured per request. That is 52 minutes of budget per
+•
+•
+•
+•
+year.
+Latency: p99 5 ms server-side for get at QUORUM, p99 10 ms for put at QUORUM, on 1 KB values.
+Durability: no acknowledged write lost to a single-node or single-zone failure. N = 3 replicas, one per
+availability zone, commit log fsynced in batches of at most 10 ms.
+Consistency: eventual by default, with a strict quorum available per request. Not linearizable except
+through conditional_put.
+Scale target: 100 TB of logical data, 1 million QPS peak at 80% reads, single region.
+645</p></section><section id="page-646"><small>Page 646</small><p>Chapter 24. Foundational Designs
+Out of scope. Multi-region replication, transactions across keys, range scans and ordered iteration, and query
+languages. I would confirm the single-region assumption first, because multi-region changes the conflict story
+completely and is worth its own 15 minutes.
+</p><h3 id="scale-estimates-648">Scale estimates</h3><p>
+Assumptions: 100 TB logical, average value 1 KB with 64-byte keys, 1M QPS split 800k reads and 200k writes,
+8 TB NVMe per node filled to 60% so compaction has room, leveled compaction with space amplification 1.3
+and write amplification 10.
+Quantity Arithmetic Result
+Stored bytes 100 TB × 3 replicas × 1.3 space amp 390 TB
+Node count 390 TB ÷ 4.8 TB usable per node 82, round to 84 for 28 per zone
+Replica operations 800k × R2 + 200k × N3 2.2M/s, 26.2k per node
+Ingest per node 200k × 1 KB × 3 ÷ 84 7.1 MB/s
+Device write per node 7.1 MB/s × 10 write amp 71 MB/s, 5% of a 1.5 GB/s NVMe
+Network per node 1.6 GB/s read plus 600 MB/s write, ÷ 84 26 MB/s, 0.2 Gbps of a 25 GbE NIC
+Data per node 300 TB ÷ 84 3.57 TB, the rebuild unit
+Tokens 84 nodes × 256 virtual nodes 21,504 ranges of 4.65 GB each
+The binding constraint is disk capacity, not QPS: 84 nodes at 26k ops/s each is unremarkable for NVMe, while
+dropping to 8 TB-per-node without headroom would put compaction into permanent backlog. Say that out
+loud. Candidates who size only on QPS end up with 20 nodes and no explanation for why p99 collapses.
+</p><h3 id="api-649">API</h3><p>
+get(key: bytes, consistency: ONE|QUORUM|ALL)
+-&gt; {value: bytes, version: uint64, found: bool}
+put(key: bytes, value: bytes, consistency: ONE|QUORUM|ALL, ttl_s: int?)
+-&gt; {version: uint64}
+delete(key: bytes, consistency: ONE|QUORUM|ALL)
+-&gt; {version: uint64} # writes a tombstone, not a removal
+conditional_put(key: bytes, value: bytes, expected_version: uint64|ABSENT)
+-&gt; {version: uint64} | CAS_MISMATCH # always linearizable, always QUORUM
+version is a hybrid logical clock timestamp assigned by the coordinator: 48 bits of physical microseconds plus
+a 16-bit logical counter and the node id as a tiebreaker. Returning it to the client is what makes condition‐
+al_put usable without exposing vector clocks.
+</p><h3 id="data-model-650">Data model</h3><p>
+One flat item space. The partition key is the user key itself, hashed with MurmurHash3 into a 64-bit token
+space; there is no separate sort key, which is exactly why range scans are out of scope. On disk each row is key
+-&gt; (value, version, ttl_expiry, tombstone_flag). The tombstone flag matters: deletes must be recorded
+as writes, because a replica that missed the delete would otherwise resurrect the value during read repair.
+646</p></section><section id="page-647"><small>Page 647</small><p>Chapter 24. Foundational Designs
+</p><h3 id="high-level-design-651">High-level design</h3><p>
+Start with the simplest thing that works: one process, one LSM store on local disk, clients talking to it directly.
+That serves 1 million QPS if the working set fits in page cache, and it dies with the machine and caps at one
+disk. Two things force the step up: 100 TB does not fit on one node, and 99.99% availability does not survive
+one node&#x27;s kernel panic. So partition for capacity and replicate for availability, and nothing else in the design is
+optional.
+Every node is identical — there is no leader, no config service, no separate router tier. A client sends the
+request to any node, which becomes the coordinator for that request. The coordinator hashes the key, looks
+up the N = 3 owners in its local copy of the token map, and fans out.
+Gossip state and token
+map
+Commit log then memtable
+then SSTables
+Replica in zone 1
+Read repair and anti
+entropy
+Client SDK with cached
+token map Coordinator node
+Replica in zone 2
+Replica in zone 3
+Hint log for a down
+replica
+Figure 24.5 — S5. Design a distributed key-value store
+One write at QUORUM: the coordinator assigns a version, sends the mutation to all three replicas, and returns
+success as soon as two acknowledge. The third continues in the background. One read at QUORUM: the coordin‐
+ator asks the two replicas its latency snitch scores fastest for a digest, and if the digests agree returns the value
+from one of them; if they disagree it fetches full values, returns the highest version, and pushes that version to
+the stale replica before responding.
+The client SDK caches the token map and talks directly to a replica, saving one hop. That is a 0.3 ms saving
+out of 1.4 ms — worth having, and worth saying that a load balancer in front instead costs you that hop plus a
+hot-coordinator risk.
+Tunable consistency and what it costs. With N = 3, a strict quorum requires $R + W &gt; N$, so the read set
+and write set overlap in at least $R + W - N$ replicas. Taking R = 2 and W = 2 gives $4 &gt; 3$ and an overlap
+of one node, which is enough: whichever replica is in both sets holds the latest acknowledged write, and the
+coordinator picks the highest version. R = 1 with W = 3 also satisfies the inequality and gives cheap reads at
+the price of a write that fails whenever any replica is down. R = 1 with W = 1 gives and therefore no
+guarantee at all.
+Measured against a single-replica service time of p50 0.4 ms and p99 3 ms, plus 0.15 ms intra-zone and 0.6 ms
+cross-zone round trips:
+647</p></section><section id="page-648"><small>Page 648</small><p>Chapter 24. Foundational Designs
+Setting Waits for p50 p99 Fails when Guarantee
+ONE read fastest of 3 0.6 ms 3.2 ms all 3 down may be stale by the repair lag
+QUORUM read, W = 2 2nd of 3 1.4 ms 5 ms 2 down reads latest acked write
+ALL read slowest of 3 2.4 ms 11 ms 1 down same as quorum, worse tails
+QUORUM write 2nd of 3 1.6 ms 6 ms 2 down overlaps quorum reads
+conditional_put Paxos round 6 ms 22 ms quorum lost linearizable single key
+ALL is the trap. Its p99 is the single-replica p99.7, because with three independent replicas the chance that at
+least one is above its own p99 is . It buys no extra correctness over QUORUM and gives up availab‐
+ility. Offer it for one-off consistency checks and steer callers away from it.
+Interview probe. Your write returned success at W equals 2. A client immediately reads at R equals 2 and gets
+the old value. Is that a bug? Strong answer. Only if the two read replicas are both outside the write set, which $R
++ W &gt; N$ makes impossible for an acknowledged write — so no, unless the read raced an in-flight write, or a
+sloppy quorum satisfied W with a hint rather than a home replica. That second case is real and it is why hints must
+not count towards the consistency level. Red flag. Candidate says quorum reads and writes make the store lin‐
+earizable. They do not. A write that reached one replica and then had its coordinator crash is neither committed
+nor aborted, and two consecutive quorum reads can see it appear, then disappear. Fixing that needs blocking
+read repair on every read, or consensus per key.
+</p><h3 id="deep-dives-652">Deep dives</h3><p>
+</p><h3 id="deep-dive-1-the-write-path-end-to-end-653">Deep dive 1. The write path, end to end</h3><p>
+The coordinator receives put(k, v). It assigns an HLC version, computes token = hash(k), and reads the
+token map for the three owners. It rejects the request immediately with a load-shedding error if fewer than W
+owners are marked up — better a fast error than a 10-second timeout, and Chapter 14&#x27;s backpressure
+argument applies unchanged.
+It then sends the mutation to all three replicas, not just W of them. Sending to two and holding the third back
+would save 200 MB/s of network and cost you convergence: the third replica would only learn the value from
+anti-entropy, days later.
+At each replica the local path is fixed by the storage engine choice.
+648</p></section><section id="page-649"><small>Page 649</small><p>Chapter 24. Foundational Designs
+Mutation arrives at
+replica
+Append to commit log
+Insert into in memory
+memtable
+Acknowledge to
+coordinator
+Flush full memtable to
+immutable SSTable
+Leveled compaction
+Levels L0 through L4 on
+NVMe
+Figure 24.6 — S5. Design a distributed key-value store
+The engine is an LSM tree, and the reason is the write pattern. Keys are hashes, so writes are uniformly
+random across the key space. A B-tree would dirty one 8 KB page per 1 KB write and eventually write that
+page back, which is roughly 8x amplification in bytes but far worse in random IOPS: 7.1 MB/s of ingest per
+node becomes thousands of scattered page writes per second, and the buffer pool cannot absorb it because
+there is no locality to exploit. The LSM turns the same ingest into one sequential commit-log append plus a
+memory insert, and defers ordering to compaction, which reads and writes large sequential blocks. Cost, stated
+honestly: read amplification. A get may probe several SSTables, so each level needs a bloom filter — at 10
+bits per key, 100 billion keys per node is nowhere near our case; our 3.57 TB at 1 KB is 3.6 billion keys, so 4.5
+GB of filters per node, which is why you keep bloom filters at 10 bits and not 20. Second cost: compaction is a
+background job that competes for the same device. Third: tombstones live until gc_grace, so delete-heavy
+workloads grow.
+Acknowledgement happens after the commit-log append and the memtable insert, with the fsync batched to at
+most 10 ms. That is the durability compromise worth naming: a simultaneous power loss on two of three
+replicas within the same 10 ms window loses an acknowledged write. Per-write fsync would eliminate it and
+cap a node at roughly 1,500 writes/s on a device with 700 µs fsync latency, against the 2,400 writes/s each
+node must handle. So batching is not a convenience here, it is required by the numbers.
+If a replica does not respond, the coordinator writes a hint — the full mutation plus the intended target — to
+a healthy node, and still counts only the acknowledgements from home replicas towards W. When the target
+returns, hints replay to it.
+649</p></section><section id="page-650"><small>Page 650</small><p>Chapter 24. Foundational Designs
+Hint volume: each node is a replica for writes/s. At 1.1 KB per hint that is 7.9 MB/s, so
+a three-hour hint window accumulates 85 GB for one down node. Replaying 85 GB at a 100 MB/s throttle
+takes 14 minutes of extra load on a node that just booted with cold caches. That arithmetic is the reason for a
+bounded hint window: past three hours, throw the hints away and repair the node properly instead.
+</p><h3 id="deep-dive-2-membership-and-what-the-system-does-during-a-partition-654">Deep dive 2. Membership, and what the system does during a partition</h3><p>
+Membership is gossip, not a coordination service. Each node gossips its heartbeat generation and token
+ownership to three random peers every second; with 84 nodes, convergence takes about rounds, so
+4 to 5 seconds for a state change to reach everyone. The seed list only bootstraps; there is no dependency on it
+afterwards. Chapter 9 covers why you would use consensus for the token map instead — it is a legitimate
+alternative, and it is what a control-plane design would do, at the cost of a component that can be down.
+The distinction the interviewer is after is slow versus dead, and they are handled by two different mechan‐
+isms.
+•
+•
+•
+Dead is decided by a phi-accrual failure detector over heartbeat inter-arrival times. Suspicion crosses the
+threshold after roughly 8 to 10 seconds of silence. The node is marked down, which stops read fan-out to it
+and starts hinted handoff. Down is automatic, cheap, and reversible.
+Slow is not a membership state at all. A node in a compaction backlog or with a failing SSD still gossips
+perfectly while serving p99 of 200 ms. Ejecting it would move 3.57 TB of data for a transient problem.
+Instead the coordinator&#x27;s snitch keeps an exponentially decayed latency score per replica, deprioritises the
+slow one for reads, and issues a speculative retry to the third replica if the second has not answered
+within the current p99. That converts a slow replica into extra load, not extra latency.
+Removal from the ring is a separate, operator-or-control-plane decision, typically after 30 to 60 minutes
+down. Never let a failure detector trigger data movement. A 30-second network blip that rebalances 3.57
+TB is how a small incident becomes a large one.
+Interview probe. Zone 2 is network-isolated. Twenty-eight of your 84 nodes are unreachable from the other two
+zones. What happens? Strong answer. Every key has exactly one replica in zone 2, so from the majority side two
+of three replicas are reachable and QUORUM continues to work — reads and writes both succeed with p99 rising by
+perhaps 1 ms as the snitch reroutes, and hints accumulate for zone 2 at 28 nodes times 7.9 MB/s, about 220 MB/
+s cluster-wide, or 2.4 TB per three-hour window. From inside zone 2 only one of three replicas is reachable, so
+QUORUM fails and roughly a third of client traffic, 333k QPS, gets errors until the SDK fails over across zones. I
+would deliberately fail those writes rather than accept a sloppy quorum inside the minority, because a write
+acknowledged there can silently lose to a concurrent write on the majority side under last-write-wins. I would keep
+serving ONE reads in the minority so read-mostly traffic degrades instead of breaking. Red flag. Candidate claims
+AP means every request succeeds everywhere. Sloppy quorum buys availability for writes whose home replicas
+are merely down, not correctness for a partition where both sides accept conflicting writes on the same key.
+Convergence after the partition heals has two mechanisms and you need both. Read repair fixes what is being
+read: on every QUORUM read the coordinator compares digests, and on 10% of reads it compares all N rather
+than R, so cold keys still get checked. Read repair alone converges only the keys someone touches, which is
+why a background anti-entropy job is required. Each node builds a Merkle tree per 4.65 GB token range — 15
+levels gives 32,768 leaves of 145 KB each — and exchanges roots with the other two replicas. Matching roots
+cost one hash; a mismatch descends the tree and streams only the differing leaf, so repairing one diverged key
+moves 145 KB instead of 4.65 GB. Sizing the cycle: each node must read its 3.57 TB once per cycle, and the
+cycle must complete inside gc_grace of 10 days or deletes resurrect. That is 4.7 MB/s of extra sequential read
+per node, roughly 0.3% of the device. Anti-entropy is cheap when scheduled and brutal when run all at once
+on every range, which is the operational mistake people actually make.
+650</p></section><section id="page-651"><small>Page 651</small><p>Chapter 24. Foundational Designs
+</p><h3 id="deep-dive-3-conflict-resolution-and-node-addition-and-removal-arithmetic-655">Deep dive 3. Conflict resolution, and node addition and removal arithmetic</h3><p>
+Two writes to the same key from two coordinators with no ordering between them must be reconciled. The
+two options:
+Vector clocks with sibling values Last-write-wins on HLC timestamp
+Detects concur‐
+rency
+Yes, exactly No, silently discards the loser
+API impact get returns a list plus a context the client must echo get returns one value
+Client burden Must implement a merge function per data type None
+Metadata cost Grows per writing node, needs truncation, which
+reintroduces lost updates
+8 bytes
+Failure mode Sibling explosion; one pathological key with
+thousands of versions
+Lost update inside the clock-skew window, ±5 ms on
+NTP, ±50 µs on PTP
+The honest verdict: propose last-write-wins with server-assigned HLC timestamps, and offer conditional_put
+for the operations that genuinely must not lose an update. Know the vector clock mechanics well enough to
+describe the shopping-cart merge, and say why you are not proposing it — a general key-value store cannot
+merge opaque bytes, so siblings would just push the problem to every caller, and most callers would resolve
+them by picking the highest timestamp anyway. Amazon&#x27;s own DynamoDB dropped the Dynamo paper&#x27;s sib‐
+lings in favour of conditional writes; Cassandra never had them for regular columns. Proposing vector clocks
+by default reads as paper knowledge rather than judgement.
+conditional_put cannot use last-write-wins at all, because compare-and-set needs a linearizable order. With
+no leader per range it costs a Paxos round over the three replicas: prepare, read the current version, propose,
+commit, which is four round trips and the 22 ms p99 in the table above. The alternative worth naming is
+making each token range Raft-led, as Spanner and TiKV do, which makes compare-and-set one round trip and
+makes writes fail whenever the range&#x27;s leader election is in progress. I would keep the leaderless write path
+and price conditional writes at 4x, because the availability target is the harder requirement.
+Data movement when the cluster changes. Adding one node takes 84 to 85 and the new node claims 256
+tokens stolen evenly, so it must receive TB. Because those 256 tokens are scattered, the
+sources are up to 84 different nodes contributing 42 GB each. Unthrottled at 1 GB/s in, that is one hour;
+throttled to 200 MB/s to protect p99, 4.9 hours. Ownership flips per token range as each range finishes
+streaming, so the operation is resumable and never leaves the cluster below N replicas. The old owners then
+need a cleanup compaction to drop the data they no longer own — until that runs, the cluster&#x27;s disk usage is
+temporarily higher, not lower, which surprises people during capacity emergencies.
+This is where virtual nodes earn their keep, and it is worth the arithmetic. With one token per node, a
+replacement would source its 3.57 TB from exactly two peers, capped by their spare read and network
+capacity at perhaps 400 MB/s, so 2.5 hours during which those two specific nodes carry the extra load and
+their p99 doubles. With 256 tokens the same 3.57 TB comes from 83 peers at 43 GB each, and the per-source
+load is 1/40th as large. Chapter 6 covers consistent hashing itself; the point specific to this system is that
+virtual node count is a rebuild-parallelism decision, not a load-balance decision. The counter-cost: 21,504
+ranges means 21,504 Merkle trees to maintain, and repair overhead scales with token count, which is why
+practitioners have moved from 256 to 8 or 16 tokens with an allocation algorithm that keeps balance without
+brute force.
+Removing a node cleanly streams its 3.57 TB out to the new owners before it leaves, and replica count never
+drops. Removing it by killing it means the surviving replicas are at N = 2 for that data until you either replace
+651</p></section><section id="page-652"><small>Page 652</small><p>Chapter 24. Foundational Designs
+the node or run a rebuild — during which any second failure in the same token range loses data. The number
+to quote: with 84 nodes, 256 tokens each and N = 3, a given node shares token ranges with most of the
+cluster, so &quot;any second failure&quot; is close to &quot;any other node&quot;, and the window matters. One hour of N = 2 at a
+2% annualised node failure rate over 83 nodes gives roughly a chance of a co-failure per event, which
+is fine for one rebuild a week and not fine if rebuilds are constant.
+</p><h3 id="deep-dive-4-secondary-indexes-the-thing-this-store-does-badly-656">Deep dive 4. Secondary indexes, the thing this store does badly</h3><p>
+Ask for a query by non-key attribute and the honest answer is that this architecture is the wrong shape for it.
+There are two implementations and both have a defect you should state before the interviewer finds it.
+A local index keeps, on each node, an index over only the rows that node owns. Writes are cheap and local.
+Reads are scatter-gather across all 84 nodes, because the index key says nothing about which token owns the
+matching rows. Two numbers make it unusable at scale: the p99 of a query becomes the p99 of the slowest of
+84 responses, which for a 3 ms single-node p99 is the single-node p99.99, in the 20 to 40 ms range; and every
+index query becomes 84 internal operations, so 10k index QPS consumes 840k of your 2.2M internal operation
+budget. Local indexes are defensible for low-cardinality attributes queried at low rates, on a cluster of ten
+nodes, and nowhere else.
+A global secondary index is a second table keyed by the index attribute, written asynchronously from the
+replication stream. Reads are a single-partition lookup at normal latency. The costs: write amplification of 2x
+per index, so 200k writes/s with two indexes is 600k logical writes and your node count goes up accordingly;
+eventual consistency with a replication lag typically under a second and unbounded during a partition, so no
+strongly consistent index read is possible; and hot index partitions, because an index value shared by 10
+million keys becomes a 10 GB row on three nodes while every other partition is 1 KB.
+What to say when asked: offer global secondary indexes as an asynchronous, eventually consistent, separately
+provisioned feature with a hard cap on index count and a documented cardinality requirement, refuse local
+indexes as a general answer, and for genuinely flexible querying stream changes out via change data capture
+into a search index or a columnar store instead. This is exactly the real product boundary — DynamoDB caps
+global secondary indexes, bills them separately, and does not offer strongly consistent reads on them — so
+describing that boundary is not hedging, it is knowing the domain.
+Rule of thumb. If a requirement needs querying by two or more attributes with predicates, a key-value store is the
+wrong primary store. Say so in the first five minutes rather than bolting indexes onto it in the last five.
+</p><h3 id="failure-modes-and-bottlenecks-657">Failure modes and bottlenecks</h3><p>
+•
+•
+•
+•
+Hot key. One key at 50k QPS lands on one token, so three nodes take 100k replica reads/s at R = 2,
+against a 26k ops/s per-node budget. This breaks before anything else does, and no amount of partitioning
+helps because the key is the partition. Fixes, in order: a short-TTL client or edge cache, ONE reads to spread
+across all N instead of R, and a per-key N override to replicate the key to 10 nodes. State plainly that key-
+value stores handle hot keys badly and the cache tier is the real answer.
+Compaction backlog. When ingest outruns compaction, L0 file count climbs and read amplification goes
+from 2 SSTables to 20, taking p99 from 5 ms to 80 ms. It looks like a network problem and is not. Alert on
+pending compaction bytes, not on latency.
+Repair not finishing inside gc_grace. Tombstones get collected before a lagging replica learns about the
+delete, and the deleted value comes back on the next read repair. Data resurrection is the most
+embarrassing failure this class of system has.
+Coordinator skew. A client that pins one node for all requests turns it into a router doing 3x the work. The
+token-aware SDK is the fix; a health check that only measures node CPU will not show it.
+652</p></section><section id="page-653"><small>Page 653</small><p>Chapter 24. Foundational Designs
+•
+Second failure during rebuild. The N = 2 window discussed above. Cap concurrent rebuilds at one.
+</p><h3 id="trade-offs-658">Trade-offs</h3><p>
+Decision Chosen Gave up Choose otherwise when
+Topology Leaderless, every node a
+coordinator
+Cheap linearizable single-key
+writes
+Compare-and-set is the dominant operation,
+then use Raft per range
+Consist‐
+ency
+Tunable per request, even‐
+tual default
+Simple mental model for callers Callers cannot reason about staleness, then
+force QUORUM and hide the knob
+Conflicts Last-write-wins on HLC
+plus conditional put
+Automatic detection of concur‐
+rent updates
+Values are mergeable sets or counters, then
+vector clocks or CRDTs pay off
+Storage
+engine
+LSM tree Predictable read amplification Workload is read-mostly with in-place updates,
+then a B-tree wins on p99
+Member‐
+ship
+Gossip A single authoritative ring view You already run a consensus service and want
+faster, auditable topology changes
+Write avail‐
+ability
+Hinted handoff and sloppy
+quorum
+Strict quorum guarantees
+during failures
+Regulatory durability, then reject writes rather
+than hint
+Virtual
+nodes
+256 per node Repair and gossip overhead
+scaling with token count
+Clusters under 20 nodes, where 8 to 16 tokens
+balance well enough
+Indexes Asynchronous global sec‐
+ondary index only
+Consistent multi-attribute quer‐
+ies
+Query flexibility is a requirement, then a different
+store is the answer
+</p><h3 id="follow-ups-they-ask-659">Follow-ups they ask</h3><p>
+•
+•
+•
+•
+•
+How do you make it multi-region? Asynchronous replication per region with local quorums, so a write is
+durable in its home region before it crosses the 80 ms link. Cross-region conflicts are then routine rather
+than exceptional, which is where last-write-wins hurts most and where you either pin keys to a home
+region or accept lost updates.
+How do you do backups? Snapshot by hard-linking immutable SSTables — cheap, because nothing re‐
+writes them — then ship to object storage incrementally, plus commit-log archiving for point-in-time
+recovery. Restore is a per-token-range stream, so a full 100 TB restore at 2 GB/s aggregate is about 14
+hours; quote that number when someone asks for an RTO.
+How do TTLs get enforced? As a per-row expiry checked on read and dropped during compaction. Rows
+expire logically on time and physically whenever compaction next touches them, so disk does not free up
+immediately and a TTL-only workload needs a compaction strategy tuned for it.
+Can you support counters? Not correctly with last-write-wins — two concurrent increments become one.
+Either route increments through conditional_put with retries, capping a single counter at roughly 50
+updates/s, or use a proper CRDT counter and accept that reads are approximate until convergence.
+What breaks first if traffic triples? Nothing in capacity terms; per-node operations go from 26k to 79k,
+which passes the disk but pushes compaction into backlog. The first symptom is L0 growth, and the fix is
+nodes, not tuning.
+653</p></section><footer><a href="../chapter-23-low-level-design-product-systems/">← Previous chapter</a><a href="../chapter-25-feeds-and-the-social-graph/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

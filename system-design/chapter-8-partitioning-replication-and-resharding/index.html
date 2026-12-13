@@ -1,0 +1,1128 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 8. Partitioning, Replication and Resharding</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 8. Partitioning, Replication and Resharding</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=176">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#why-partition-at-all-208">Why partition at all</a><a href="#strategies-compared-209">Strategies compared</a><a href="#consistent-hashing-210">Consistent hashing</a><a href="#why-naive-modulo-is-catastrophic-on-resize-211">Why naive modulo is catastrophic on resize</a><a href="#the-ring-212">The ring</a><a href="#virtual-nodes-and-how-many-213">Virtual nodes, and how many</a><a href="#weighted-nodes-214">Weighted nodes</a><a href="#implementation-215">Implementation</a><a href="#rendezvous-hashing-and-jump-consistent-hash-216">Rendezvous hashing and jump consistent hash</a><a href="#choosing-a-partition-key-217">Choosing a partition key</a><a href="#three-worked-examples-in-one-system-218">Three worked examples in one system</a><a href="#hot-partitions-219">Hot partitions</a><a href="#cross-partition-work-220">Cross-partition work</a><a href="#scatter-gather-and-the-tail-221">Scatter-gather and the tail</a><a href="#local-versus-global-secondary-indexes-222">Local versus global secondary indexes</a><a href="#distributed-joins-223">Distributed joins</a><a href="#why-you-are-replicating-and-which-goal-you-picked-224">Why you are replicating, and which goal you picked</a><a href="#leader-and-follower-replication-225">Leader and follower replication</a><a href="#what-actually-travels-down-the-wire-226">What actually travels down the wire</a><a href="#synchronous-asynchronous-semi-synchronous-227">Synchronous, asynchronous, semi-synchronous</a><a href="#where-lag-comes-from-228">Where lag comes from</a><a href="#follower-catch-up-after-a-restart-229">Follower catch-up after a restart</a><a href="#the-anomalies-lag-causes-and-the-fix-for-each-230">The anomalies lag causes, and the fix for each</a><a href="#reading-your-own-writes-231">Reading your own writes</a><a href="#monotonic-reads-going-backwards-232">Monotonic reads going backwards</a><a href="#causal-violations-across-objects-233">Causal violations across objects</a><a href="#leader-failover-and-why-automation-sometimes-causes-the-outage-234">Leader failover, and why automation sometimes causes the outage</a><a href="#multi-leader-replication-235">Multi-leader replication</a><a href="#leaderless-and-quorum-replication-236">Leaderless and quorum replication</a><a href="#what-consistency-you-can-honestly-claim-237">What consistency you can honestly claim</a><a href="#resharding-without-downtime-238">Resharding without downtime</a><a href="#step-by-step-with-the-failure-mode-of-each-239">Step by step, with the failure mode of each</a><a href="#how-long-the-backfill-actually-takes-240">How long the backfill actually takes</a><a href="#split-a-shard-add-shards-or-change-the-key-241">Split a shard, add shards, or change the key</a><a href="#verifying-with-live-traffic-242">Verifying with live traffic</a><a href="#rebalancing-three-mechanisms-243">Rebalancing: three mechanisms</a><a href="#moving-one-tenant-244">Moving one tenant</a><a href="#cells-as-failure-and-scaling-units-245">Cells as failure and scaling units</a><a href="#multi-region-topologies-246">Multi-region topologies</a><a href="#data-residency-as-a-design-constraint-247">Data residency as a design constraint</a></nav></details></aside><article><section id="page-176"><small>Page 176</small><p>Chapter 8. Partitioning, Replication and Resharding
+Chapter 8. Partitioning, Replication and
+Resharding
+Partitioning is the decision you cannot cheaply reverse. Replication choices can be changed with a config flag
+and a rolling restart; a partition key choice is baked into every row, every index and every query in the system.
+This part covers how to choose one and what it costs you.
+</p><h3 id="why-partition-at-all-208">Why partition at all</h3><p>
+Start with the simplest thing that works: one PostgreSQL instance with a read replica. On a modern cloud box
+— 64 vCPU, 256 GB RAM, 8 TB of NVMe at roughly 200k IOPS — that handles a genuinely large product.
+Assume 500 byte rows and 40% index overhead: 8 TB holds about 11 billion rows. Assume 2 ms average
+query time and 32 usable connections doing work: that is 16k QPS of point reads. Plenty of companies with
+real revenue never leave this box.
+You partition when one of four limits binds, and you should name which one in the interview:
+Limit The number that binds What you would see
+Storage Dataset exceeds one node&#x27;s disk, or exceeds the point where a restore fits your
+recovery time objective. A 4 TB restore at 200 MB/s is 5.5 hours
+Disk alerts; vacuum or com‐
+paction never catching up
+Write
+throughput
+A single leader takes all writes. One leader saturates at roughly 10k to 50k row
+writes per second depending on indexes and fsync batching
+Replication lag growing;
+commit latency p99 climbing
+Working set Hot data no longer fits RAM. Going from 95% to 80% buffer cache hit rate on a 2
+ms query with a 200 microsecond page read multiplies average latency by roughly
+Cache hit rate falling, IOPS
+spiking
+2x
+Blast radius One tenant&#x27;s bad query, or one corrupt index, takes down 100% of customers A single incident is always a
+total outage
+State the costs in the same breath, because interviewers listen for whether you volunteer them:
+•
+•
+•
+•
+•
+Transactions across partitions need two-phase commit or a saga. Single-row atomicity survives; multi-row
+invariants do not.
+Any query that does not carry the partition key becomes a scatter-gather, which makes p99 worse
+(arithmetic later in this part).
+Secondary indexes become either local and cheap-but-partial, or global and eventually consistent.
+Rebalancing becomes an operational project, not a command.
+Uniqueness constraints on anything but the partition key require a separate coordinating store.
+Rule of thumb. Do not partition until you are within about 2x of a limit, and say which limit. &quot;We shard because we
+expect to be at 4.3 TB in eighteen months and our restore SLO is two hours&quot; is a senior answer. &quot;We shard for
+scalability&quot; is not.
+176</p></section><section id="page-177"><small>Page 177</small><p>Chapter 8. Partitioning, Replication and Resharding
+</p><h3 id="strategies-compared-209">Strategies compared</h3><p>
+Strategy How keys map Rebalancing Range
+queries
+Hot spot risk Ops complexity
+Range Ordered key space cut
+into contiguous ranges,
+split when a range gets
+big
+Automatic split and
+move of one range;
+only that range&#x27;s keys
+move
+Native and
+cheap
+High for monotonic keys
+such as timestamps or
+auto-increment ids: new‐
+est range takes 100% of
+writes
+Medium; needs a
+split and move
+controller, plus
+pre-splitting
+Hash hash(key) mod P over a
+fixed logical partition
+count, or a consistent
+hash ring
+Move whole parti‐
+tions; with consistent
+hashing about $1/
+(n+1)$ of keys move
+when adding the
+$n{+}1$th node
+Not sup‐
+ported; any
+scan is a
+full fan-out
+Low for data volume, still
+possible for a single hot
+key
+Low to medium
+Hash of
+composite
+key
+Hash the partition part,
+sort within it by a cluster‐
+ing part, for example
+hash(tenant_id) then
+sort by created_at
+Same as hash Supported
+within a
+partition
+only
+Low, unless one com‐
+posite prefix is huge
+Medium; you must
+model the query
+first
+Directory
+or lookup
+An explicit map from key
+or key range to shard,
+held in a small strongly
+consistent store
+Fully arbitrary; you
+can move one tenant
+anywhere
+Depends
+on the un‐
+derlying
+layout
+Lowest, because you
+can hand-place hot keys
+Highest; the dir‐
+ectory is a new
+dependency and a
+potential single
+point of failure
+By tenant One schema, database
+or cluster per tenant
+Move a tenant whole‐
+sale
+Native
+within a
+tenant
+Whole-tenant skew is
+unavoidable
+High at scale;
+40,000 tenants
+means 40,000
+things to migrate
+and monitor
+The honest ranking for interviews: hash of a composite key is the default answer for OLTP at scale, range is the
+default for time-series and for anything with ordered scans, and a directory layer is what you add on top of
+either once you have a few tenants that break the assumption of uniformity. Vitess, MongoDB and Cassandra
+all effectively combine hash with a directory-like metadata service.
+177</p></section><section id="page-178"><small>Page 178</small><p>Chapter 8. Partitioning, Replication and Resharding
+Start with one database
+exceeds a stated
+limit
+Do queries always carry
+a tenant id
+yes
+no
+Partition by hash of
+tenant id
+Are reads mostly ordered
+scans by time
+one tenant too large
+yes
+no
+Split that tenant with a
+composite key or a
+lookup table
+Range partition and pre
+split
+Partition by hash of the
+main entity id
+newest range takes
+all writes
+cross partition
+queries appear
+Prefix the key with a
+hash bucket
+Add a global secondary
+index
+Figure 8.1 — Strategies compared
+</p><h3 id="consistent-hashing-210">Consistent hashing</h3><p>
+</p><h3 id="why-naive-modulo-is-catastrophic-on-resize-211">Why naive modulo is catastrophic on resize</h3><p>
+With hash(key) mod n, a key stays put on a resize from to only if its hash happens to be congruent
+under both moduli. The expected fraction that stays is about $1/(n+1)$, so the fraction that moves is about
+$n/(n+1)$. Measured on 200,000 keys: going from 10 to 11 nodes moves 90.9% of keys; from 100 to 101
+nodes it moves 99.0%.
+Put the transfer cost next to that. Ten nodes each holding 100 GB is 1 TB. Moving 909 GB at an effective 125
+MB/s per stream is about 2 hours of double-writing, elevated latency and cold caches — and during that
+window your cache hit rate is near zero, so the origin database sees roughly the full read load. Consistent
+hashing moves 1/11 of the keys, measured at 8.5%, about 91 GB, roughly 12 minutes. That factor of ten is the
+whole point.
+</p><h3 id="the-ring-212">The ring</h3><p>
+Hash the key space onto a fixed circle, for example the 64-bit unsigned integers. Hash each node onto the
+same circle. A key belongs to the first node found walking clockwise from the key&#x27;s position. Adding a node
+178</p></section><section id="page-179"><small>Page 179</small><p>Chapter 8. Partitioning, Replication and Resharding
+steals exactly one arc from exactly one successor; removing a node donates its arcs to its successors. No other
+key moves. Lookup is a binary search over sorted node positions, .
+</p><h3 id="virtual-nodes-and-how-many-213">Virtual nodes, and how many</h3><p>
+One point per node gives terrible balance: with 10 nodes the busiest node held 1.74x the mean and the
+quietest 0.13x in the measurement below. The fix is virtual nodes per physical node — hash node#0 through
+node#V-1. Relative standard deviation of load falls roughly as .
+Virtual nodes per physical node Busiest node load versus mean Quietest versus mean
+1 1.74x 0.13x
+8 1.56x 0.56x
+16 1.34x 0.68x
+64 1.15x 0.84x
+160 1.11x 0.90x
+256 1.14x 0.90x
+Measured with 10 nodes and 200,000 keys. Note the flattening past 160 — that is sampling noise, and it is the
+point: past roughly 100 to 200 virtual nodes you are buying nothing.
+Say 100 to 256 and you are in line with practice: Dynamo used on the order of 100 to 200, Cassandra shipped
+num_tokens: 256 for years and now recommends 16 with its newer token allocation algorithm, and Riak used
+a fixed ring of 64 to 256 partitions divided among nodes.
+The cost of virtual nodes, which candidates almost never mention: ring metadata grows to entries and
+must be gossiped or served (100 nodes at 256 is 25,600 entries); streaming and repair operate on many small
+ranges instead of a few big ones, which is slower per byte; and with replication factor 3, a high means every
+node shares data with almost every other node, so the probability that some replica set loses a majority during
+a two-node failure goes up. High improves balance and worsens correlated-failure blast radius. That is the
+trade-off.
+</p><h3 id="weighted-nodes-214">Weighted nodes</h3><p>
+For heterogeneous hardware, scale by capacity: a node with twice the disk and twice the cores gets twice the
+virtual nodes. Measured with one node at weight 2.0 and two at weight 1.0, the split came out 49.7% /
+27.4% / 22.9% against an ideal 50 / 25 / 25.
+</p><h3 id="implementation-215">Implementation</h3><p>
+from __future__ import annotations
+import bisect
+import hashlib
+class HashRing:
+&quot;&quot;&quot;Consistent hash ring with virtual nodes and per-node weights.&quot;&quot;&quot;
+def __init__(self, vnodes_per_unit: int = 160) -&gt; None:
+self._v = vnodes_per_unit
+self._ring: dict[int, str] = {}
+self._sorted: list[int] = []
+179</p></section><section id="page-180"><small>Page 180</small><p>Chapter 8. Partitioning, Replication and Resharding
+@staticmethod
+def _hash(token: str) -&gt; int:
+digest= hashlib.blake2b(token.encode(), digest_size=8).digest()
+return int.from_bytes(digest, &quot;big&quot;)
+def add_node(self, node: str, weight: float = 1.0) -&gt; None:
+for i in range(int(self._v * weight)):
+self._ring[self._hash(f&quot;{node}#{i}&quot;)] = node
+self._sorted= sorted(self._ring)
+def remove_node(self, node: str) -&gt; None:
+self._ring= {h: n for h, n in self._ring.items() if n != node}
+self._sorted= sorted(self._ring)
+def get(self, key: str) -&gt; str:
+if not self._sorted:
+raise KeyError(&quot;ring is empty&quot;)
+i = bisect.bisect(self._sorted, self._hash(key))
+return self._ring[self._sorted[i % len(self._sorted)]]
+def get_replicas(self, key: str, n: int) -&gt; list[str]:
+&quot;&quot;&quot;First n distinct physical nodes clockwise from the key.&quot;&quot;&quot;
+out: list[str] = []
+i = bisect.bisect(self._sorted, self._hash(key))
+for j in range(len(self._sorted)):
+node = self._ring[self._sorted[(i + j) % len(self._sorted)]]
+if node not in out:
+out.append(node)
+if len(out) == n:
+break
+return out
+get_replicas skipping duplicates is the detail that matters: without it, two virtual nodes of the same physical
+node can both land in a replica set of three, and you silently have replication factor 2.
+Interview probe. Your ring has 10 nodes and one dies. Where does its load go? Strong answer. With one point
+per node, entirely onto its clockwise successor, which now carries roughly 2x its share and probably falls over too
+— a cascading failure. With 160 virtual nodes, its arcs are spread across all nine survivors, so each takes about an
+eleventh more, and I size headroom for that. The follow-on cost is that the failed node&#x27;s data was replicated to
+nearly every other node, so recovery reads touch the whole cluster. Red flag. Candidate says consistent hashing
+&quot;balances load&quot;, full stop. It balances key count on resize. It does nothing about one key being 1000x hotter than
+the others.
+</p><h3 id="rendezvous-hashing-and-jump-consistent-hash-216">Rendezvous hashing and jump consistent hash</h3><p>
+Rendezvous hashing (highest random weight): for a key, compute hash(key, node) for every node and pick
+the maximum; for replicas, take the top . It is per lookup with no ring state, gives exactly minimal key
+movement on any add or remove, weights cleanly (score with uniform in $(0,1)$), and produces
+a naturally ordered fallback list. Prefer it when is small — a few dozen cache nodes — and you want replica
+ordering and weights without ring bookkeeping. It is the usual choice inside client-side cache routers.
+Jump consistent hash maps a key to a bucket in in time with zero memory and near-perfect
+balance. The catch: buckets are numbered and you can only add or remove at the tail, so you cannot
+decommission node 7 out of 20, and there are no weights. Use it when your buckets are logical shards you
+only ever grow, and put a directory between logical shards and physical nodes. Both are worth one sentence in
+an interview; consistent hashing is what you should be able to implement.
+180</p></section><section id="page-181"><small>Page 181</small><p>Chapter 8. Partitioning, Replication and Resharding
+</p><h3 id="choosing-a-partition-key-217">Choosing a partition key</h3><p>
+Run this checklist out loud:
+1.
+2.
+3.
+4.
+5.
+Cardinality. Distinct key values should exceed the partition count by a wide margin — at least 100x, so
+that 100 shards want 10,000+ distinct values. status or country are not partition keys.
+Uniformity of data and of traffic. These are different. 40,000 tenants may be uniform in row count and
+wildly skewed in QPS.
+Do queries carry it? Enumerate your top five queries by volume. If fewer than 90% can supply the key,
+you have chosen a key for the storage engine and against the application.
+Does it isolate tenants? A key that co-locates a tenant&#x27;s data gives you a blast radius of one tenant and a
+clean migration unit — at the price of noisy-neighbour skew.
+Is it immutable? Changing a partition key is a delete plus an insert, and in most engines you must do it
+yourself, non-atomically.
+</p><h3 id="three-worked-examples-in-one-system-218">Three worked examples in one system</h3><p>
+A multi-tenant helpdesk: 40,000 organisations, 26M tickets, 180M comments, 900M audit events, 64 shards.
+The largest organisation holds 3.1M tickets (12% of all rows) and 4,000 write QPS at peak.
+Table Bad choice Why it fails, with numbers Good choice
+tickets hash(tick‐
+et_id)
+The dominant query is &quot;open tickets for org X
+sorted by updated_at&quot;. Every one of those
+becomes a 64-shard scatter-gather. At 3,000
+QPS that is 192,000 shard queries per second
+hash(org_id) as partition key, (status, up‐
+dated_at) as clustering key. One shard per
+query
+comments org_id
+alone
+The largest org is 12% of rows and would sit
+on one shard: 21M comments and 4,000 write
+QPS against a 64th of the cluster
+hash(org_id, ticket_id) — comments are
+always read by ticket, so the composite
+spreads the big tenant across all 64 shards
+while keeping a ticket&#x27;s thread on one
+audit_events event_time
+range
+100% of writes land on the newest range.
+One shard absorbs all 12,000 writes per
+second while 63 idle
+hash(org_id, date_bucket) with
+event_time as clustering key, or range
+partition on (org_id, event_time) so the
+newest range per org is a different shard
+The pattern: the good key is always the narrowest prefix that (a) the hot query supplies and (b) has enough
+distinct values that no single value is a meaningful fraction of the cluster.
+Interview probe. You chose hash(org_id) for tickets. What happens when you sign a customer that is ten times
+larger than any existing one? Strong answer. That org&#x27;s shard hits its write ceiling while the rest of the cluster is
+at 20%. Three options in escalating cost: add a bucket suffix so that org&#x27;s key becomes org_id:bucket with 16
+buckets, which spreads writes but turns their listing query into a 16-way gather; or give them a dedicated shard
+via a lookup table, which keeps queries single-shard and adds a directory dependency; or accept it and vertically
+scale that one shard. I would start with the lookup table because it is reversible and the fan-out cost is zero. Red
+flag. Candidate proposes changing the partition key for all 40,000 tenants to fix one tenant.
+181</p></section><section id="page-182"><small>Page 182</small><p>Chapter 8. Partitioning, Replication and Resharding
+</p><h3 id="hot-partitions-219">Hot partitions</h3><p>
+They arise from four causes: a celebrity key (one user, one product, one video); a monotonic key (timestamp,
+auto-increment id, ULID prefix) with range partitioning; low cardinality in the key; and retry storms, where
+the client amplifies a slow shard into a dead one.
+Detection needs per-shard, not per-cluster, metrics — a cluster at 30% CPU with one shard at 98% looks
+healthy on every dashboard that averages. Emit QPS, bytes and p99 labelled by shard, alert when max/mean
+exceeds 1.5 sustained for 5 minutes, and run a heavy-hitter sketch (space-saving or count-min, a few hundred
+KB of memory) at the routing layer to name the top 20 keys. DynamoDB exposes this as Contributor Insights;
+Cassandra has nodetool toppartitions.
+The fixes, cheapest first:
+•
+•
+•
+•
+Cache in front. A 99% hit rate on a 100k QPS hot key leaves 1k QPS at the shard. Cost: staleness bounded
+by TTL, plus thundering herd on eviction unless you add request coalescing.
+Salting or sharded counters. Write to key:{0..N-1} chosen at random; read all N and sum. Sizing: Dy‐
+namoDB caps a single partition key at 1,000 write units per second, so a post taking 50,000 likes per
+second needs at least 50 shards — use 64. Cost: reads become 64 gets, and the value is only eventually
+correct. Add a per-second rollup job if reads dominate.
+Composite key. As in the comments example: extend the key with a field the hot query already carries.
+Cost: any query that lacks the new field now fans out.
+Split the hot tenant. Move them to their own shard through the lookup layer. Cost: a live migration and a
+directory to maintain.
+</p><h3 id="cross-partition-work-220">Cross-partition work</h3><p>
+</p><h3 id="scatter-gather-and-the-tail-221">Scatter-gather and the tail</h3><p>
+If each shard independently exceeds latency for all of them is slow with probability with probability . Take , a request that fans out to , that is = the shard&#x27;s p99:
+shards and waits
+Fan-out Chance the request is slower than the shard p99 Shard percentile you need for a request p99 of
+2 2.0% p99.5
+10 9.6% p99.9
+20 18.2% p99.95
+100 63.4% p99.99
+At a fan-out of 100, the shard&#x27;s p99 has become roughly the request&#x27;s median-plus case. This is why the answer
+to &quot;how do we scale reads&quot; is rarely &quot;fan out wider&quot;. Mitigations: hedged requests issued at the p95 deadline,
+which cost about 5% extra load and cut the tail by roughly an order of magnitude; a hard deadline with partial
+results and a completeness flag; two-level aggregation so no single node fans in to 100 peers; and above all,
+aligning the partition key with the query so .
+182</p></section><section id="page-183"><small>Page 183</small><p>Chapter 8. Partitioning, Replication and Resharding
+</p><h3 id="local-versus-global-secondary-indexes-222">Local versus global secondary indexes</h3><p>
+Property Local index Global index
+Partitioned by Same key as the base table The index key itself
+Query must
+supply
+Base partition key Nothing beyond the index key
+Consistency Same transaction as the write, read-your-
+own-writes
+Asynchronous, typically tens to hundreds of milliseconds behind
+Read cost 1 shard 1 shard, plus a second hop if you need the full row
+Write cost 1 local write Write amplification of 2x or more, plus cross-shard traffic
+Failure mode None beyond the base shard Index lag under write bursts; index shard can be hot even when
+the base is not
+Cassandra&#x27;s secondary indexes are local, which is why they are only usable with the partition key supplied;
+DynamoDB offers both and its global index is eventually consistent with its own throughput to provision. In an
+interview, say which you mean.
+</p><h3 id="distributed-joins-223">Distributed joins</h3><p>
+Rank the options by cost: co-partitioned join, where both tables share the partition key so the join is local;
+broadcast join, where a dimension table under roughly 100 MB is replicated to every shard; shuffle join, which
+moves data over the network and is what you are trying to avoid — joining 26M tickets against 180M
+comments across 64 shards moves tens of GB per query.
+In an OLTP design, the expected senior answer is that you do not do distributed joins online. You denormalise
+at write time, maintain a materialised view via change data capture, or ship the data to an analytical store and
+answer the query there with a second of latency instead of a millisecond.
+</p><h3 id="why-you-are-replicating-and-which-goal-you-picked-224">Why you are replicating, and which goal you picked</h3><p>
+Four different goals hide behind the word &quot;replica&quot;, and they want different topologies. Say which one you are
+buying before you draw anything.
+•
+•
+•
+•
+Durability. You want the data to survive a disk, a machine, or a datacentre. Three copies on three machines
+in three availability zones with an annualised disk failure rate of 2% gives you a simultaneous-triple-failure
+probability small enough to ignore compared with the operator error that will actually delete your data.
+Durability needs copies on independent failure domains, and it needs the write to be acknowledged by more
+than one of them before you tell the client &quot;committed&quot;.
+Availability. You want to serve when a node dies. That needs a copy that is already warm and a mechanism
+to redirect traffic to it in seconds, not a copy you restore from a snapshot in 40 minutes.
+Read scaling. A single Postgres on a 16-core box with a warm buffer pool serves roughly 2,000–5,000
+simple point reads per second before p99 degrades. If you need 20,000, four to eight read replicas are the
+cheapest fix available. This goal is satisfied by asynchronous copies and does not need synchronous any‐
+thing.
+Locality. Your Singapore users pay a 220 ms round trip to us-east-1. A read replica in ap-southeast-1 turns
+a 230 ms read into a 15 ms read. Nothing about durability improves; you bought latency.
+183</p></section><section id="page-184"><small>Page 184</small><p>Chapter 8. Partitioning, Replication and Resharding
+These pull apart. A synchronous replica in the same rack gives durability against machine loss but not against
+a datacentre fire, and gives you nothing for locality. An asynchronous cross-region replica gives locality and
+disaster recovery but will lose the last few hundred milliseconds of writes when you fail over to it. Interviewers
+reward the candidate who says &quot;I want three copies across AZs for durability and two async cross-region
+replicas for locality, and those are separate decisions&quot; over the one who says &quot;I&#x27;ll add replication&quot;.
+Rule of thumb. Start with one leader and zero replicas. Add followers when a measured read bottleneck or a
+stated availability target forces it, and say the number that forced it. A design that opens with six replicas across
+three regions and no reason is a downlevel.
+</p><h3 id="leader-and-follower-replication-225">Leader and follower replication</h3><p>
+The simplest thing that works: one node accepts writes, the others copy its changes and serve reads. Every
+mainstream relational database and most document stores do this — Postgres, MySQL, MongoDB replica sets,
+SQL Server, Redis. It is the default answer and it is right for the large majority of interview systems, because a
+single leader gives you a single place where write ordering is decided, which is what makes everything
+downstream comprehensible.
+</p><h3 id="what-actually-travels-down-the-wire-226">What actually travels down the wire</h3><p>
+Method What is shipped Breaks when Where you see it
+Statement-
+based
+The SQL text NOW(), RAND(), auto-increment, trig‐
+gers, and any non-deterministic
+function diverge
+MySQL 5.x default, now discouraged
+Write-ahead
+log shipping
+Physical byte-level page
+changes
+Follower must run the same storage en‐
+gine and near-same version, so no
+zero-downtime major upgrades
+Postgres streaming replication
+Logical row-
+based
+&quot;Row with primary key 42
+changed these columns to
+these values&quot;
+Slightly larger payload; needs a replica‐
+tion identity for every table
+MySQL ROW binlog, Postgres logical
+replication, and the feed every change
+data capture pipeline consumes
+Physical WAL shipping is the most efficient and the most rigid. Logical row-based costs perhaps 10–30% more
+bytes and lets you replicate into a different major version, a different engine, or a Kafka topic — which is why
+change data capture is built on it. If the interviewer asks how the search index stays fresh, logical replication is
+the honest answer: tail the log, not double-write from the application.
+</p><h3 id="synchronous-asynchronous-semi-synchronous-227">Synchronous, asynchronous, semi-synchronous</h3><p>
+Assume 500 writes per second of 1 KB rows, so 500 KB/s of log, about 43 GB per day. Same-AZ round trip 0.5
+ms, cross-AZ 1–2 ms, us-east-1 to eu-west-1 about 75 ms.
+184</p></section><section id="page-185"><small>Page 185</small><p>Chapter 8. Partitioning, Replication and Resharding
+Mode Commit
+waits for
+Added commit latency Loss when leader dies Availability cost
+Asynchronous Local fsync
+only
+0 ms Everything not yet shipped —
+at 200 ms of lag, ~100 writes
+None; followers can
+all be down
+Semi-syn‐
+chronous, 1 of
+3
+Fastest fol‐
+lower&#x27;s ack
++1–2 ms cross-AZ Only if leader and that follower
+die together
+Blocks if 2 of 3 fol‐
+lowers are gone
+Fully syn‐
+chronous, all
+3
+Every follow‐
+er
++2 ms best case, +75 ms if one is
+cross-region, and p99 tracks the
+slowest replica
+Effectively zero Any single follower
+stall stalls all writes
+Fully synchronous to every follower is almost always wrong: you have converted three machines that could fail
+independently into one machine that fails if any of them does. Semi-synchronous with one acknowledgement
+— &quot;commit when the log is on two machines&quot; — is the standard production choice and the answer to give.
+Note what it costs: your write p99 is now the p99 of the fastest of two remote fsyncs, which in practice adds
+2–5 ms, and a sustained follower outage forces you to either block writes or downgrade to asynchronous and
+accept the loss window.
+</p><h3 id="where-lag-comes-from-228">Where lag comes from</h3><p>
+Replication lag is not one thing:
+•
+•
+•
+•
+Apply serialisation. Many systems apply the log with far less parallelism than the leader used to generate
+it. A leader on 16 cores sustaining 8,000 writes/s can feed a follower that applies 3,000/s. Under normal
+load you never notice; the moment a batch job inserts 20 million rows in 10 minutes (33k rows/s), the
+follower falls behind by 23k rows/s for 600 s — a 13.8 M row backlog that drains at 10k/s, so lag peaks
+near 23 minutes. That is the single most common cause of a support ticket saying &quot;my change disap‐
+peared&quot;.
+Long-running read on the follower. A 4-minute analytical query can block WAL apply (Postgres conflict
+handling) or be killed.
+Network saturation. 500 KB/s is nothing, but a 3 TB re-index generating 40 MB/s of WAL will saturate a
+shared 1 Gbps path.
+Follower disk slower than leader&#x27;s. Cheap replicas are a false economy.
+Instrument lag in bytes and seconds, alert at a threshold tied to a product promise (for example &quot;lag above 5 s
+pages someone&quot;), and expose it to the router — the anomaly fixes below all depend on knowing lag per rep‐
+lica.
+</p><h3 id="follower-catch-up-after-a-restart-229">Follower catch-up after a restart</h3><p>
+A follower that has been down for 20 minutes knows its last applied log position. On reconnect it asks the
+leader to resume from that offset. This works only while the leader still has the log: Postgres needs
+wal_keep_size or a replication slot, MySQL needs the binlog retained. If retention is 2 GB and the leader
+produces 500 KB/s, you have 4,000 seconds — about 67 minutes — of grace. Beyond that the follower must
+be rebuilt from a base backup, which for a 2 TB dataset at 200 MB/s is about 2.8 hours plus the WAL accumu‐
+lated during the copy. Replication slots prevent the gap but let a dead follower fill the leader&#x27;s disk, which has
+taken down real clusters. State that trade-off; it is a favourite staff-level probe.
+185</p></section><section id="page-186"><small>Page 186</small><p>Chapter 8. Partitioning, Replication and Resharding
+</p><h3 id="the-anomalies-lag-causes-and-the-fix-for-each-230">The anomalies lag causes, and the fix for each</h3><p>
+Three user-visible bugs come out of asynchronous reads. Each has a specific, cheap fix. Naming the anomaly
+and its fix is what separates &quot;eventual consistency is fine&quot; hand-waving from a real answer.
+</p><h3 id="reading-your-own-writes-231">Reading your own writes</h3><p>
+The user posts a comment, the write goes to the leader, the redirect issues a read that the load balancer sends
+to a follower 300 ms behind, and the comment is not there. The user posts again.
+Browser Read router Leader Lagging follower
+POST comment 991
+201 created with lsn 4821
+GET comments for the post
+forward read
+rows applied up to lsn 4102
+comment 991 is missing
+GET again carrying lsn 4821
+follower is behind so route to leader
+rows include comment 991
+Figure 8.2 — Reading your own writes
+Fixes, cheapest first:
+1.
+2.
+3.
+Read the leader for the objects this user can have modified. &quot;Your own profile from the leader, everyone
+else&#x27;s from a follower.&quot; Costs leader read capacity, which is the resource you were trying to protect, so scope
+it narrowly.
+Sticky reads for a window. After a write, pin that session to the leader for 3–5 seconds — comfortably
+above p99 lag. Cheap, and the whole cost is a small leader read load spike after write bursts.
+Log-position tokens. The write returns its log sequence number; the client sends it back; the router picks a
+replica whose applied position is at least that. This is the correct fix, it is what &quot;read-your-own-writes&quot;
+means precisely, and it costs you a token in the client and lag tracking in the router. Async replication into a
+second device (phone writes, laptop reads) needs the token to be server-side per user, not per connection.
+</p><h3 id="monotonic-reads-going-backwards-232">Monotonic reads going backwards</h3><p>
+Two consecutive reads land on two followers, the second one further behind, and time appears to run back‐
+wards — a comment thread with 12 replies, refresh, 9 replies. Monotonic reads is the guarantee that you
+never see an older state than one you already saw. The fix is routing, not replication: hash the user id to a
+186</p></section><section id="page-187"><small>Page 187</small><p>Chapter 8. Partitioning, Replication and Resharding
+replica so a given user always reads the same one. Cost: you lose even load spreading, and when that replica
+dies the user jumps to a new position, so re-pin by consistent hashing and accept one visible hiccup.
+</p><h3 id="causal-violations-across-objects-233">Causal violations across objects</h3><p>
+Alice asks &quot;where is my package?&quot; and Bob answers &quot;delivered&quot;. They live in different partitions with
+independent replication streams. A reader can see Bob&#x27;s answer before Alice&#x27;s question — an effect with no
+visible cause. Cross-partition ordering is not provided by per-partition replication, full stop.
+Anomaly What the user sees Fix What the fix costs
+Read-your-
+own-writes
+My edit vanished Sticky leader reads for 5 s, or log-
+position tokens
+Leader read load, or token plumbing
+Monotonic
+reads
+Counts and timestamps
+go backwards
+Pin a user to one replica Uneven replica load, hiccup on failover
+Causal viola‐
+tion
+Answer appears before the
+question
+Co-partition the causally related items,
+or carry version vectors
+Loses partition independence, or adds
+metadata to every read
+The pragmatic answer that interviewers accept: put the question and its answers in the same partition so one
+replication stream orders them. The general answer is causal consistency with version vectors, which exists in
+the literature and in a few systems, and is safe to skip unless you are interviewing for a database team.
+Interview probe. Your feed reads go to followers. A user reports that their new post did not appear. What do you
+change? Strong answer. Name the anomaly as read-your-own-writes, not &quot;eventual consistency&quot;. Return the
+commit log position from the write path, have the client carry it, and route the read to a follower whose applied
+position is at or beyond it, falling back to the leader. If I do not want that plumbing in v1, I pin the session to the
+leader for 5 seconds after any write, which is about 3x measured p99 lag, and I accept the extra leader read load.
+Red flag. Candidate says &quot;we&#x27;ll use strong consistency&quot; without saying which replication mode delivers it or that
+write latency roughly doubles when the second fsync is cross-AZ.
+</p><h3 id="leader-failover-and-why-automation-sometimes-causes-the-outage-234">Leader failover, and why automation sometimes causes the outage</h3><p>
+Failover has four steps and each one has a way to hurt you.
+Detection. A heartbeat timeout. Set it to 5 s and a 12-second stop-the-world GC pause on a healthy leader
+triggers a needless failover. Set it to 45 s and you have a 45-second write outage for every real crash. Most
+teams land at 10–20 s with 3 missed heartbeats, and the honest statement is that no timeout distinguishes a
+slow node from a dead one.
+Promotion. Choose the follower with the highest applied log position, ideally by a quorum of controller nodes
+rather than one watchdog. Chapter 9 covers the consensus that makes this safe.
+Lost writes. With asynchronous replication, whatever the old leader had committed but not shipped is gone.
+At 500 writes/s and 200 ms of lag that is roughly 100 writes silently dropped. If those rows carried auto-
+increment ids and you also emitted them to Redis or Kafka, you now have ids downstream that no longer exist
+in the database — a real GitHub outage class. Semi-synchronous replication is how you bound this.
+Split brain. The old leader was not dead, only unreachable, and comes back still believing it is the leader. Two
+leaders accepting conflicting writes to the same rows is the worst outcome in this chapter, because it corrupts
+rather than merely losing. The fix is a fencing token: a monotonically increasing epoch handed out with each
+promotion. Storage, or the shared lock service, rejects any request carrying an epoch below the highest it has
+seen.
+187</p></section><section id="page-188"><small>Page 188</small><p>Chapter 8. Partitioning, Replication and Resharding
+Controllers miss 3
+heartbeats
+Election among
+controllers
+Promote highest-lsn
+follower with epoch 42
+Old leader wakes from GC
+pause
+Storage remembers epoch
+42
+Write with epoch 41 is
+rejected
+Old leader demotes
+itself
+Figure 8.3 — Leader failover, and why automation sometimes causes the outage
+Interview probe. Automated failover fired twice last night with no hardware fault and users saw errors both times.
+What do you do? Strong answer. Failover is not free — each one costs a write outage plus a cold cache, and a
+false positive costs it for nothing. I would widen the detection window, require agreement from multiple observers
+rather than one, add a minimum interval between failovers to stop flapping, and fence the demoted leader with an
+epoch. For a system where a 10-minute manual failover is acceptable, I would make it operator-triggered with
+automated candidate selection, because the automation&#x27;s failure mode is worse than its benefit. Red flag. Can‐
+didate treats failover as instant and lossless, and cannot say how many writes are lost.
+</p><h3 id="multi-leader-replication-235">Multi-leader replication</h3><p>
+Two or more nodes accept writes for the same data and replicate to each other. It is unavoidable in exactly
+three situations: multi-region writes where a cross-region commit latency of 75–150 ms is unacceptable on the
+write path; offline-capable clients, where every phone is a leader; and collaborative editing. Everywhere else it
+is a last resort, and you should say so plainly, because it converts a routing problem into a data-correctness
+problem that never goes away.
+The cost is write conflicts: two leaders accept incompatible writes to the same key within the replication
+window and there is no single order to appeal to.
+188</p></section><section id="page-189"><small>Page 189</small><p>Chapter 8. Partitioning, Replication and Resharding
+Resolution How it works What it costs
+Last-write-wins by
+timestamp
+Highest wall-clock timestamp sur‐
+vives
+Silent data loss, and with 250 ms of NTP skew the older
+write can win. Never for money or inventory
+Per-record versioning with
+a winner rule
+Keep both, pick deterministically Same loss, at least it is deterministic
+Application-level merge Store siblings, resolve on read —
+union the shopping cart
+Deleted items resurrect unless you keep tombstones;
+application code gets harder
+Convergent types, CRDTs Counters, sets and text that merge
+by construction
+Only some data types fit, and metadata grows; correct for
+collaborative text and counters
+Avoid conflicts by home
+region
+Every user&#x27;s writes go to one
+designated region
+Reintroduces cross-region latency after a region failover,
+and requires migration on move
+Conflict-avoidance is the answer to give first: shard write ownership so two leaders rarely touch the same key.
+Then say what happens when it fails anyway, because during a region failover it will.
+</p><h3 id="leaderless-and-quorum-replication-236">Leaderless and quorum replication</h3><p>
+Dynamo-style systems — Cassandra, Riak, ScyllaDB, and to an extent S3 — let the client or a coordinator
+write to several replicas directly. With replicas, acknowledgements required on write and on read:
+guarantees the read set and the write set overlap in at least one node, so a read sees the latest write. With
+, , you tolerate one node down for both reads and writes. $W = 1, R = 1$ is fast and gives
+you nothing. $W = 3, R = 1$ makes reads cheap and writes fragile.
+Three mechanisms keep it honest:
+•
+•
+Sloppy quorum and hinted handoff. If 2 of the 3 home replicas are unreachable, the write is accepted by
+other nodes in the ring, which hold a hint and forward it when the home node returns. Availability goes
+up; the inequality no longer holds during the partition, so a quorum read may miss that write.
+Read repair. A read that sees stale values on some replicas writes the newer value back. Free for hot keys,
+useless for cold ones.
+•
+Anti-entropy. Background comparison of Merkle trees over key ranges so that a divergent range is found in
+~ hash comparisons instead of shipping the whole range. Cassandra repairs can take hours on a
+multi-TB node and are a real operational burden.
+And the sentence to say out loud: a quorum does not give you linearizability. Concurrent writes with
+can leave replicas in different orders; a read during an in-flight write may or may not see it; a failed write that
+reached one replica is neither rolled back nor guaranteed. You get eventual convergence plus a good chance of
+freshness, not a single global order. Linearizability needs consensus, which Chapter 9 covers, or a single leader
+per key.
+Interview probe. You set N equals 3, W equals 2, R equals 2. Is that linearizable? Strong answer. No. The over‐
+lap argument says the read set touches a node that saw the write, but nothing orders concurrent writes, and
+sloppy quorums break even the overlap. It gives me quorum-fresh reads under normal operation and tolerance of
+one node loss. If I need linearizable compare-and-set on a key I use lightweight transactions on Paxos, or a
+single-leader store for that slice of the data, and I pay the coordination round trips. Red flag. Candidate quotes W
+plus R greater than N as if it were a consistency proof, or calls Cassandra &quot;strongly consistent&quot; at quorum.
+189</p></section><section id="page-190"><small>Page 190</small><p>Chapter 8. Partitioning, Replication and Resharding
+</p><h3 id="what-consistency-you-can-honestly-claim-237">What consistency you can honestly claim</h3><p>
+Scheme Honest claim Do not claim
+Single node Linearizable, serializable if configured Any availability during its maintenance
+window
+Leader with async followers,
+reads on leader
+Linearizable for reads and writes Read scaling
+Leader with async followers,
+reads on followers
+Eventual consistency, plus read-your-own-writes
+and monotonic reads if you route for them
+Linearizable, or cross-object causality
+Leader with semi-synchronous
+follower, reads on leader
+Linearizable, bounded loss on failover Zero loss without synchronous-to-all
+Multi-leader Eventual convergence once conflict resolution is
+defined
+Read-your-own-writes across regions, or
+no data loss under last-write-wins
+Leaderless with $W + R &gt; N$ Eventual consistency with quorum-fresh reads in
+the normal case
+Linearizability, monotonic reads, or fresh‐
+ness during a sloppy quorum
+Consensus per key, Raft or
+Paxos
+Linearizable Cheap cross-region writes
+Mid-level candidates are expected to know leader and follower and that lag exists. Senior candidates are
+expected to name the anomaly, pick the routing fix, and quantify the failover loss window. Staff candidates are
+expected to say which product promises are worth the coordination cost and which are not, and to notice that
+most of this chapter&#x27;s complexity disappears if you keep one leader per partition key and route accordingly.
+</p><h3 id="resharding-without-downtime-238">Resharding without downtime</h3><p>
+Choosing a partition key is a whiteboard exercise. Changing one on a live system is a multi-week project with
+a rollback plan, and that is exactly why senior and staff interviews go here. The follow-up is rarely &quot;what is the
+new key&quot;. It is &quot;you have 6 TB and 40k writes per second, walk me through the migration and tell me what
+breaks at each step&quot;.
+There is one playbook. Learn it as an ordered ladder, because the order is the answer.
+190</p></section><section id="page-191"><small>Page 191</small><p>Chapter 8. Partitioning, Replication and Resharding
+dual write on
+backfill in batches
+verify by comparison
+shadow read and diff
+cut over reads
+cut over writes
+decommission old
+Figure 8.4 — Resharding without downtime
+The dotted arrows matter as much as the solid ones: every step before the write cutover is reversible by
+flipping one flag, and steps 4 and 5 routinely bounce back a level when the diff rate refuses to fall.
+191</p></section><section id="page-192"><small>Page 192</small><p>Chapter 8. Partitioning, Replication and Resharding
+</p><h3 id="step-by-step-with-the-failure-mode-of-each-239">Step by step, with the failure mode of each</h3><p>
+Step What you do Failure mode if you get it wrong
+1. Dual
+write
+Application writes to old and new
+layout, old is authoritative
+Non-atomic dual write. New store write fails after old succeeds and you
+silently drop the row. Fix by writing through an outbox or change data
+capture stream instead of two client calls
+2. Backfill Copy historical rows in key-ordered
+batches, skipping rows the dual write
+already placed
+Backfill overwrites a newer live write with an older snapshot value. Fix with
+conditional write on version or updated_at, never blind upsert
+3. Verify Full or sampled row-by-row comparis‐
+on, old versus new
+Comparing at the wrong time and calling a race condition a bug. Every diff
+needs a re-read a second later before it is filed
+4. Shad‐
+ow read
+Serve from old, also read new, diff the
+responses, discard the new one
+Shadow reads double your read load on a cluster already 60 percent hot.
+Sample, do not mirror everything
+5. Cut
+over
+reads
+Flip read traffic to new layout, percent‐
+age by percentage, old still written
+New layout is cold. Cache hit rate starts near zero and p99 triples for the
+first 20 minutes
+6. Cut
+over
+writes
+New layout becomes authoritative, old
+kept in sync in reverse
+This is the one-way door. Once new-only writes land, rollback means a
+reverse backfill
+7. De‐
+commis‐
+sion
+Stop reverse sync, drop old tables,
+remove flags
+Deleting too early. Keep the old copy readable for two weeks minimum
+Interview probe. You are dual writing and the write to the new shard fails. What do you do with the request?
+Strong answer. Nothing user-visible. During the migration the old layout is authoritative, so I return success on
+the old write and record the new-store failure to a repair queue that the backfill job re-reads. The alternative —
+failing the user request because a store that nobody reads yet rejected a write — converts a migration into an
+availability incident. Once writes cut over, the polarity inverts: the new store becomes the one that can fail the
+request and the old one becomes best-effort. Red flag. Candidate wraps both writes in a distributed transaction
+across two clusters, or says &quot;two-phase commit&quot;, without noticing they just made every write depend on two
+systems being up simultaneously.
+</p><h3 id="how-long-the-backfill-actually-takes-240">How long the backfill actually takes</h3><p>
+State the assumptions out loud and do the arithmetic; this is the part interviewers grade.
+Assume 12 billion rows at 500 bytes each, so 6 TB logical. The source cluster runs at 55 percent CPU under
+production traffic, so you budget the backfill 20 percent of capacity and throttle it explicitly rather than letting
+it consume whatever it can grab. Say that throttle lands at 50 MB/s aggregate read, which is 100,000 rows/s
+across 16 worker processes — about 6,000 rows/s each, a reasonable batch reader doing 1,000-row keyed
+scans.
+That 33 hours is the nominal number, and nobody hits it. Add retries on hot partitions, a pause across the two
+daily traffic peaks, and one restart from a bad deploy: assume a 70 percent duty cycle and you get about 47
+hours. Then verification reads both sides again — another 12 TB of reads, and at the same 50 MB/s that is a
+further 33 hours per full pass, so most teams sample instead. Budget a two-day backfill window inside a two-
+week calendar project.
+192</p></section><section id="page-193"><small>Page 193</small><p>Chapter 8. Partitioning, Replication and Resharding
+Data size Throttle Nom‐
+inal
+At 70 percent
+duty cycle
+Practical stance
+200 GB, 400M
+rows
+50 MB/s 1.1 h 1.6 h Do it in one maintenance evening, verify fully
+6 TB, 12B
+rows
+50 MB/s 33 h 47 h Two-day window, sampled verification
+6 TB, 12B
+rows
+200 MB/
+s
+8.3 h 12 h Only if you can prove the source has the headroom, or read from
+followers
+80 TB, 160B
+rows
+200 MB/
+s
+111 h 159 h Do not backfill row by row. Copy files or snapshots per shard, then
+catch up from the change log
+Rule of thumb. If the arithmetic says the backfill is longer than about three days, stop and look for a file-level or
+snapshot-level copy. Row-by-row backfills over a week accumulate more operational incidents than they are
+worth, and the change-log tail you must replay keeps growing while you copy.
+</p><h3 id="split-a-shard-add-shards-or-change-the-key-241">Split a shard, add shards, or change the key</h3><p>
+Ranked by difficulty, cheapest first. Interviewers like this ranking because candidates who have never done a
+migration flatten all three into &quot;we reshard&quot;.
+Migration What moves Typical ef‐
+fort
+Cost you pay
+Split one hot shard Half of one shard&#x27;s key range, to one
+new node
+Hours, often
+automatic
+Brief write pause or elevated latency on
+that range at the split point. Metadata
+churn in the router
+Add shards with con‐
+sistent hashing and
+virtual nodes
+Roughly of every existing shard Days Every shard reads and every new shard
+writes at once. Cluster-wide latency bump
+for the duration
+Add shards with a naive
+hash mod N
+Roughly $(N-1)/N$ of all rows Weeks, full
+playbook
+Almost everything moves. This is why
+nobody should ship mod N
+Change the partition key Every row, into a different physical ar‐
+rangement, plus every query that
+assumed the old key
+Weeks to a
+quarter
+Application rewrite, secondary index re‐
+build, new hot-spot profile you have never
+seen in production
+Changing the shard key is the hardest migration in this book for a reason that has nothing to do with data
+volume. Splitting or adding shards preserves the mapping shape: a row&#x27;s identity still determines its home the
+same way, so the router can be updated and every query in the codebase keeps working. Changing the key
+changes the questions the store can answer cheaply. A user_id-partitioned orders table answers &quot;this user&#x27;s
+orders&quot; with one shard hit; repartitioning by order_created_date for analytics turns that into a scatter-gather
+across all shards. So the migration is not just &quot;copy 6 TB&quot;, it is &quot;copy 6 TB, and simultaneously rewrite forty call
+sites, and discover which of them had an implicit single-shard transaction&quot;. Budget the application work at two
+to three times the data work.
+193</p></section><section id="page-194"><small>Page 194</small><p>Chapter 8. Partitioning, Replication and Resharding
+Interview probe. You must change the partition key of a 6 TB table from user_id to tenant_id. What is the first
+thing you do? Strong answer. Before touching data, I inventory every read path and ask which ones become
+cross-shard. If more than a handful of hot queries turn into scatter-gather, the right answer may be to keep the
+existing table and add a second, differently-partitioned copy maintained by change data capture, rather than
+migrating. Two purpose-shaped copies of the data cost storage and give you eventual consistency between them;
+one migrated table costs a quarter of engineering time. I would price both and say so. Red flag. Candidate starts
+with the backfill script. The data movement is the mechanical part; the query-shape change is the risk.
+</p><h3 id="verifying-with-live-traffic-242">Verifying with live traffic</h3><p>
+Offline comparison proves the past is copied. It says nothing about whether the new layout answers today&#x27;s
+queries the same way. Shadow reads close that gap.
+The mechanism: for a sampled fraction of production reads, the service issues the same logical query against
+the new layout, compares the two responses field by field, discards the new one, and returns the old one.
+Never serve the shadow result and never let its latency or errors affect the request — wrap it in a short
+timeout, 50 ms is typical, and a circuit breaker.
+Sampling arithmetic, assuming 50,000 read QPS: at a 1 percent sample you diff 500 requests/s, 43 million per
+day. That is plenty to find a systematic bug and cheap enough that the new cluster sees 1 percent extra load.
+Start at 0.1 percent to smoke-test the diffing code itself, then ramp.
+What matters is how you classify mismatches, not the headline rate:
+•
+•
+•
+Transient. The diff disappears when you re-read both sides 500 ms later. Cause is the dual-write window
+and replica lag. Expect these; 0.01 to 0.1 percent of sampled reads is normal on a busy table.
+Ordering or formatting. Same rows, different order, or a timestamp serialised with different precision. Fix
+the comparator, not the data. These will dominate your first day and they are not bugs.
+Persistent. The diff survives a re-read. Every single one of these is a real defect: a missed dual-write path, a
+wrong key derivation, a range boundary off by one. Target zero, and treat any nonzero count as a cutover
+blocker.
+Rule of thumb. Go-live gate: persistent mismatch rate at zero for 24 hours of full-traffic-pattern shadow reads
+including a peak, transient rate below 0.05 percent and trending down, and at least one deliberately induced
+failure — kill a new-layout node — showing the shadow path degrades without touching user requests.
+</p><h3 id="rebalancing-three-mechanisms-243">Rebalancing: three mechanisms</h3><p>
+Fixed partition count chosen up front. Pick 1,024 logical partitions on day one and never change the num‐
+ber. Rebalancing is then only &quot;move partition 417 from node 3 to node 9&quot; — pure assignment, no key remap‐
+ping. This is Kafka&#x27;s model and Riak&#x27;s, and it is by far the easiest to reason about. Cost: each partition carries
+fixed overhead — an open file set, a memtable, a replication stream — so 1,024 partitions on 4 nodes means
+256 partitions per node and real memory. And you have capped your maximum node count at 1,024.
+Dynamic splitting. Start with one partition; when it exceeds a threshold — HBase and Bigtable-style systems
+use something in the 10 to 100 GB range per region — split it and hand half away. This is what makes range
+partitioning tolerable, since range keys are unevenly distributed by nature. Cost: split storms. A newly created
+table with sequential keys splits repeatedly under load, each split briefly stalling writes to that range, and a
+bulk load into a fresh table is the classic way to discover this. Pre-splitting on known key boundaries is the
+standard mitigation.
+194</p></section><section id="page-195"><small>Page 195</small><p>Chapter 8. Partitioning, Replication and Resharding
+Moving virtual nodes. With consistent hashing and, say, 256 virtual nodes per physical node, adding a
+physical node claims a spread of virtual node ranges from many existing nodes. Growing from 8 nodes to 9
+moves about percent of data, drawn evenly, instead of the 89 percent that mod N would move. Cost:
+the load spread is statistical, not exact — expect 10 to 15 percent variance between the heaviest and lightest
+node — and a hot key still lands on exactly one virtual node, so consistent hashing does nothing for skew.
+Interview probe. How many partitions would you start with for a service you expect to grow 10x? Strong answer.
+Over-partition early. If I need 8 nodes today and might need 80, I choose 512 or 1,024 logical partitions now, place
+64 to 128 per node, and grow by reassigning partitions rather than resharding. The one-time cost is per-partition
+overhead and slightly worse batch efficiency today; the avoided cost is the entire seven-step migration later.
+Where I would not over-partition is a system whose per-partition overhead is heavy — a full database instance or
+a dedicated replication stream per partition — because then 1,024 partitions is 1,024 things to monitor. Red flag.
+Candidate says &quot;we will just add shards when we need to&quot; with no partition-count decision, then later describes
+consistent hashing as if it solved rebalancing for free.
+</p><h3 id="moving-one-tenant-244">Moving one tenant</h3><p>
+Multi-tenant systems get a much cheaper version of the playbook, because the unit of movement is small and
+self-describing. Tenant 8891 is 40 GB and 300 writes per second. At 50 MB/s that copy is 800 seconds of
+backfill, so the whole seven steps fit inside an afternoon — and for a tenant that small you can afford the
+luxury option: put that tenant&#x27;s writes in a short queue, drain it, copy, flip the routing entry, release. A 5 to 20
+second write pause for one tenant is usually acceptable if you schedule it in their off-hours; a 20 second pause
+for everyone is not.
+That makes per-tenant shard placement a control-plane feature worth building deliberately, not a script
+someone keeps in a home directory. The control plane owns a tenant -&gt; shard table, a move tenant work‐
+flow with states, and the ability to pin a tenant. Three things it buys you:
+•
+•
+•
+Hot tenant isolation. The one customer generating 30 percent of your load gets their own shard, and the
+other 4,000 tenants stop feeling their batch jobs.
+Residency. A tenant that must stay in the EU is placed in an EU shard by policy, checked at write time.
+Tiering. Enterprise tenants on shards with more replicas and better hardware; free tier packed densely.
+The cost is real: a routing lookup on every request, so it must be cached at the edge with a version number
+and invalidation, and now you have a control plane that is a single point of failure for request routing unless
+its data is replicated and cacheable stale. Design it so that a totally dead control plane means &quot;no tenant moves
+and no signups&quot; rather than &quot;no traffic&quot;.
+</p><h3 id="cells-as-failure-and-scaling-units-245">Cells as failure and scaling units</h3><p>
+A cell is a complete, independent copy of the stack — routers, services, shards, cache — sized to serve a
+bounded slice of tenants. Cells do not share data stores. The only shared things are the thin router and the
+control plane.
+195</p></section><section id="page-196"><small>Page 196</small><p>Chapter 8. Partitioning, Replication and Resharding
+Tenant to cell map
+Control plane
+Cell A services
+Cell A shards
+Client Cell router
+Cell B services
+Cell B shards
+Cell C services
+Cell C shards
+Figure 8.5 — Cells as failure and scaling units
+The blast-radius argument is the whole point, and it is arithmetic. Take 500,000 QPS and 40,000 tenants. One
+monolithic deployment: a bad schema migration or a poison-pill request affects 100 percent of tenants. Eight
+cells of 62,500 QPS and 5,000 tenants each: the same incident affects 12.5 percent, and you have seven
+working cells to compare against, which shortens diagnosis dramatically. Cells also give you a deployment
+ladder — ship to cell 1, wait an hour, then cells 2 and 3 — that no amount of staging environment replicates.
+Cell sizing is bounded on both sides. Too large and blast radius creeps back up and the cell stops fitting in one
+team&#x27;s head; too small and per-cell fixed cost dominates. If each cell needs 3 database nodes, 2 routers and a
+cache tier as a floor, 40 cells means 200 nodes of pure overhead. The usual landing zone is a cell that holds 5
+to 15 percent of total traffic, which means 8 to 20 cells, and a documented maximum — &quot;a cell is full at 80k
+QPS or 20 TB&quot; — that triggers creating the next one rather than growing this one.
+Routing to a cell must be stable and cheap: hash the tenant id, or look it up in the map when you need per-
+tenant placement. Keep the router stateless and its data cacheable, because the router is the one component
+whose failure is global. Cross-cell requests are the thing that kills the model — if a request in cell A needs data
+from cell B, you have rebuilt the monolith with extra hops. Accept that some features become per-cell only, or
+are served from a separate global read-only aggregate.
+The cost of cells, plainly: every operational task multiplies. Deploys, migrations, capacity planning and
+incident response all become &quot;times 12&quot;, so you must invest in automation before cells pay off. Below roughly
+50 engineers and a few hundred thousand QPS, cells usually cost more than they save, and saying that in an
+interview reads as judgement rather than ignorance.
+</p><h3 id="multi-region-topologies-246">Multi-region topologies</h3><p>
+Assume 1 to 2 ms intra-region round trip, 60 to 70 ms between US coasts, and 80 to 90 ms between Virginia
+and Frankfurt. Every number below follows from those.
+196</p></section><section id="page-197"><small>Page 197</small><p>Chapter 8. Partitioning, Replication and Resharding
+Topology Read
+latency
+Write
+latency
+RPO RTO Com‐
+plexity
+Choose when
+Single region,
+cross-region
+backups
+2 ms 5 ms Minutes to
+hours, the
+snapshot in‐
+terval
+Hours, restore and
+repoint
+Low Almost every system before it
+has paying enterprise custom‐
+ers. Say this out loud as your
+starting point
+Active-
+passive,
+async replica‐
+tion
+2 ms 5 ms Seconds to a
+minute of
+replication lag
+5 to 30 min, pro‐
+mote follower
+Medi‐
+um
+You need a real disaster story
+and can tolerate losing the last
+few seconds of writes
+Read-local,
+write-global
+2 ms loc‐
+ally
+85 ms from
+the far region
+Zero within
+the leader re‐
+gion
+Minutes, elect new
+leader region
+Medi‐
+um
+Read-heavy globally, single-di‐
+git percent writes. The 85 ms
+write is the price of one author‐
+itative copy
+Active-active,
+partitioned
+ownership
+2 ms for
+owned
+keys
+2 ms for
+owned keys,
+85 ms other‐
+wise
+Near zero per
+key
+Seconds for unaf‐
+fected keys,
+minutes for the
+failed region&#x27;s keys
+High Users have a natural home re‐
+gion. This is the sweet spot
+most large systems land on
+Fully active-
+active, con‐
+flict resolution
+2 ms 2 ms Near zero Seconds Very
+high
+Only when writes to the same
+key genuinely arrive in two re‐
+gions and you can define a
+merge rule you would defend to
+a customer
+The last row deserves a warning. Fully active-active means two regions accept conflicting writes to the same
+key, so you need last-write-wins with synchronised clocks and accepted data loss, or CRDTs, or application-
+level merge. Every one of those is a product decision disguised as an infrastructure one: &quot;whose edit wins&quot; is a
+question for whoever owns the feature. Counters and sets merge cleanly; a bank balance and a seat reserva‐
+tion do not. Partitioned ownership avoids the whole problem by making exactly one region authoritative per
+key, and getting there is usually the better engineering answer.
+Interview probe. Your service is in us-east-1 only. The CTO wants multi-region. What do you build? Strong an‐
+swer. I ask which of three problems we are solving, because they have different answers: disaster recovery,
+latency for distant users, or a residency requirement. Disaster recovery is satisfied by cross-region backups with a
+rehearsed restore, which is a week of work. Latency wants read replicas near users, which is a month. Residency
+wants per-region data ownership and is a quarter, because the routing and the schema both change. Active-active
+is not on that list unless we have a stated availability target that a 15-minute failover cannot meet. Red flag. Can‐
+didate jumps to active-active with conflict resolution and never mentions RPO, RTO, or the fact that the failover
+path has never been tested.
+In practice. The most common multi-region failure is not the region going down. It is discovering during a real
+event that the failover runbook was written 18 months ago, the passive region is two schema versions behind, and
+its capacity was quietly scaled down to save money. Untested failover has an effective RTO of infinity. Teams that
+actually survive region events run a scheduled failover — monthly or quarterly — and treat the drill as the deliver‐
+able.
+197</p></section><section id="page-198"><small>Page 198</small><p>Chapter 8. Partitioning, Replication and Resharding
+</p><h3 id="data-residency-as-a-design-constraint-247">Data residency as a design constraint</h3><p>
+GDPR, India&#x27;s payment-data localisation rules, and various national requirements turn &quot;which region holds this
+row&quot; from an optimisation into a correctness property. Treat it the way you treat a partition key, because that is
+what it becomes.
+The workable pattern: pin a home region on the user or tenant record at creation, make it immutable in
+practice, and prefix the routing key with it so region is decidable before any data access. eu.tenant_8891
+routes to EU infrastructure without a lookup that itself might cross a border. Enforce it at the write path — a
+service in us-east that receives a write for an eu. key rejects it rather than helpfully storing it.
+The costs are structural and worth naming in an interview:
+•
+•
+•
+•
+No global joins or global uniqueness. A globally unique email address across regions needs either a
+global index, which reintroduces cross-border data, or per-region uniqueness plus a stripped-down global
+directory holding only a hash and a region pointer.
+Regional secondary indexes only. Search becomes per-region, and &quot;search all customers&quot; becomes a fan-
+out that returns partial results when one region is down.
+Analytics splits. Either aggregate pseudonymised data centrally, or run per-region pipelines and combine
+only counts. Both are more work than one warehouse.
+Moving a tenant across regions is a legal event, not just a data copy, so the per-tenant move workflow
+needs an approval step.
+The compensation is that residency and active-active partitioned ownership are the same design. Once every
+key has an authoritative region, you have both compliance and local-latency writes, and the migration story
+reduces to the tenant-move workflow you already built.
+198</p></section><footer><a href="../chapter-7-non-relational-stores-and-choosing-one/">← Previous chapter</a><a href="../chapter-9-consistency-consensus-and-distributed-transactions/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

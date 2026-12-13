@@ -1,0 +1,587 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 15. Prefix Sums and Difference Arrays</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 15. Prefix Sums and Difference Arrays</h1><a href="../../The-Coding-Interview-Guide.pdf#page=425">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-trade-pay-o-n-once-answer-every-query-in-o-1-638">The trade: pay O(n) once, answer every query in O(1)</a><a href="#recognition-signals-639">Recognition signals</a><a href="#prefix-variants-and-the-property-each-one-needs-640">Prefix variants, and the property each one needs</a><a href="#composing-with-a-hash-map-641">Composing with a hash map</a><a href="#the-plus-one-minus-one-transformation-642">The plus-one-minus-one transformation</a><a href="#difference-arrays-the-dual-technique-643">Difference arrays: the dual technique</a><a href="#counting-overlapping-intervals-with-a-difference-array-644">Counting overlapping intervals with a difference array</a><a href="#two-dimensions-645">Two dimensions</a><a href="#where-the-technique-stops-646">Where the technique stops</a><a href="#problems-647">Problems</a><a href="#p1-range-sum-query-on-an-immutable-array-easy-648">P1. Range sum query on an immutable array — Easy</a><a href="#p2-subarray-sum-equals-k-medium-649">P2. Subarray sum equals k — Medium</a><a href="#p3-count-subarrays-with-a-sum-divisible-by-k-medium-650">P3. Count subarrays with a sum divisible by k — Medium</a><a href="#p4-longest-subarray-with-equal-counts-of-two-values-medium-651">P4. Longest subarray with equal counts of two values — Medium</a><a href="#p5-contiguous-subarray-with-sum-zero-medium-652">P5. Contiguous subarray with sum zero — Medium</a><a href="#p6-pivot-index-where-left-and-right-sums-are-equal-easy-653">P6. Pivot index where left and right sums are equal — Easy</a><a href="#p7-product-of-an-array-except-self-medium-654">P7. Product of an array except self — Medium</a><a href="#p8-number-of-subarrays-with-an-odd-sum-medium-655">P8. Number of subarrays with an odd sum — Medium</a><a href="#p9-count-of-subarrays-with-a-given-xor-medium-656">P9. Count of subarrays with a given XOR — Medium</a><a href="#p10-range-addition-medium-657">P10. Range addition — Medium</a><a href="#p11-corporate-flight-bookings-medium-658">P11. Corporate flight bookings — Medium</a><a href="#p12-peak-passengers-or-meeting-rooms-over-time-medium-659">P12. Peak passengers or meeting rooms over time — Medium</a><a href="#questions-interviewers-actually-ask-660">Questions interviewers actually ask</a><a href="#chapter-15-checklist-661">Chapter 15 checklist</a></nav></details></aside><article><section id="page-425"><small>Page 425</small><p>Chapter 15. Prefix Sums and Difference Arrays
+Chapter 15. Prefix Sums and Difference Arrays
+This chapter delivers two small templates and the recognition signals that fire them. A prefix sum turns any
+number of range-sum queries on static data into O(1) lookups after one O(n) pass; a difference array does the
+mirror image, making range updates O(1) each with one O(n) pass at the end. Prefix sums show up in a large
+fraction of array rounds, usually disguised as a subarray-counting question rather than as a query API, and
+difference arrays are the technique candidates most often fail to name at all. Everything here is derivable in an
+interview once you have seen it once, which is exactly why it is worth seeing once. Fenwick trees and segment
+trees, which handle updates interleaved with queries, are deliberately excluded — Chapter 11 owns them.
+</p><h3 id="the-trade-pay-o-n-once-answer-every-query-in-o-1-638">The trade: pay O(n) once, answer every query in O(1)</h3><p>
+Given nums of length n, the brute force for a range-sum query is a loop: O(n) per query, O(qn) for q queries.
+Precompute instead.
+Define prefix[i] as the sum of the first i elements — the sum of everything strictly before index i. So pre‐
+fix[0] = 0, prefix[1] = nums[0], and in general prefix[i + 1] = prefix[i] + nums[i]. The array has
+length n + 1.
+The inclusive range sum of nums[left..right] is
+Say the bounds out loud when you write this. prefix is indexed by exclusive end position; the query is stated
+with an inclusive end. That mismatch is where the off-by-one lives. If you instead build a prefix of length n
+with prefix[i] meaning &quot;sum through index i inclusive&quot;, the formula becomes prefix[right] - pre‐
+fix[left - 1] and you must special-case left == 0 because prefix[-1] does not exist. The leading zero is
+not decoration. It is the element that makes the empty prefix a real value, so a range starting at index 0 needs
+no branch. Interviewers notice which convention you pick, and they notice whether you had to patch it after‐
+wards.
+Cost: O(n) time and O(n) extra memory once, then O(1) per query. If the source array is yours to destroy you
+can build the prefix in place, but the sentinel convention is worth the extra slot.
+</p><h3 id="recognition-signals-639">Recognition signals</h3><p>
+Reach for a prefix sum when you see any of these:
+•
+•
+•
+•
+Many range-sum queries against data that does not change between queries.
+Any question about subarray sums — contiguity plus sums means differences of prefixes, always.
+Any question where the answer at position i depends on an aggregate of everything before i (or after,
+which is the same technique run backwards).
+A &quot;balanced&quot;, &quot;equal number of&quot;, or &quot;same count of&quot; phrasing over a contiguous stretch.
+Reach for a difference array when the signal is reversed: many range updates and one final read of the whole
+array.
+425</p></section><section id="page-426"><small>Page 426</small><p>Chapter 15. Prefix Sums and Difference Arrays
+</p><h3 id="prefix-variants-and-the-property-each-one-needs-640">Prefix variants, and the property each one needs</h3><p>
+Prefix works for any associative operation. Range queries additionally need an inverse, because a range is
+computed by cancelling a prefix.
+Prefix of Combine Inverse Range query? Interview use
+Sum + - Yes Subarray sums, the default
+XOR^ ^ itself Yes Subarray XOR counting, unusually clean
+Count of a predicate + - Yes &quot;How many vowels in s[l..r]&quot;
+Product * / Only if no zeros Product except self, with a workaround
+Maximum max none No Running max only, e.g. best-so-far
+Per-character counts + per bucket- per bucket Yes, 26 arrays Anagram and frequency substring checks
+Two entries need comment. Prefix product is not safely invertible: division by zero kills it, and even without
+zeros, integer division loses precision in most languages. The workaround is to avoid division entirely by
+keeping a prefix product and a suffix product and multiplying them, which is problem P7. Prefix maximum
+has no inverse — max cannot be undone — so it gives you max(nums[0..i]) cheaply and gives you nothing at
+all for an arbitrary range. If a question wants arbitrary range maxima on static data, that is a sparse table, and
+sparse tables are competitive-programming furniture that interviewers almost never ask for; skip them. If it
+wants range maxima with updates, that is Chapter 11.
+Per-character prefixes are worth internalising for string questions: build 26 prefix arrays (or one array of 26-
+slot rows) and any substring&#x27;s letter histogram is a O(26) subtraction, which is how you answer &quot;can s[l..r]
+be rearranged into a palindrome&quot; for many queries.
+</p><h3 id="composing-with-a-hash-map-641">Composing with a hash map</h3><p>
+The single highest-yield combination in this chapter. The principle: a question about subarrays is a question
+about pairs of prefix values. Subarray nums[i..j] has sum k exactly when prefix[j + 1] - prefix[i] =
+k, so counting qualifying subarrays means counting pairs of prefix values that differ by k. A hash map from
+prefix value to how many times it has occurred answers that in one pass.
+The invariant, stated at the top of the loop body: seen holds the multiset of prefix values for all prefixes strictly
+shorter than the current one. Initialise it with {0: 1} — the empty prefix — or every subarray that starts at
+index 0 will be missed. That initialisation is the zero-sum sentinel, and forgetting it is the most common bug in
+this family.
+For divisibility questions, replace the prefix value with its remainder class modulo k: two prefixes with the
+same remainder bracket a subarray whose sum is divisible by k. Chapter 5 covers hash-map mechanics; here it
+is just the lookup structure.
+</p><h3 id="the-plus-one-minus-one-transformation-642">The plus-one-minus-one transformation</h3><p>
+Worth naming because it converts several unrelated-looking problems into subarray-sum problems. Map one
+category to +1 and the other to -1. Then a stretch with an equal count of the two categories is exactly a
+stretch summing to zero, and &quot;longest balanced substretch&quot; becomes &quot;longest zero-sum subarray&quot;, which is
+&quot;two equal prefix values, as far apart as possible&quot;.
+426</p></section><section id="page-427"><small>Page 427</small><p>Chapter 15. Prefix Sums and Difference Arrays
+Store the first index at which each prefix value occurred and never overwrite it; the distance from that first
+occurrence to the current index is the longest candidate ending here. Problems it solves: equal numbers of
+zeros and ones; equal numbers of two given letters; a stock series with equal up-days and down-days; equal
+counts of even and odd numbers; and &quot;longest subarray where the majority ties&quot; phrasings. It also generalises
+to k categories by mapping each to a distinct counter and hashing the tuple of pairwise differences, but that
+generalisation is rare enough to skip unless asked.
+Interview probe. Why does storing the first occurrence of each prefix value give the longest subarray, rather than
+needing all occurrences? Strong answer. For a fixed right end j, every valid left end has the same prefix value,
+so the longest one is the earliest. Keeping only the minimum index per value loses nothing, and it keeps the pass
+at O(n). Red flag. Candidate stores a list of indices per prefix value and scans it, turning an O(n) solution into
+O(n^2) in the worst case.
+</p><h3 id="difference-arrays-the-dual-technique-643">Difference arrays: the dual technique</h3><p>
+The reverse workload: apply m range updates &quot;add v to every element in [l, r]&quot;, then read the final array
+once. Naively that is O(n) per update and O(mn) total.
+Store deltas instead of values. Keep diff of length n + 1, all zeros. To add v on [l, r], do diff[l] += v
+and diff[r + 1] -= v. Nothing else. Once every update has been recorded, the final array is the running
+prefix sum of diff: arr[i] = diff[0] + diff[1] + ... + diff[i].
+Why it works: the prefix sum at index i accumulates every +v whose start is at or before i and every -v
+whose start-plus-one is at or before i. An update contributes v for exactly the indices in [l, r]. The extra
+slot at index n exists so that r = n - 1 has somewhere to write its cancellation — again a sentinel that
+removes a special case.
+Workload Naive Difference array
+One range update O(r - l + 1) O(1)
+m range updates O(mn) O(m)
+Final read of all values O(n) O(n) once
+Extra space O(1) O(n)
+427</p></section><section id="page-428"><small>Page 428</small><p>Chapter 15. Prefix Sums and Difference Arrays
+diff array of zeros
+length n plus 1
+next update l r v
+diff at l gains v
+diff at r plus 1 loses v
+all updates recorded
+running prefix sum over
+diff
+final values array
+Figure 15.1 — Difference arrays: the dual technique
+</p><h3 id="counting-overlapping-intervals-with-a-difference-array-644">Counting overlapping intervals with a difference array</h3><p>
+This is sweep-line counting in array form and it is the cheapest correct answer to a whole family of problems.
+Given intervals, increment diff[start], decrement diff[end], then prefix-sum: the running value at each
+point is the number of intervals covering it. The maximum of that running value is the maximum concurrency
+— meeting rooms needed, peak passengers, peak CPU.
+Half-open versus closed intervals decide whether you write diff[end] or diff[end + 1]. If an interval end‐
+ing at time t frees the resource for one starting at t, treat intervals as half-open and decrement at end. Say
+which convention you are using before you write it.
+Many candidates reach for a min-heap of end times here. The heap works and costs O(m log m); the differ‐
+ence array costs O(m + T) where T is the coordinate range, so it wins outright when times are small integers
+(hours in a day, station indices, ages 0–120) and loses when coordinates are large or fractional. If coordinates
+are large, sort the 2m events instead — same idea, O(m log m), no heap needed. Reaching for a heap when
+the coordinate space is bounded is a mild red flag.
+428</p></section><section id="page-429"><small>Page 429</small><p>Chapter 15. Prefix Sums and Difference Arrays
+</p><h3 id="two-dimensions-645">Two dimensions</h3><p>
+For a matrix, define P[i][j] as the sum of the submatrix from the origin to row i - 1, column j - 1 inclus‐
+ive, with a zero row and zero column in front. Build with inclusion-exclusion:
+The - P[i][j] corrects the region counted by both neighbours. The rectangle sum for rows r1..r2 and
+columns c1..c2 inclusive is the same identity read backwards:
+def build_2d_prefix(grid: list[list[int]]) -&gt; list[list[int]]:
+rows = len(grid)
+cols = len(grid[0]) if rows else 0
+p: list[list[int]] = [[0] * (cols + 1) for
+_
+in range(rows + 1)]
+for i in range(rows):
+for j in range(cols):
+p[i + 1][j + 1] = p[i][j + 1] + p[i + 1][j] - p[i][j] + grid[i][j]
+return p
+Build is O(rc) time and space; each query is O(1).
+The 2D difference array mirrors it. To add v to the rectangle r1..r2 by c1..c2: d[r1][c1] += v, d[r1][c2
++ 1] -= v, d[r2 + 1][c1] -= v, d[r2 + 1][c2 + 1] += v. Then take a 2D prefix sum of d to recover the
+grid. Four corner writes per update, O(1) each, one O(rc) integration at the end. This appears in &quot;flip a
+rectangle of cells m times&quot; questions and in image-processing framings.
+</p><h3 id="where-the-technique-stops-646">Where the technique stops</h3><p>
+Prefix sums assume the underlying data is frozen between the build and the queries. One element update
+invalidates a suffix of the prefix array, costing O(n) to repair. If the problem interleaves updates with queries,
+prefix sums are the wrong structure and Chapter 11 applies: a Fenwick tree gives O(log n) for both. State
+that boundary yourself in the interview — it shows you know why the cheap technique is legal here.
+Interview probe. Your prefix solution is O(1) per query. What breaks if I let me update a single element between
+queries? Strong answer. Every prefix entry from that index onward changes, so a repair is O(n) and q inter‐
+leaved updates cost O(qn). That is the signal to switch to a Fenwick tree for O(log n) update and O(log n) pre‐
+fix query. Red flag. Candidate insists prefix sums still work and rebuilds the whole array per update without
+acknowledging the cost.
+</p><h3 id="problems-647">Problems</h3><p>
+</p><h3 id="p1-range-sum-query-on-an-immutable-array-easy-648">P1. Range sum query on an immutable array — Easy</h3><p>
+Pattern. Prefix sum, precomputed once
+Frequency. Very common · large cloud vendors, search, fintech
+Problem. Build a structure over an immutable integer array supporting range_sum(left, right), inclusive
+on both ends, called many times.
+429</p></section><section id="page-430"><small>Page 430</small><p>Chapter 15. Prefix Sums and Difference Arrays
+Brute force. Loop the range per query: O(n) each, O(qn) overall.
+Insight. A range sum is a difference of two prefix sums, so one pass buys unlimited O(1) queries.
+Solution.
+class RangeSum:
+def __init__(self, nums: list[int]) -&gt; None:
+self.prefix: list[int] = [0] * (len(nums) + 1)
+for i, value in enumerate(nums):
+self.prefix[i + 1] = self.prefix[i] + value
+def range_sum(self, left: int, right: int) -&gt; int:
+&quot;&quot;&quot;Inclusive on both ends. Returns 0 for an empty or inverted range.&quot;&quot;&quot;
+if left &gt; right:
+return 0
+return self.prefix[right + 1] - self.prefix[left]
+Complexity. Build O(n) time and O(n) space; query O(1). The build dominates for small q, the queries for
+large q.
+Edge cases. Empty array gives prefix = [0]; left == 0; left == right; inverted range.
+Follow-ups.
+•
+Two dimensions — use the inclusion-exclusion formula above.
+•
+•
+Element updates allowed — Fenwick tree.
+Immutable but enormous, queries sparse — do not precompute at all.
+</p><h3 id="p2-subarray-sum-equals-k-medium-649">P2. Subarray sum equals k — Medium</h3><p>
+Pattern. Prefix sum with a hash map of counts
+Frequency. Very common · every large technology company
+Problem. Count contiguous subarrays of nums summing to k. Values may be negative.
+Brute force. All O(n^2) start-end pairs with a running sum: O(n^2) time.
+Insight. sum(i..j) == k means prefix[j + 1] - prefix[i] == k, so for each right end count how many
+earlier prefixes equal running - k.
+Solution.
+def subarray_sum_equals_k(nums: list[int], k: int) -&gt; int:
+seen: dict[int, int] = {0: 1} # empty prefix
+running= 0
+count = 0
+for value in nums:
+running += value
+count += seen.get(running- k, 0)
+seen[running] = seen.get(running, 0) + 1
+return count
+Complexity. Time O(n), space O(n) for the map. Hashing dominates.
+Edge cases. Empty array returns 0; k == 0; negatives, which are exactly why a sliding window is illegal here.
+Follow-ups.
+•
+•
+Why not a sliding window? Negative values break monotonicity of the running sum.
+Return the longest such subarray instead — store first index, not count.
+430</p></section><section id="page-431"><small>Page 431</small><p>Chapter 15. Prefix Sums and Difference Arrays
+•
+All positive values? Then a window works in O(1) space.
+Interview probe. Why initialise the map with {0: 1}? Strong answer. It represents the empty prefix. Without it, a
+subarray starting at index 0 whose sum is k finds no matching earlier prefix and is never counted. Red flag. Can‐
+didate patches the miss with an if running == k: count += 1 special case and does not see it is the same
+thing.
+</p><h3 id="p3-count-subarrays-with-a-sum-divisible-by-k-medium-650">P3. Count subarrays with a sum divisible by k — Medium</h3><p>
+Pattern. Prefix sum modulo, remainder classes
+Frequency. Common · large cloud vendors, quantitative firms
+Problem. Count contiguous subarrays whose sum is divisible by k, with k positive and values possibly negat‐
+ive.
+Brute force. All pairs with a running sum: O(n^2).
+Insight. Two prefixes with the same remainder modulo k bracket a subarray divisible by k. Count pairs per
+remainder class.
+Solution.
+def subarrays_divisible_by_k(nums: list[int], k: int) -&gt; int:
+counts: list[int] = [0] * k
+counts[0] = 1 # empty prefix has remainder 0
+running= 0
+total = 0
+for value in nums:
+running= (running + value) % k # Python normalises to 0..k-1
+total += counts[running]
+counts[running] += 1
+return total
+Complexity. Time O(n), space O(k). Space is bounded by k, not n, which is worth saying aloud.
+Edge cases. Negative sums — in Java, C++ or Go, % can return a negative remainder, so write ((running %
+k) + k) % k. Mention this even in Python; interviewers ask. Also k == 1, where every subarray qualifies.
+Follow-ups.
+•
+•
+Longest such subarray — store the first index per remainder.
+Same template as P2 with the key replaced by a remainder class.
+</p><h3 id="p4-longest-subarray-with-equal-counts-of-two-values-medium-651">P4. Longest subarray with equal counts of two values — Medium</h3><p>
+Pattern. Plus-one-minus-one, first-occurrence map
+Frequency. Very common · social, search, large cloud vendors
+Problem. Given a binary array, return the length of the longest contiguous subarray with an equal number of
+zeros and ones.
+Brute force. Every subarray, counting as you extend: O(n^2).
+Insight. Map one value to +1 and the other to -1; balanced becomes zero-sum, and zero-sum becomes &quot;two
+equal prefix values&quot;.
+Solution. This is the shared template for P4 and P5 — only the mapping differs.
+431</p></section><section id="page-432"><small>Page 432</small><p>Chapter 15. Prefix Sums and Difference Arrays
+def longest_equal_counts(nums: list[int], plus: int, minus: int) -&gt; int:
+first_index: dict[int, int] = {0: -1} # empty prefix ends before index 0
+running= 0
+best = 0
+for i, value in enumerate(nums):
+if value == plus:
+running += 1
+elif value == minus:
+running-= 1
+if running in first_index:
+best = max(best, i- first_index[running])
+else:
+first_index[running] = i
+return best
+Complexity. Time O(n), space O(n).
+Edge cases. Empty or single element returns 0; all-equal input returns 0; values that are neither plus nor
+minus leave the balance untouched and are absorbed into the span, which you should confirm is the intended
+reading.
+Follow-ups.
+•
+•
+Return the subarray bounds, not just the length.
+Equal counts of three categories — hash the tuple of differences.
+</p><h3 id="p5-contiguous-subarray-with-sum-zero-medium-652">P5. Contiguous subarray with sum zero — Medium</h3><p>
+Pattern. Prefix sum, duplicate detection
+Frequency. Common · fintech, large cloud vendors
+Problem. Report whether a zero-sum contiguous subarray exists, and return the longest one&#x27;s length.
+Brute force. O(n^2) over all subarrays.
+Insight. A zero-sum subarray is precisely a repeated prefix value; existence is &quot;any duplicate prefix&quot;, longest is
+&quot;furthest-apart duplicate&quot;.
+Solution. Identical template to P4 with the identity mapping — that is the point of naming plus-one-minus-
+one as a transformation.
+def longest_zero_sum(nums: list[int]) -&gt; int:
+first_index: dict[int, int] = {0: -1}
+running= 0
+best = 0
+for i, value in enumerate(nums):
+running += value
+if running in first_index:
+best = max(best, i- first_index[running])
+else:
+first_index[running] = i
+return best
+def has_zero_sum_subarray(nums: list[int]) -&gt; bool:
+return longest_zero_sum(nums) &gt; 0
+Complexity. Time O(n), space O(n).
+Edge cases. A single 0 element is a valid answer of length 1; the {0: -1} seed is what catches a prefix that is
+itself zero.
+432</p></section><section id="page-433"><small>Page 433</small><p>Chapter 15. Prefix Sums and Difference Arrays
+Follow-ups.
+•
+•
+Count zero-sum subarrays instead — switch to the counting map of P2 with k = 0.
+Subarray summing to a target — same code, look up running - target.
+</p><h3 id="p6-pivot-index-where-left-and-right-sums-are-equal-easy-653">P6. Pivot index where left and right sums are equal — Easy</h3><p>
+Pattern. Running prefix against a known total
+Frequency. Common · phone screens everywhere
+Problem. Return the leftmost index i such that the sum strictly left of i equals the sum strictly right of i, or
+-1.
+Brute force. For each i, sum both sides: O(n^2).
+Insight. The right sum is total - left - nums[i], so one running left sum and one total suffice; no prefix
+array is needed.
+Solution.
+def pivot_index(nums: list[int]) -&gt; int:
+total = sum(nums)
+left = 0
+for i, value in enumerate(nums):
+if left == total- left- value:
+return i
+left += value
+return -1
+Complexity. Time O(n), space O(1). The O(1) space is the expected answer; materialising a prefix array
+works but is strictly worse.
+Edge cases. Empty array returns -1; index 0 can be the pivot when the rest sums to zero; negatives are fine.
+Follow-ups.
+•
+•
+Split into two equal halves by value instead of around a pivot.
+Return all pivot indices.
+</p><h3 id="p7-product-of-an-array-except-self-medium-654">P7. Product of an array except self — Medium</h3><p>
+Pattern. Prefix and suffix aggregates
+Frequency. Very common · every large technology company
+Problem. Return out[i] equal to the product of all elements except nums[i], without using division, in
+O(n).
+Brute force. Nested loops multiplying all but i: O(n^2).
+Insight. The answer is prefix-product-before- i times suffix-product-after- i; two sweeps and the output array
+give it without division and without a zero special case.
+Solution.
+def product_except_self(nums: list[int]) -&gt; list[int]:
+n = len(nums)
+out: list[int] = [1] * n
+running= 1
+for i in range(n):
+433</p></section><section id="page-434"><small>Page 434</small><p>Chapter 15. Prefix Sums and Difference Arrays
+out[i] = running
+running *= nums[i]
+running= 1
+for i in range(n- 1,
+out[i] *= running
+running *= nums[i]
+return out
+-1,
+-1):
+Complexity. Time O(n), space O(1) beyond the output. The two sweeps dominate.
+Edge cases. One zero puts the whole product in that slot and zeros elsewhere — handled automatically. Two
+or more zeros give all zeros. Empty and single-element inputs return [] and [1].
+Follow-ups.
+•
+With division allowed, count zeros and branch on zero, one, or many — say this is simpler but usually
+banned.
+•
+Same shape as prefix-max and suffix-max problems such as trapping rain water.
+</p><h3 id="p8-number-of-subarrays-with-an-odd-sum-medium-655">P8. Number of subarrays with an odd sum — Medium</h3><p>
+Pattern. Parity prefix, two-bucket count
+Frequency. Occasional · large cloud vendors, quantitative firms
+Problem. Count contiguous subarrays whose sum is odd; the count can be large, so return it modulo
+10^9 + 7.
+Brute force. All subarrays with a running sum: O(n^2).
+Insight. Only the parity of each prefix matters, and a subarray is odd exactly when its two bounding prefixes
+have different parity, so two counters replace the hash map.
+Solution.
+def count_odd_sum_subarrays(nums: list[int]) -&gt; int:
+modulus = 10 ** 9 + 7
+parity_counts: list[int] = [1, 0] running= 0
+total = 0
+for value in nums:
+running ^= value &amp; 1
+total += parity_counts[1 - running]
+parity_counts[running] += 1
+return total % modulus
+# the empty prefix is even
+Complexity. Time O(n), space O(1).
+Edge cases. Empty array returns 0; all-even input returns 0; negatives are fine because value &amp; 1 is the par‐
+ity in two&#x27;s complement.
+Follow-ups.
+•
+•
+Count even-sum subarrays — same pass, take the same-parity bucket.
+Generalise to sums with a given remainder modulo m — that is P3&#x27;s template with m buckets.
+</p><h3 id="p9-count-of-subarrays-with-a-given-xor-medium-656">P9. Count of subarrays with a given XOR — Medium</h3><p>
+Pattern. Prefix XOR with a hash map
+Frequency. Common · quantitative firms, large cloud vendors, systems teams
+434</p></section><section id="page-435"><small>Page 435</small><p>Chapter 15. Prefix Sums and Difference Arrays
+Problem. Count contiguous subarrays whose XOR equals k.
+Brute force. All pairs with a running XOR: O(n^2).
+Insight. XOR is its own inverse, so xor(i..j) = P[j + 1] ^ P[i]; the partner of running is running ^ k,
+with no subtraction and no overflow.
+Solution. Same template as P2, with ^ replacing + and -
+.
+def count_subarrays_with_xor(nums: list[int], k: int) -&gt; int:
+seen: dict[int, int] = {0: 1}
+running= 0
+total = 0
+for value in nums:
+running ^= value
+total += seen.get(running^ k, 0)
+seen[running] = seen.get(running, 0) + 1
+return total
+Complexity. Time O(n), space O(n).
+Edge cases. k == 0 counts subarrays with XOR zero, including single zero elements; empty array returns 0.
+Follow-ups.
+•
+•
+Longest subarray with XOR k — first-index map instead of counts.
+Maximum subarray XOR — that needs a binary trie, a different chapter&#x27;s structure.
+</p><h3 id="p10-range-addition-medium-657">P10. Range addition — Medium</h3><p>
+Pattern. Difference array
+Frequency. Common · large cloud vendors, infrastructure teams
+Problem. Start with an array of length zeros. Apply updates (start, end, delta), inclusive on both ends,
+then return the final array.
+Brute force. Write every cell of every range: O(mn).
+Insight. Record only where the delta turns on and where it turns off; integrate once at the end.
+Solution. This is the template shared by P10, P11 and P12.
+def range_addition(length: int, updates: list[tuple[int, int, int]]) -&gt; list[int]:
+diff: list[int] = [0] * (length + 1)
+for start, end, delta in updates:
+diff[start] += delta
+diff[end + 1] -= delta
+result: list[int] = [0] * length
+running= 0
+for i in range(length):
+running += diff[i]
+result[i] = running
+return result
+Complexity. Time O(m + n), space O(n). With m large this is a decisive win over O(mn).
+Edge cases. length == 0 returns []; end == length - 1 writes into the sentinel slot, which is why the
+array is length + 1; negative deltas are fine.
+Follow-ups.
+•
+Two dimensions — four corner writes and a 2D integration.
+435</p></section><section id="page-436"><small>Page 436</small><p>Chapter 15. Prefix Sums and Difference Arrays
+•
+Queries interleaved with updates — Fenwick tree over the difference array.
+</p><h3 id="p11-corporate-flight-bookings-medium-658">P11. Corporate flight bookings — Medium</h3><p>
+Pattern. Difference array in disguise
+Frequency. Common · travel, ticketing, large cloud vendors
+Problem. There are n flights numbered 1 to n. Each booking (first, last, seats) reserves seats on
+every flight from first to last inclusive. Return seats reserved per flight.
+Brute force. Loop each booking over its flight range: O(mn), which times out at the stated constraints.
+Insight. It is P10 with one-based labels. The only new work is the index shift, and getting that shift wrong is
+the whole difficulty of the problem.
+Solution.
+def corporate_flight_bookings(bookings: list[tuple[int, int, int]], n: int) -&gt; list[int]:
+diff: list[int] = [0] * (n + 1)
+for first, last, seats in bookings:
+diff[first- 1] += seats
+diff[last] -= seats # last - 1 + 1, the shift and the offset cancel
+result: list[int] = [0] * n
+running= 0
+for i in range(n):
+running += diff[i]
+result[i] = running
+return result
+Complexity. Time O(m + n), space O(n).
+Edge cases. first == last; last == n, which lands exactly on the sentinel; no bookings returns all zeros.
+Follow-ups.
+•
+•
+Report the busiest flight — take the max during integration.
+Cancel a booking — apply the negated delta before integrating.
+</p><h3 id="p12-peak-passengers-or-meeting-rooms-over-time-medium-659">P12. Peak passengers or meeting rooms over time — Medium</h3><p>
+Pattern. Difference array as a sweep line
+Frequency. Very common · ride hailing, calendaring, large cloud vendors
+Problem. Given trips (passengers, start, end) with end exclusive and a vehicle capacity, decide whether
+all trips fit. The same code, returning the running maximum, answers &quot;minimum meeting rooms required&quot;.
+Brute force. For every unit of time, sum the active trips: O(m T).
+Insight. Only the boundaries change the count, so increment at each start, decrement at each end, and prefix-
+sum along the time axis.
+Solution.
+def can_carry_all_trips(trips: list[tuple[int, int, int]], capacity: int) -&gt; bool:
+horizon = 1001 # stated bound on locations
+diff: list[int] = [0] * (horizon + 1)
+for passengers, start, end in trips:
+diff[start] += passengers
+diff[end] -= passengers # end is exclusive, so no plus one
+onboard = 0
+436</p></section><section id="page-437"><small>Page 437</small><p>Chapter 15. Prefix Sums and Difference Arrays
+for delta in diff:
+onboard += delta
+if onboard &gt; capacity:
+return False
+return True
+def min_meeting_rooms(intervals: list[tuple[int, int]]) -&gt; int:
+events: list[tuple[int, int]] = []
+for start, end in intervals:
+events.append((start, 1))
+events.append((end,
+-1))
+events.sort() active = 0
+best = 0
+for
+_, delta in events:
+active += delta
+best = max(best, active)
+return best
+# ends sort before starts at equal time
+Complexity. The bounded-axis version is O(m + T) time and O(T) space. The sorted-events version is
+O(m log m) time and O(m) space and is the one to use when times are large or fractional.
+Edge cases. Zero trips returns True or 0 rooms; a trip with start == end contributes nothing; back-to-back
+intervals must not double-count, which the -1-before- +1 sort ordering guarantees.
+Follow-ups.
+•
+•
+The heap solution keeps a min-heap of end times at O(m log m). It is equally correct and no faster than
+the sorted sweep; the difference array beats both when the time axis is small and bounded. Say which you
+are choosing and why.
+Return the interval of peak occupancy, not just the peak.
+Interview probe. You used a difference array over 1001 slots. What if locations were 64-bit integers? Strong an‐
+swer. The array becomes infeasible, so I switch to the event list: 2m boundary events, sort by coordinate with de‐
+partures before arrivals, sweep the running count. Same invariant, O(m log m) instead of O(m + T). Red flag.
+Candidate allocates an array sized by the coordinate range without checking the constraint on that range.
+</p><h3 id="questions-interviewers-actually-ask-660">Questions interviewers actually ask</h3><p>
+Q. Why does the prefix array have length n + 1?
+The leading zero represents the empty prefix. With it, sum(l..r) = prefix[r + 1] - prefix[l] holds for
+every l including 0. Without it you need a branch for l == 0, and that branch is where the bug goes.
+Q. When is a sliding window better than a prefix sum for subarray sums?
+When all values are non-negative, the running sum is monotonic in window length, so a two-pointer window
+solves target-sum and at-most-k questions in O(1) extra space. With negatives that monotonicity dies and you
+must fall back to prefix sums plus a hash map. Chapter 13 covers the window side.
+Q. Prefix sums or a Fenwick tree?
+Static data with many queries: prefix sum, O(n) build and O(1) query. Updates interleaved with queries:
+Fenwick tree, O(log n) for both. Many range updates and a single final read: difference array. Pick by the
+read-write mix, and say the mix out loud when you pick.
+Q. Can prefix sums overflow?
+437</p></section><section id="page-438"><small>Page 438</small><p>Chapter 15. Prefix Sums and Difference Arrays
+Yes, and this is a real question in Java, C++ and Go: a prefix over 10^5 elements of magnitude 10^9 reaches
+10^14, which exceeds 32-bit. Use 64-bit accumulators. Python integers are arbitrary precision, so mention the
+concern rather than coding around it.
+Q. Why is prefix maximum not usable for range maximum queries?
+Range queries work by cancelling a prefix, which requires an inverse operation. max has none: knowing
+max(0..r) and max(0..l-1) tells you nothing about max(l..r). Static range maxima need a sparse table,
+which interviewers rarely ask for; with updates, use a segment tree.
+Q. How do you validate a difference array under time pressure?
+Take a length-3 array, apply one update covering the middle element, and integrate by hand. If the off-by-one
+at end + 1 is wrong, that three-element trace exposes it in ten seconds. Do this before you claim the solution
+is done.
+</p><h3 id="chapter-15-checklist-661">Chapter 15 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Prefix array has a sentinel zero and length n + 1; the range formula is prefix[right + 1] - pre‐
+fix[left] for inclusive bounds.
+Any question mentioning contiguous subarrays and sums is a question about differences of prefix values.
+The counting template is a hash map from prefix value to occurrences, seeded with {0: 1}.
+The longest-subarray template is a hash map from prefix value to first index, seeded with {0: -1}, never
+overwritten.
+Divisibility questions use remainder classes; normalise negative remainders in languages where % can be
+negative.
+value&quot;.
+Plus-one-minus-one turns &quot;equal counts of two categories&quot; into &quot;zero-sum subarray&quot; into &quot;repeated prefix
+Prefix XOR is its own inverse, so the partner lookup is running ^ k; prefix product needs the prefix-times-
+suffix workaround; prefix max is not invertible.
+Difference array: diff[l] += v, diff[r + 1] -= v, integrate once at the end — O(1) per update instead
+of O(n).
+Interval overlap counting is a difference array over the time axis; use the sorted event sweep when
+coordinates are large, and only reach for a heap if asked.
+2D prefix uses inclusion-exclusion with a - P[i][j] correction; the 2D difference array writes four corners
+per update.
+Sliding window beats prefix sums when all values are non-negative; prefix sums are mandatory when they
+are not.
+•
+The moment updates interleave with queries, prefix sums are wrong and Chapter 11 applies.
+438</p></section><footer><a href="../chapter-14-binary-search/">← Previous chapter</a><a href="../chapter-16-sorting/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

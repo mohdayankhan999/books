@@ -1,0 +1,1736 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 25. Feeds and the Social Graph</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 25. Feeds and the Social Graph</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=654">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#s6-design-twitter-or-x-661">S6. Design Twitter or X</a><a href="#requirements-662">Requirements</a><a href="#scale-estimates-663">Scale estimates</a><a href="#api-664">API</a><a href="#data-model-665">Data model</a><a href="#high-level-design-666">High-level design</a><a href="#the-central-decision-667">The central decision</a><a href="#deep-dives-668">Deep dives</a><a href="#fan-out-service-queue-ordering-and-idempotency-669">Fan-out service: queue, ordering and idempotency</a><a href="#timeline-cache-capping-eviction-and-rebuild-on-access-670">Timeline cache: capping, eviction and rebuild on access</a><a href="#hydration-and-the-read-path-budget-671">Hydration and the read path budget</a><a href="#failure-modes-and-bottlenecks-672">Failure modes and bottlenecks</a><a href="#trade-offs-673">Trade-offs</a><a href="#follow-ups-they-ask-674">Follow-ups they ask</a><a href="#s7-design-instagram-675">S7. Design Instagram</a><a href="#requirements-676">Requirements</a><a href="#scale-estimates-677">Scale estimates</a><a href="#api-678">API</a><a href="#data-model-679">Data model</a><a href="#high-level-design-680">High-level design</a><a href="#deep-dive-asynchronous-derivative-generation-and-its-queue-681">Deep dive: asynchronous derivative generation and its queue</a><a href="#deep-dive-cdn-cache-key-design-682">Deep dive: CDN cache-key design</a><a href="#deep-dive-stories-are-a-different-storage-problem-683">Deep dive: stories are a different storage problem</a><a href="#trade-offs-684">Trade-offs</a><a href="#follow-ups-they-ask-685">Follow-ups they ask</a><a href="#s8-design-the-social-graph-service-686">S8. Design the social graph service</a><a href="#requirements-687">Requirements</a><a href="#scale-estimates-688">Scale estimates</a><a href="#data-model-689">Data model</a><a href="#high-level-design-690">High-level design</a><a href="#deep-dive-where-the-edges-actually-live-691">Deep dive: where the edges actually live</a><a href="#deep-dive-keeping-the-two-copies-honest-692">Deep dive: keeping the two copies honest</a><a href="#deep-dive-counts-huge-lists-and-blocks-693">Deep dive: counts, huge lists, and blocks</a><a href="#trade-offs-694">Trade-offs</a><a href="#follow-ups-they-ask-695">Follow-ups they ask</a><a href="#s9-design-a-ranked-feed-service-696">S9. Design a ranked feed service</a><a href="#requirements-697">Requirements</a><a href="#scale-numbers-that-matter-698">Scale numbers that matter</a><a href="#data-model-699">Data model</a><a href="#high-level-design-700">High-level design</a><a href="#deep-dive-1-the-latency-budget-feature-freshness-and-the-fallback-ladder-701">Deep dive 1: the latency budget, feature freshness, and the fallback ladder</a><a href="#deep-dive-2-stable-pagination-and-impression-tracking-702">Deep dive 2: stable pagination and impression tracking</a><a href="#trade-offs-703">Trade-offs</a><a href="#follow-ups-they-ask-704">Follow-ups they ask</a><a href="#s10-design-trending-topics-and-a-general-top-k-service-705">S10. Design trending topics and a general top-K service</a><a href="#requirements-706">Requirements</a><a href="#scale-numbers-that-matter-707">Scale numbers that matter</a><a href="#data-model-708">Data model</a><a href="#high-level-design-709">High-level design</a><a href="#the-approaches-in-the-order-you-should-present-them-710">The approaches, in the order you should present them</a><a href="#deep-dive-per-shard-local-top-k-and-why-merging-it-is-only-approximately-correct-711">Deep dive: per-shard local top-K, and why merging it is only approximately correct</a><a href="#ranking-spam-and-per-region-trends-712">Ranking, spam, and per-region trends</a><a href="#trade-offs-713">Trade-offs</a><a href="#follow-ups-they-ask-714">Follow-ups they ask</a><a href="#notifications-715">Notifications</a><a href="#s11-design-a-notification-system-716">S11. Design a notification system</a><a href="#requirements-717">Requirements</a><a href="#the-four-channels-are-not-interchangeable-718">The four channels are not interchangeable</a><a href="#scale-estimates-719">Scale estimates</a><a href="#api-720">API</a><a href="#data-model-721">Data model</a><a href="#high-level-design-722">High-level design</a><a href="#deep-dives-723">Deep dives</a><a href="#preferences-eligibility-and-quiet-hours-evaluate-at-fan-out-or-at-delivery-724">Preferences, eligibility and quiet hours — evaluate at fan-out or at delivery</a><a href="#deduplication-and-collapsing-one-notification-for-fifty-mentions-725">Deduplication and collapsing — one notification for fifty mentions</a><a href="#per-channel-queues-priority-lanes-retries-and-provider-throttling-726">Per-channel queues, priority lanes, retries and provider throttling</a><a href="#idempotency-receipts-and-surviving-a-provider-outage-727">Idempotency, receipts, and surviving a provider outage</a><a href="#unsubscribe-and-compliance-as-a-hard-requirement-728">Unsubscribe and compliance as a hard requirement</a><a href="#broadcast-versus-targeted-fan-out-and-scheduled-sends-729">Broadcast versus targeted fan-out, and scheduled sends</a><a href="#failure-modes-and-bottlenecks-730">Failure modes and bottlenecks</a><a href="#trade-offs-731">Trade-offs</a><a href="#follow-ups-they-ask-732">Follow-ups they ask</a></nav></details></aside><article><section id="page-654"><small>Page 654</small><p>Chapter 25. Feeds and the Social Graph
+Chapter 25. Feeds and the Social Graph
+Every feed question in this chapter is a variation on one decision: do you pay at write time or at read time.
+Twitter is where that decision is cleanest, so it is the teaching case — get the arithmetic right here and
+Instagram, LinkedIn, Facebook and a notification feed become re-parameterisations of the same argument.
+</p><h3 id="s6-design-twitter-or-x-661">S6. Design Twitter or X</h3><p>
+Asked at. Large social platforms · consumer product companies · e-commerce and marketplace teams building
+activity feeds · Very common
+What they are really testing. Whether you can locate the one decision that dominates the design — fan-out
+on write against fan-out on read — defend it with numbers, and then notice that the follower distribution is so
+skewed that neither pure answer survives. A candidate who draws the fan-out diagram and stops is a mid-level
+answer; a senior answer arrives at the hybrid because the arithmetic forced it.
+</p><h3 id="requirements-662">Requirements</h3><p>
+Functional.
+1.
+2.
+Create a post of up to 280 characters, optionally with media ids.
+Follow and unfollow another account.
+3.
+4.
+5.
+Read the home timeline: posts from accounts I follow, reverse-chronological, paginated 20 at a time.
+Read a user timeline: one account&#x27;s own posts, reverse-chronological.
+Delete a post, and have it disappear from timelines that already contain it.
+Non-functional.
+•
+•
+•
+•
+Read-heavy by a large margin; size everything for reads.
+Home timeline p99 under 200 ms server-side for the first page.
+Availability 99.99% for reads, 99.9% for writes. A failed post is annoying; an unavailable timeline is an
+outage.
+Eventual consistency for other people&#x27;s posts is fine — a few seconds of lag is invisible. Read-your-own-
+writes is not optional: my own post must appear in my own timeline immediately, or users retry and du‐
+plicate.
+•
+Posts are durable once acknowledged. Timelines are derived data and may be rebuilt.
+Out of scope, and I would confirm this with the interviewer in the first two minutes: search, notifications,
+direct messages, trending topics, media transcoding, spam and abuse. Ranking is parked for now and revisited
+at the end.
+</p><h3 id="scale-estimates-663">Scale estimates</h3><p>
+Assumptions stated first, because every number below inherits them: 600M accounts, 400M daily active users,
+200M posts per day, average post payload 300 bytes of text plus metadata (500 bytes stored), each active user
+opens the app 10 times a day and each open fetches one page of 20 posts, peak is 3x average, and the follow
+graph has 150B edges, giving a mean follower count of 250 — with a median nearer 50, because the mean is
+dragged up by a small number of enormous accounts.
+654</p></section><section id="page-655"><small>Page 655</small><p>Chapter 25. Feeds and the Social Graph
+Quantity Arithmetic Result
+Post writes 200M ÷ 86,400 s 2,300 per second average, 7,000 peak
+Timeline reads 400M × 10 ÷ 86,400 s 46,000 per second average, 140,000 peak
+Read-to-write ratio, requests 4B reads ÷ 200M writes 20 to 1
+Read-to-write ratio, post deliver‐
+4B × 20 posts ÷ 200M 400 to 1
+ies
+Fan-out inserts 2,300 × 250 followers 575,000 per second, 1.7M peak
+Post storage 200M × 500 B 100 GB per day, 36 TB per year, 110 TB replicated
+3x
+Follow graph 150B edges × 16 B, both directions,
+≈ 15 TB
+3x
+Media out of scope, blob store and CDN —
+Two numbers matter more than the rest. The 400-to-1 delivery ratio says the system exists to serve reads, so
+paying at write time is the default. The 1.7M peak fan-out inserts per second says that write-time payment is
+not free — it is the largest single workload in the system, roughly 250x the post rate.
+Materialised timeline memory, worked three ways, because this is where candidates hand-wave:
+Layout Per entry 800 entries per user 400M users
+Redis sorted set, string members ~90 B with overhead 72 KB 28.8 TB
+Packed binary, post id plus author id plus score 20 B, 24 B padded 19 KB 7.6 TB
+Packed binary, 400-entry cap, 200M recently active users only 24 B 9.6 KB 1.9 TB
+Add 20% for cluster overhead and fragmentation: 2.3 TB, which is 36 nodes at 64 GB usable, 72 with one
+replica each. That is an affordable cluster. The 28.8 TB version is not, and the difference is entirely packing
+and capping — so decide both explicitly rather than saying &quot;we cache timelines in Redis&quot;.
+Rule of thumb. Quote follower fan-out in inserts per second, not in &quot;a lot of writes&quot;. If you cannot say the number,
+you cannot defend the design against fan-out on read.
+</p><h3 id="api-664">API</h3><p>
+POST /v1/posts Idempotency-Key: &lt;uuid&gt;
+{&quot;text&quot;: &quot;...&quot;, &quot;media_ids&quot;: [...], &quot;reply_to&quot;: null}
+-&gt; 201 {&quot;post_id&quot;: &quot;1770...&quot;, &quot;created_at&quot;: &quot;...&quot;}
+GET /v1/timelines/home?limit=20&amp;cursor=&lt;opaque&gt;
+-&gt; 200 {&quot;items&quot;: [{&quot;post_id&quot;, &quot;author&quot;, &quot;text&quot;, &quot;created_at&quot;, &quot;counts&quot;}],
+&quot;next_cursor&quot;: &quot;...&quot;}
+GET /v1/users/{user_id}/posts?limit=20&amp;cursor=&lt;opaque&gt;
+POST /v1/follows {&quot;target_id&quot;: &quot;...&quot;} -&gt; 202
+DELETE /v1/posts/{post_id} -&gt; 204
+Cursors are opaque and encode the last post id, never an offset — offset pagination on an append-heavy list
+shows duplicates and skips.
+655</p></section><section id="page-656"><small>Page 656</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="data-model-665">Data model</h3><p>
+Store Key and columns Partition key, and why
+posts post_id, author_id, text, media_ids,
+reply_to, created_at, deleted_at
+post_id, hashed. Snowflake ids are time-ordered, so parti‐
+tioning by raw id ranges would put all writes on one shard.
+follow‐
+ers_by_user
+(followee_id, follower_id) followee_id. The fan-out path asks &quot;who follows this au‐
+thor&quot;, so this must be one partition scan.
+follow‐
+ing_by_user
+(follower_id, followee_id) follower_id. The read path and the celebrity merge ask
+&quot;who do I follow&quot;. Two tables, dual-written, because one index
+cannot serve both directions cheaply.
+user_timeline (author_id, post_id desc) author_id. Small, cheap, and the rebuild source for home
+timelines.
+home_timeline Redis key ht:{user_id} → sorted set,
+member = 16-byte packed post id and
+author id, score = post id
+user_id, hashed across the cache cluster.
+Post ids are Snowflake-style: 41 bits of millisecond timestamp, 10 bits of machine id, 12 bits of sequence. That
+gives sortable ids without a coordinator, and it lets the timeline score be the id, so ordering does not depend
+on the order fan-out workers happen to run.
+</p><h3 id="high-level-design-666">High-level design</h3><p>
+Start from the simplest thing that works: one service, one relational database, SELECT * FROM posts WHERE
+author_id IN (my 250 followees) ORDER BY created_at DESC LIMIT 20. This is fine for a few thousand
+users and it is worth saying out loud, because it names what breaks: that query touches 250 partitions and
+cannot be indexed into a single sequential read, so at 140,000 timeline reads per second it becomes 35M
+partition reads per second. Everything below is bought with that number.
+656</p></section><section id="page-657"><small>Page 657</small><p>Chapter 25. Feeds and the Social Graph
+Client
+API gateway
+Post service
+Post store Fanout queue
+Fanout workers
+Graph store Timeline cache Celebrity registry
+Figure 25.1 — High-level design
+One write. The client posts with an idempotency key. The post service validates, mints a Snowflake id, writes
+to the post store, appends to the author&#x27;s user_timeline, and acknowledges — the client is now done, in well
+under 100 ms, and the author&#x27;s own client optimistically prepends the post so read-your-own-writes holds
+without waiting for fan-out. In the same transaction the service writes an outbox row, and change data capture
+publishes a PostCreated event to the fan-out queue partitioned by author_id. Fan-out workers consume it,
+look up the author in the celebrity registry, and if the author is below the threshold they page through follow‐
+ers_by_user and ZADD the packed entry into each follower&#x27;s timeline cache key. If the author is above the
+threshold, the workers do nothing at all.
+657</p></section><section id="page-658"><small>Page 658</small><p>Chapter 25. Feeds and the Social Graph
+Client
+API gateway
+Timeline service
+Timeline cache
+Author timelines for
+large accounts Timeline rebuilder Hydrator
+Post cache
+Post store
+Figure 25.2 — High-level design
+One read. The timeline service fetches the top 20 packed ids from ht:{user_id}. It also reads the user&#x27;s list
+of followed large accounts — a handful of ids, cached per user — and fetches the top 20 from each of those
+author timelines. It merges the two sets by post id descending, truncates to 20, drops tombstoned ids, then
+hands the ids to the hydrator, which does one MGET against the post cache for post bodies and author profiles
+and falls back to the post store on misses. If ht:{user_id} is missing entirely, the rebuilder synthesises a first
+page by read-time merge and schedules a background rebuild.
+</p><h3 id="the-central-decision-667">The central decision</h3><p>
+Property Fan-out on write Fan-out on read
+Work per post 250 inserts average; 1.7M inserts per
+second at peak
+1 insert into the author timeline; 7,000 per second at peak
+Work per timeline
+read
+1 cache read, plus ~5 celebrity reads in the
+hybrid
+250 partition reads plus a 250-way merge; 35M reads per
+second at peak
+Read p99 ~10 ms cache round trip plus hydration dominated by the slowest of 250 parallel calls
+Storage 2.3 TB of RAM for materialised timelines none beyond the posts themselves
+Staleness equal to fan-out lag, normally 1 to 5 s zero, always current
+Cost concentration celebrities users who follow thousands of accounts
+658</p></section><section id="page-659"><small>Page 659</small><p>Chapter 25. Feeds and the Social Graph
+The tail-latency argument is the one that ends the debate, and it is worth stating quantitatively. If each author-
+timeline read has a p99 of 5 ms, the probability that all 250 parallel reads land under their p99 is
+. So 92% of timeline reads would contain at least one p99-tail call, and the request p99 becomes
+something like the p99.996 of a single call. Fan-out on read does not make the average slow, it makes almost
+every request slow.
+So fan-out on write, with two admissions. First, it costs 250x the post rate in inserts and 2.3 TB of RAM.
+Second, it is arithmetically impossible for the largest accounts.
+Interview probe. Your fan-out fleet handles 1.7M timeline inserts per second at peak. An account with 100M
+followers posts. What happens? Strong answer. One post becomes 100M inserts, which is 59 seconds of the en‐
+tire fleet&#x27;s peak capacity for a single post — and the followers served last see the post a minute after the followers
+served first. It is worse in aggregate: 1,000 accounts averaging 10M followers, posting 5 times a day, generate
+1,000 × 5 × 10M = 50B inserts per day, or 580,000 per second averaged — more than the entire fan-out load from
+the other 600M accounts, produced by 0.0002% of them. So I cap fan-out on write at a follower threshold, around
+100,000, and pull those authors at read time instead. Above that threshold the account has enough followers that
+its own timeline is permanently hot in cache, so read-time pulls are one cache hit, not a database query. Red flag.
+Candidate says &quot;we would shard the fan-out harder&quot; or &quot;add more workers&quot;. Adding workers moves the 100M
+inserts, it does not remove them, and the cost is per-follower by construction.
+The hybrid: authors below the threshold are pushed at write time, authors above it are pulled at read time and
+merged. Mid-level candidates pick one strategy and defend it. Senior candidates state the hybrid, give the
+threshold, and say how it is enforced. Staff candidates also cost the fan-out fleet and describe how timelines
+are rebuilt after cache loss, which is the part that actually pages someone.
+</p><h3 id="deep-dives-668">Deep dives</h3><p>
+</p><h3 id="fan-out-service-queue-ordering-and-idempotency-669">Fan-out service: queue, ordering and idempotency</h3><p>
+Fan-out is a queue consumer, not a synchronous call, for one reason: the post write must not be coupled to 250
+cache writes, or post-path p99 becomes cache-cluster p99 multiplied by the follower count. Chapter 7 covers
+queues and at-least-once delivery; the design decisions specific to fan-out are these.
+Partition by author id. All posts by one author land on one queue partition, so a burst from a single account
+is contained to that partition rather than spread across the fleet. It also means per-author ordering is free.
+Two-level work splitting. A worker consuming PostCreated for an author with 90,000 followers should not
+hold one message open for 90,000 inserts. It reads followers_by_user in pages of 1,000 and emits a Fan‐
+outChunk{post_id, author_id, cursor} message per page onto a second topic, where a pool of workers pro‐
+cesses chunks in parallel. Chunk work is bounded and retryable, and a slow chunk cannot stall an entire
+author. Each chunk does one pipelined batch of 1,000 ZADD commands, so 1.7M inserts per second is 1,700
+pipelined batches per second across the cluster — comfortable for Redis, which is limited by round trips, not
+by commands.
+Make the insert idempotent instead of making delivery exactly-once. At-least-once redelivery is guaran‐
+teed to happen: a worker will ZADD a chunk, die before committing its offset, and the chunk will be
+redelivered. If timelines were Redis lists, LPUSH would insert the post twice and the user would see a duplic‐
+ate. A sorted set keyed by the packed post id makes the second ZADD a no-op that updates the score to the
+same value. This is why the timeline is a sorted set: not for the ordering, which the ids already give, but for set
+semantics under retry. Then the fan-out worker needs no idempotency key store at all, which removes a 1.7M-
+writes-per-second bookkeeping problem.
+659</p></section><section id="page-660"><small>Page 660</small><p>Chapter 25. Feeds and the Social Graph
+Ordering is a property of the score, not of arrival. Because the score is the Snowflake id, a chunk for post B
+arriving before post A still sorts correctly. Without that, out-of-order fan-out would produce timelines whose
+ordering differs per user.
+Backpressure and fairness. Chunk workers apply a per-author concurrency cap so one 90,000-follower ac‐
+count cannot occupy the whole pool, and the consumer sheds by priority when lag exceeds a threshold:
+chunks for recently active followers first, chunks for dormant followers last, since a dormant user&#x27;s timeline
+will be rebuilt on access anyway. Trimming happens in the same pipeline as the insert — ZREMRANGEBYRANK to
+keep 400 entries — so timelines cannot grow unbounded.
+</p><h3 id="timeline-cache-capping-eviction-and-rebuild-on-access-670">Timeline cache: capping, eviction and rebuild on access</h3><p>
+The cache is the product. Its design has four decisions.
+Store ids, never content. A packed entry is 20 bytes; a hydrated post is ~500 bytes and more with author
+profile. Storing content would take the working set from 1.9 TB to 40 TB, 20x the fleet. Worse, content in 250
+places means an edit or a delete has to be chased through 250 copies. Ids give one authoritative copy in the
+post store, and deletes become a filter at hydration time.
+Cap the list, and know what the cap costs. 400 entries is 20 pages. Deeper scrolls fall through to a read-time
+merge over followee user timelines, which is acceptable because the fraction of sessions that scroll past page
+20 is small — and the deep-scroll path is slow only for the users who asked for it. A 4,000-entry cap would be
+10x the RAM to serve a single-digit percentage of requests.
+Materialise only for active users. 400M daily actives is the wrong denominator for who has a timeline: 600M
+accounts exist, and many are dormant. Maintain a last_seen marker, fan out only to users seen in the last 7
+days, and let the fan-out worker skip the rest — that skip is what turns 7.6 TB into 1.9 TB, and it also removes
+their share of the 1.7M inserts per second. Eviction is then plain LRU plus a TTL of a few days, and no eviction
+is a correctness problem, because every timeline is derivable.
+Rebuild on access, bounded. A miss on ht:{user_id} triggers: read following_by_user, take the 30 most
+recently active followees rather than all 250, fetch 200 ids from each user timeline, merge, cap at 400, write
+the key with a short TTL, then mark the user active so future posts are pushed. Thirty lists rather than 250 is
+the crucial bound — it keeps rebuild cost at roughly an eighth of the naive merge, and the omitted followees
+are the ones least likely to have posted recently. Serve the first page from the partial merge before the rebuild
+finishes so the user waits once, briefly.
+Interview probe. Two hundred thousand users come back from vacation the same morning and all miss the
+cache. What stops the rebuild from taking down the user-timeline store? Strong answer. A per-node concurrency
+limiter on rebuilds with a bounded queue and load shedding: past the limit, serve the first page from a 30-list
+merge and skip the full rebuild entirely. Also single-flight the rebuild per user id so five concurrent requests trigger
+one merge, which is the same thundering-herd guard as any cache-aside read, covered in Chapter 6.
+</p><h3 id="hydration-and-the-read-path-budget-671">Hydration and the read path budget</h3><p>
+The read path spends its 200 ms budget across four hops: timeline cache read (~5 ms), celebrity author
+timelines fetched in parallel (~5 ms), post MGET (~10 ms), and counters and viewer-specific state such as &quot;did
+I like this&quot; (~10 ms), leaving generous headroom for gateway and serialisation. Hydration volume is 140,000
+timeline reads per second × 20 posts = 2.8M post lookups per second, issued as 140,000 batched MGETs. The
+post cache working set is the last 48 hours of posts — 400M posts × 500 bytes = 200 GB, so 4 nodes at 64 GB
+plus replicas — and hit rate exceeds 95% because feed reads are overwhelmingly of recent posts. Hydration is
+also where blocks, mutes and deleted posts are filtered, which is why the timeline can be allowed to contain
+660</p></section><section id="page-661"><small>Page 661</small><p>Chapter 25. Feeds and the Social Graph
+stale ids: the read path is the enforcement point, not the write path. Serve 20 rows even if 2 ids fail to hydrate;
+over-fetch 25 ids and drop the failures rather than returning a short page.
+</p><h3 id="failure-modes-and-bottlenecks-672">Failure modes and bottlenecks</h3><p>
+Fan-out backlog. The first thing to break is the chunk consumer under a traffic spike. Consumer lag is the SLO
+to alarm on, not CPU: at 1.7M inserts per second, a 60-second lag is 100M undelivered entries, and the visible
+symptom is that a user&#x27;s timeline stops updating while the author&#x27;s own profile shows the post — which users
+report as data loss, not as lag. Mitigations in order: shed dormant-follower chunks, raise the celebrity
+threshold temporarily from 100,000 to 10,000 so that expensive authors switch to read-time pull mid-incident,
+and only then add workers. The threshold being a runtime config rather than a constant is the operationally
+important detail.
+Cache loss cold start. Losing a timeline cache shard drops timelines for roughly 1/36 of active users, about
+5.5M people, who then all miss simultaneously. Without a bounded rebuild path this is a self-inflicted denial of
+service against the user-timeline store, which is sized for the steady 7,000 writes per second and a modest read
+rate, not for millions of merges. The plan: rebuilds are rate-limited per shard, the degraded 30-list merge
+serves the first page, and a warm standby of the shard is repopulated in the background at a fixed budget.
+Practise saying that a whole-cluster loss degrades to fan-out on read for everyone at reduced quality —
+bounded merge, one page only — rather than to an outage. That answer is worth more than any diagram.
+Hot key. A celebrity author timeline read by 30M followers is a single hot key. Replicate those keys to every
+cache node or hold them in a small in-process cache in the timeline service with a 5-second TTL; 5 seconds of
+staleness on a celebrity post is invisible, and it converts a hot key into zero network reads. Chapter 5 covers
+hot-key handling generally.
+</p><h3 id="trade-offs-673">Trade-offs</h3><p>
+Decision Chosen Given up Choose otherwise when
+Fan-out
+strategy
+Hybrid, push under 100k
+followers, pull above
+Two code paths and a
+merge to test
+Small product with no celebrities, push only; graph is
+dense and every account is large, pull only
+Timeline
+contents
+Post ids only An extra hydration hop
+per read
+Payload is tiny and immutable, then denormalise
+content in
+Timeline dur‐
+ability
+Cache only, derived from
+posts and graph
+Cold-start rebuild com‐
+plexity
+Rebuild is too expensive because user timelines live in
+cold storage
+Timeline
+structure
+Capped sorted set, 400
+entries
+Deep scroll falls back to
+a slow merge
+Users routinely scroll hundreds of posts
+Fan-out
+coupling
+Async via queue and out‐
+box
+Seconds of staleness
+for followers
+Internal tool with 50 followers per user, then write syn‐
+chronously
+Ordering Snowflake id descending Cannot express relev‐
+ance
+Engagement matters more than recency, then rank
+</p><h3 id="follow-ups-they-ask-674">Follow-ups they ask</h3><p>
+•
+Is the ordering actually correct across servers? Snowflake ids are monotonic per generator, not globally,
+so two posts a millisecond apart on different machines can invert. This is invisible for a feed and
+unacceptable for a chat transcript; if the interviewer pushes, order by (timestamp_ms, machine_id) —
+which is what the packed id already gives — and accept sub-millisecond inversions.
+661</p></section><section id="page-662"><small>Page 662</small><p>•
+•
+•
+•
+Chapter 25. Feeds and the Social Graph
+What happens when I follow someone new? The write updates both follow tables, then enqueues a
+backfill job that merges that author&#x27;s most recent 50 posts into my timeline with their original scores, so
+they land in the right chronological position rather than at the top. Backfill is best-effort and idempotent by
+construction, since the entries are keyed by post id.
+How does a delete propagate? It does not chase 250 copies. deleted_at is set on the post, the id is
+added to a short-lived tombstone set, and hydration drops it — so it disappears within one read. Stale ids
+age out of capped timelines on their own. For legal takedowns, the same mechanism plus cache
+invalidation of the post cache entry.
+Unfollow? Same asymmetry: remove the edge and let existing entries age out, filtering at hydration
+against a small cached follow set. Eagerly scrubbing a 400-entry sorted set per unfollow is a write
+amplification you do not need.
+What if the timeline should be ranked, not chronological? The push path is unchanged — it still pro‐
+duces a candidate set of ids — and ranking becomes a scoring stage between merge and hydration, with
+the score replacing the post id in the sorted set. That changes pagination, since a ranked list is not stable
+under new arrivals, so cursors must pin a snapshot. The ranked timeline design later in this chapter takes
+that apart properly.
+In practice. Twitter&#x27;s public fan-out design from the 2013 era is the version most candidates recite, and it is
+genuinely the right teaching model, but the real system has moved on: heavy ranking, injected recommendations
+from accounts you do not follow, and a much larger candidate-generation stage in front of the timeline. Say the
+model you are describing is the chronological core and that ranking sits on top; interviewers notice when a
+candidate knows their reference is dated.
+</p><h3 id="s7-design-instagram-675">S7. Design Instagram</h3><p>
+Asked at. Consumer social, photo and video products, ad platforms, CDN and media infrastructure teams ·
+Very common
+What they are really testing. Whether you separate the media plane from the metadata plane. The feed part
+is the same fan-out machinery as the timeline problem; every new point in this question lives in bytes — how
+they get in, how many copies you make, who pays for the egress, and what happens when the bytes are not
+ready yet but the post row is.
+</p><h3 id="requirements-676">Requirements</h3><p>
+Functional. Upload a post of one to ten photos, ordered, with a caption. Serve a profile grid in reverse
+chronological order. Serve a home feed of posts from accounts you follow. Post a story that disappears after 24
+hours, and render the story tray. Delete a post.
+Non-functional. Upload accepted in under 1 second from the client&#x27;s point of view even on a 3G link; media
+byte p99 under 150 ms from the CDN edge; 99.99% availability on read, 99.9% on write; media is durable
+and must never be lost once the client sees &quot;posted&quot;; metadata is eventually consistent except read-your-own-
+writes on your own profile grid.
+Out of scope. Likes, comments, ranking, Explore, direct messages, content moderation. I would confirm with
+the interviewer that ranking is out; if it is in, the ranking layer sits after retrieval and does not change the
+media design.
+662</p></section><section id="page-663"><small>Page 663</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="scale-estimates-677">Scale estimates</h3><p>
+Quantity Assumption Result
+Uploads 500M DAU, 0.2 photo posts per DAU per day 100M photos per day, 1,160/s average, 3,500/s
+peak at 3x
+Original bytes 3 MB per phone photo 300 TB/day of originals
+Derivative lad‐
+der
+1080w at 250 KB, 750w 140 KB, 640w 110 KB, 320w 30 KB,
+150 square 10 KB
+540 KB, round to 0.6 MB per photo
+Hot storage derivatives only 60 TB/day, 22 PB/year before replication
+Cold storage originals tiered at day 30 300 TB/day, 110 PB/year at roughly one fifth the
+price per GB
+Read band‐
+width
+500M DAU, 40 media loads each, 200 KB average rendition 20B fetches/day, 231k/s, 46 GB/s, about 370
+Gbps
+Origin load 95% CDN offload 2.3 GB/s and 11.6k req/s at origin
+Two numbers decide the design. First, 46 GB/s of egress cannot come from your service tier, so the CDN is not
+an optimisation, it is the delivery path. Second, 300 TB/day of originals is 5x the derivative volume, so the
+originals must go somewhere cheap and must never be on the serving path.
+</p><h3 id="api-678">API</h3><p>
+•
+•
+•
+•
+•
+POST /uploads returns {media_id, upload_url, expires_in: 900} — a presigned PUT into the staging
+prefix of the blob store.
+PUT &lt;upload_url&gt; — client to blob store directly, no application server in the path.
+POST /posts with {media_ids: [...], caption, idempotency_key} returns {post_id, state:
+&quot;pending&quot;}.
+GET /posts/{post_id} returns renditions as absolute CDN URLs.
+POST /stories with {media_id}; GET /stories/tray.
+</p><h3 id="data-model-679">Data model</h3><p>
+Table Partition
+key
+Clustering Notes
+posts author_id post_id descending, snowflake-
+ordered
+Profile grid is one partition scan; 3 KB per row
+media post_id ordinal ascending ordinal is the carousel order; holds blob_key, con‐
+tent_hash, state
+rendi‐
+tions
+media_id label Label plus content hash forms the URL path
+stories author_id created_at descending Row TTL 24 hours, separate table and separate bucket pre‐
+fix
+feed_in‐
+box
+user_id post_id descending Post ids only, about 50 bytes per entry, per Chapter 25 S6
+The feed reuses the fan-out machinery by reference. A fan-out entry is a post id, never a URL and never a byte
+of media. That is what keeps the inbox write cheap: 3,500 posts/s times an average 200 followers is 700k
+663</p></section><section id="page-664"><small>Page 664</small><p>Chapter 25. Feeds and the Social Graph
+inbox writes/s of 50-byte rows, which is 35 MB/s. Had you copied even the 150-square thumbnail URL set into
+every inbox you would have multiplied that by 20 for nothing, because the client resolves post ids to media
+through the post service and its cache anyway.
+</p><h3 id="high-level-design-680">High-level design</h3><p>
+Mobile client
+API gateway Blob store staging
+Upload service Post service
+Metadata store Transcode queue Fan-out service
+Worker pool
+CDN edge
+Blob store durable
+Figure 25.3 — High-level design
+One write. The client asks for an upload slot, gets a presigned URL and a media_id, and PUTs the original
+straight into the staging prefix. No application byte-handling: at 3,500 uploads/s of 3 MB you would otherwise
+be terminating 10 GB/s of uploads on your own fleet. The client then calls POST /posts with the media_id
+list and an idempotency key. The post row is written in state pending and a transcode job is enqueued per me‐
+dia. Workers pull the job, read the original, produce the five renditions, write them to the durable bucket un‐
+der media_id/label/content_hash, and mark the media ready. When all media for a post are ready, the post
+service flips the post to published and only then calls fan-out. Uploads that are never committed are deleted
+by a lifecycle rule on the staging prefix after 24 hours.
+One read. Feed read returns post ids from the inbox, hydrated by the post service into post rows with
+rendition URLs. The client then fetches each rendition from the CDN edge. On a cache miss the edge pulls
+from the durable bucket, not from your service.
+664</p></section><section id="page-665"><small>Page 665</small><p>Chapter 25. Feeds and the Social Graph
+Interview probe. The user hits &quot;Share&quot; and the post appears with no image. What went wrong and how do you
+prevent it? Strong answer. Publish is gated on all media reaching ready, so a post is never fanned out with miss‐
+ing renditions. The visible-but-broken case comes from publishing on the metadata write and letting transcoding
+finish later. If product wants the post to appear instantly, ship a client-computed low-resolution placeholder — a
+30-byte blur hash stored on the media row — in the post payload, and let the real rendition replace it. That gives
+instant feedback without a broken tile. Red flag. Candidate proxies the upload bytes through the API tier and
+never notices they have just designed a 10 GB/s ingress service.
+</p><h3 id="deep-dive-asynchronous-derivative-generation-and-its-queue-681">Deep dive: asynchronous derivative generation and its queue</h3><p>
+One job per media produces the whole ladder, because decoding the 3 MB original is the expensive part and
+you want to pay it once. Assume 200 ms of CPU per photo job for decode plus five encodes: 1,160 jobs/s times
+0.2 s is 232 cores at average load, and roughly 700 cores at the 3x peak. That is a small, cheap, horizontally
+trivial pool — which is exactly why this work belongs off the request path rather than in it.
+The queue gives you three properties worth naming. It absorbs peak: a celebrity event that triples upload rate
+lengthens the queue instead of dropping posts, and the queue depth is your autoscaling signal. It gives at-least-
+once retry, which is safe here because the job is idempotent — the output key contains the content hash, so a
+re-run overwrites bytes that are byte-identical. And it isolates the failure: if the worker pool is down, uploads
+still succeed and posts sit in pending, which is a recoverable backlog rather than data loss.
+Video needs a second queue with its own workers. A 60-second 1080p video is roughly 10x the CPU of a photo
+per second of content, so one video job is minutes, not milliseconds. Mixing them starves photos behind a
+single 10-minute video. Separate queues, separate pools, separate SLOs.
+</p><h3 id="deep-dive-cdn-cache-key-design-682">Deep dive: CDN cache-key design</h3><p>
+The rendition URL is https://cdn.example.com/{media_id}/{label}/{content_hash}.jpg. Because the con‐
+tent hash is in the path, the object is immutable: serve Cache-Control: public, max-age=31536000, immut‐
+able and you never invalidate anything. An edit produces a new hash, so a new URL. Purging a CDN with tens
+of thousands of edge locations is slow and only best-effort; designing so you never need to purge is worth
+more than any purge API.
+Two mistakes collapse the hit ratio to near zero, and interviewers look for them. First, letting query parameters
+into the cache key. Private accounts need signed URLs, so the URL carries a signature and expiry — if the
+signature is part of the cache key, every viewer of the same photo gets a distinct key. Configure the edge to
+exclude the signature parameters from the key while still validating them, or move authorisation to a short-
+lived signed cookie scoped to the path prefix. Second, Vary on anything user-specific. Vary: Accept for WebP
+and AVIF negotiation is acceptable because it has two or three values; Vary: User-Agent has millions.
+The hit ratio arithmetic: media access is extremely skewed and recency-dominated. If 90% of fetches land on
+media less than 48 hours old, the hot working set is 2 days times 60 TB of derivatives, so 120 TB spread across
+the edge footprint. That is why 95% offload is achievable, and why the number to quote for origin is 11.6k
+req/s rather than 231k/s.
+</p><h3 id="deep-dive-stories-are-a-different-storage-problem-683">Deep dive: stories are a different storage problem</h3><p>
+A story is written once, read heavily for a few hours, and then must vanish. Three consequences.
+Do not fan out on write. An account with 100M followers posting a story would generate 100M inbox rows
+whose entire lifetime is 24 hours. The story tray is fan-out on read: read the viewer&#x27;s following list (a few
+hundred entries), ask for each author&#x27;s unexpired stories, cache the assembled tray for 60 seconds. Read
+amplification is bounded by the following-list size, which is small in a way the follower list is not.
+665</p></section><section id="page-666"><small>Page 666</small><p>Chapter 25. Feeds and the Social Graph
+Storage is bounded, not cumulative. At 300M stories/day and 1.5 MB of derivatives each, steady state is 450
+TB and stays 450 TB forever. Compare that with the permanent feed, which adds 22 PB/year. This is the single
+best line to say out loud: stories cost a constant, and that constant is small.
+Expiry must be free. Put story metadata in a store with native row TTL and story media under its own bucket
+prefix with a 24-hour lifecycle rule, so deletion is the storage engine&#x27;s background job and not 300M delete
+calls per day from your service. Never mix story media into the permanent prefix; a lifecycle rule is a path
+prefix rule, and a rule that has to consult your database is not a lifecycle rule.
+Rule of thumb. If data has a TTL shorter than a week, buy the deletion from the storage layer and keep it on its
+own key prefix. Application-driven deletion at scale becomes a write-amplifying background job that fails silently
+for months.
+</p><h3 id="trade-offs-684">Trade-offs</h3><p>
+Decision Chose Gave up Choose otherwise when
+Upload
+path
+Presigned direct to
+blob store
+Server-side validation before bytes land, so
+you need async scanning and staging
+cleanup
+Small volume, or strict pre-ingest inspec‐
+tion is a legal requirement
+Derivat‐
+ives
+Async on upload, all la‐
+bels precomputed
+Storage for renditions nobody views,
+roughly 20% of them
+Long-tail catalogues, where on-the-fly res‐
+izing at the edge with a small cache is
+cheaper
+Originals Kept, tiered to cold at
+day 30
+Cold retrieval latency of minutes when a
+new rendition ladder is needed
+You never re-derive, in which case drop the
+original and save 5x the bytes
+Feed
+content
+Post ids only, hydrate
+on read
+An extra hop and a hydration cache Ultra-low-latency feeds where you accept
+fat inbox rows
+Stories Fan-out on read with
+TTL store
+Slightly slower tray assembly Trays must be ranked with expensive mod‐
+els, which pushes work back to write time
+</p><h3 id="follow-ups-they-ask-685">Follow-ups they ask</h3><p>
+•
+•
+•
+•
+Ordering a carousel. Store ordinal on the media row, not implied by insert order or upload completion
+order — uploads complete out of order because a 5 MB photo finishes after a 1 MB one. The client sends
+the ordered media_ids list on commit, and publish is atomic on all ten being ready, so a carousel never
+renders with a hole in position 4.
+Video posts. Transcode to an adaptive ladder of 240p to 1080p, segmented into 4-second chunks with an
+HLS manifest, on a separate queue and pool. Cache-key the manifest short and the segments immutable.
+Two extra numbers to state: storage is roughly 2.5x the largest rendition once you sum the ladder, and
+time-to-first-frame depends on the lowest rung existing, so encode 240p first and publish when it lands.
+Deletion. Soft-delete the post row and stop serving metadata; the media URL stays reachable at the edge
+until it expires, which is acceptable because the URL is unguessable and unlinked. Hard-delete the bytes
+asynchronously for compliance, and only then pay for a CDN purge.
+Duplicate uploads. The content hash is the natural dedup key. Two users posting the same meme share
+rendition bytes; the media rows differ, the blob keys do not. On a meme-heavy platform this is a real
+double-digit-percent saving.
+666</p></section><section id="page-667"><small>Page 667</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="s8-design-the-social-graph-service-686">S8. Design the social graph service</h3><p>
+Asked at. Consumer social, marketplaces with follows, any infrastructure org that owns a shared entity service
+· Very common
+What they are really testing. Whether you can take one relation and notice it has four access patterns with
+four different shapes, then pick a physical layout that serves the one that runs a million times a second without
+wrecking the other three.
+</p><h3 id="requirements-687">Requirements</h3><p>
+Functional. Follow and unfollow. Paginated follower list and following list. Follower count. Point check &quot;does
+A follow B&quot;. Block, and unblock. Mutual friends between two users.
+Non-functional. The point check is on every content read path, so p99 under 5 ms and 99.99% availability —
+if the graph service is down, the product is down. Eventual consistency for counts and lists, but read-your-
+own-writes on your own follow action, because a user who taps Follow and sees the button revert files a bug.
+Out of scope. Friend recommendations, graph analytics, and any multi-hop traversal beyond two hops. I
+would confirm that; recommendations belong in an offline pipeline reading a graph snapshot, not in this ser‐
+vice.
+</p><h3 id="scale-estimates-688">Scale estimates</h3><p>
+Quantity Assumption Result
+Edges 2B users, 200 following on average 400B logical edges
+Rows Each edge stored twice, 40 bytes per row 800B rows, 32 TB, 96 TB at 3 replicas
+Shards 500 GB of primary data per shard 64 shards, run 128 for headroom
+Point checks 500M DAU, 200 follow-or-block checks each per day 100B/day, 1.2M/s average
+Writes 50M follows/day plus unfollows 600/s average, 5k/s at peak
+The 1.2M/s point check against a 600/s write rate is the whole story: this is a read-heavy service with a 2000-
+to-1 ratio, so the design is a cache design with a durable store behind it, not a database design.
+</p><h3 id="data-model-689">Data model</h3><p>
+Table Partition key Clustering Purpose
+edges (owner_id, edge_type) created_at descending, oth‐
+er_id
+Both directions: edge_type is following or
+follower
+counts (owner_id, edge_type, buck‐
+— 100 buckets per owner, sharded counter
+et)
+blocks blocker_id blocked_id Small, fully cacheable per user
+The partition key is the owner of the list, not the pair. A follows B is written as (A, following) -&gt; B on
+shard(A) and (B, follower) -&gt; A on shard(B).
+667</p></section><section id="page-668"><small>Page 668</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="high-level-design-690">High-level design</h3><p>
+Calling service
+Graph API
+Edge cache
+Edge log
+Reverse index writer Reconciler
+Counter updater
+Shard router
+Counter store
+Block cache
+Edge shards 0 to 127
+Figure 25.4 — High-level design
+A follow writes the forward row synchronously on shard(A) and appends to a durable log; the reverse-index
+writer consumes that log and writes shard(B), and the counter updater increments B&#x27;s follower count. A point
+check hits the edge cache, which holds the caller&#x27;s own following set as a compact structure and falls through
+to shard(A) on a miss.
+</p><h3 id="deep-dive-where-the-edges-actually-live-691">Deep dive: where the edges actually live</h3><p>
+Option Follower list Point check Count Honest verdict
+Adjacency table in a sharded
+relational store
+Index scan on one parti‐
+tion, cursor-friendly
+Primary-key lookup,
+sub-millisecond
+Needs a separ‐
+ate counter
+What large systems
+use
+Key-value store, one adja‐
+cency list per user value
+Whole value read, so 8 GB
+for a celebrity
+Requires deserialising
+the list
+Cheap, it is the
+list length
+Fine to 10k edges,
+breaks above
+Graph database Native Native Native Wrong tool at this
+scale
+The honest answer, and say it in these words: the large social platforms run this on a sharded relational store
+fronted by a purpose-built caching service. Facebook&#x27;s TAO sits over sharded MySQL, Twitter&#x27;s FlockDB did the
+same, and LinkedIn and Pinterest built comparable in-house services. None of them uses a graph database as
+668</p></section><section id="page-669"><small>Page 669</small><p>Chapter 25. Feeds and the Social Graph
+the primary follow store. The reason is not that graph databases are bad — it is that this workload is one-hop
+lookups at 1.2M/s with a tiny fixed query set, which is the workload a hash index and a cache serve best,
+while a graph database earns its keep on deep variable-length traversals that this service never issues. Mention
+that graph databases are the right answer for fraud rings and knowledge graphs, then move on. Proposing
+Neo4j as the primary store for 400B edges is the single most common way to lose this question.
+Interview probe. Why store the edge twice instead of once and querying both ways? Strong answer. Because
+the two queries have different partition keys. Stored once on shard(A), &quot;who follows B&quot; becomes a scatter-gath‐
+er across all 128 shards: 128 queries per page, latency equal to the slowest shard, and the cost scales with shard
+count rather than with result size. Storing twice doubles 32 TB to 64 TB — cheap — and turns both list reads into
+a single-partition scan. Red flag. Candidate proposes a distributed transaction across the two shards to keep the
+copies in sync.
+</p><h3 id="deep-dive-keeping-the-two-copies-honest-692">Deep dive: keeping the two copies honest</h3><p>
+The two rows live on different shards, so there is no cheap atomic write. Do not reach for two-phase commit at
+5k writes/s. Instead: write the forward row and the log record in one local transaction — the outbox pattern
+from Chapter 8 — and let the reverse-index writer apply the second row with at-least-once delivery. The apply
+is naturally idempotent because an edge is set membership keyed by the pair, so a replayed record is a no-op.
+Name the failure. If the reverse writer lags by 30 seconds, A sees B in their following list while B&#x27;s follower list
+and count have not moved. That is user-visible and acceptable; what is not acceptable is permanent diver‐
+gence, so run a reconciler that sweeps shard ranges comparing forward and reverse rows. At 800B rows a full
+sweep is a weekly batch job; make it incremental over the log&#x27;s last 48 hours for fast repair and keep the full
+sweep as the backstop. Report asymmetry count as a metric — it is one of the few graph metrics that is a
+genuine correctness alarm.
+</p><h3 id="deep-dive-counts-huge-lists-and-blocks-693">Deep dive: counts, huge lists, and blocks</h3><p>
+Counts. COUNT(*) over a 200M-row partition is not a query you run at request time. Keep a counter, but a
+single counter row for a celebrity is a hot key: during a live event a popular account can take 20k follows/s,
+and 20k increments/s against one row is lock contention on one shard. Split into 100 buckets keyed (own‐
+er_id, follower, bucket), increment hash(follower_id) % 100, and read by summing 100 rows behind a
+10-second cache. An exactly-correct count at all times would require the counter increment to be in the same
+transaction as both edge writes across two shards — the thing you just refused to do — so accept a count that
+is seconds stale, and round displayed counts above a million to three significant figures so staleness is invis‐
+ible.
+Huge adjacency lists. Never offset-paginate; OFFSET 1000000 re-scans a million rows. The cursor is the
+clustering key, (created_at, other_id), which is immutable, so unfollows during pagination do not shift the
+window. A 200M-follower list is 8 GB in one partition, which is itself a hot partition, so sub-shard by (own‐
+er_id, bucket = hash(other_id) % 16). That breaks global ordering: you now order within each bucket and
+merge 16 cursors. Say the pragmatic thing too — almost no product paginates deeply through 200M followers,
+so serve a materialised top few thousand for the UI and reserve the merge path for API consumers doing a full
+export.
+Blocks. A block is a filter that must run on every read path: feed, search, profile, comments, notifications,
+mentions. Block sets are small — average around 10, p99 in the low thousands — so fetch the viewer&#x27;s block
+set once per session and carry it in request context, or keep a per-user bitset in the edge cache. Two
+asymmetries matter. A block is symmetric in visibility even though a follow is one-way, so it filters in both
+directions. And a block must delete the follow edges both ways at block time; leaving the edges and filtering at
+669</p></section><section id="page-670"><small>Page 670</small><p>Chapter 25. Feeds and the Social Graph
+read means every future read path is one forgotten filter away from a safety bug. Apply the filter at the fan-out
+consumer as well, so blocked content never lands in an inbox in the first place, and keep the read-time filter
+anyway as the correctness net.
+Interview probe. The block store is unavailable. Do you fail open or fail closed? Strong answer. Serve the last
+known block set from the local per-request cache, which covers the overwhelming majority of live sessions. If
+there is no cached copy at all, fail closed on the user-generated-content read paths — hide content rather than
+risk showing a blocked user&#x27;s posts — and keep non-UGC surfaces working. Say the general principle: for safety
+filters, degrade toward showing less. For availability filters, degrade toward showing more.
+Mutual friends. The naive intersection costs $O(|A| + |B|)$ and is fine when both sets are a few hundred:
+two list reads, hash-join in memory, 400 items. It is catastrophic when one side is a celebrity with 100M
+followers. Iterate the smaller set and do point checks against the larger:
+def mutuals(a: str, b: str, cap: int = 500) -&gt; list[str]:
+small, large= (a, b) if size(a) &lt;= size(b) else (b, a)
+candidates = following(small, limit=cap)
+hits = batch_is_following(large, candidates) # one fan-out of point checks
+return [c for c, ok in zip(candidates, hits) if ok]
+That is point checks — 200 parallel cache lookups at 0.5 ms is about 5 ms — instead of reading
+100M rows. Two costs to name: on a search results page showing 20 profiles you are issuing 20 times 200
+equals 4,000 lookups per render, so cache the pair result for a few minutes and cap the candidate set; and a
+per-user Bloom filter over the follow set answers &quot;probably follows&quot; in one memory hit, with a confirming
+lookup only on a positive, which is what makes the batched check affordable.
+Friendship versus follow. Model friendship as two directed edges plus a requested edge with a state, not as
+a new undirected edge type. An undirected edge has no single owner, and ownership is what you shard on.
+Accepting a request writes both directions through the same log path you already built.
+</p><h3 id="trade-offs-694">Trade-offs</h3><p>
+Decision Chose Gave up Choose otherwise when
+Store Sharded relational plus cache
+service
+Native multi-hop traversal The product&#x27;s core query is 3-plus hops, then add a
+graph store as a derived read model
+Edge stor‐
+age
+Twice, one row per direction 2x bytes and an asyn‐
+chronous repair job
+Edges are tiny in count, where scatter-gather over
+few shards is acceptable
+Consist‐
+ency
+Forward row synchronous,
+reverse row via log
+Symmetric reads for a few
+seconds
+Regulated relationships where asymmetry is a
+compliance issue
+Counts 100-bucket sharded counter,
+10-second cache
+Exactness, and 100 reads
+per count
+Counts are small and per-tenant, where one row is
+fine
+Blocks Delete edges plus filter on
+every read
+Duplicated enforcement
+logic
+Never — redundant enforcement is correct here
+</p><h3 id="follow-ups-they-ask-695">Follow-ups they ask</h3><p>
+•
+How do you make unfollow feel instant? Write-through the caller&#x27;s own following set in the edge cache
+on the write path so the point check is correct immediately, and let the follower-side list and count catch
+up. Read-your-own-writes on the actor, eventual consistency for everyone else.
+670</p></section><section id="page-671"><small>Page 671</small><p>•
+•
+•
+Chapter 25. Feeds and the Social Graph
+A celebrity with 200M followers is the hot partition. Sub-shard their follower list by hash bucket, and
+detect the case automatically by row count rather than by a hand-maintained list of famous accounts.
+Can you drop the reverse index and derive follower lists offline? Only if the product never shows a
+fresh follower list. Most do, including the notification &quot;X started following you&quot;, which is a reverse-side
+read within seconds.
+What is the blast radius if the edge cache tier fails? 1.2M/s of point checks land on 128 shards, which is
+9k/s each — survivable for a hash lookup, but the list reads will not be. Shed list traffic first with a circuit
+breaker and keep point checks alive, because point checks are what gate content correctness.
+</p><h3 id="s9-design-a-ranked-feed-service-696">S9. Design a ranked feed service</h3><p>
+Asked at. Consumer social networks, short-video platforms, marketplaces and job boards · Very common
+What they are really testing. Whether you can put a model call on the synchronous read path without blow‐
+ing the latency budget, and whether you have thought about what happens to page 2 when the ranking
+changed between page 1 and page 2. The second one is the question that separates candidates.
+</p><h3 id="requirements-697">Requirements</h3><p>
+Functional. Return the next page of a personalised feed for a user; blend followed-author content with
+recommended content the user does not follow; never show an item the user has already seen in this session
+or the last few days; enforce diversity so one prolific author cannot own the page; support pull-to-refresh,
+which restarts the ranking, and infinite scroll, which must not.
+Non-functional. p99 of 300 ms server-side for the first page, p99 of 200 ms for subsequent pages that hit a
+warm session. 99.95% availability for the endpoint, degrading to chronological rather than failing. Eventual
+consistency is fine for ordering; read-your-own-writes is required for the viewer&#x27;s own posts. Ranking quality is
+a soft target — a feed that is 3% worse but always up beats the reverse.
+Out of scope. The ranking model itself: training, features engineering, offline evaluation, and the two-tower
+retrieval that produces recommendation candidates all belong to Chapter 32, and in an interview I would say
+exactly that and ask whether they want the serving system or the model. Also parked: ads insertion and the
+notification surface.
+</p><h3 id="scale-numbers-that-matter-698">Scale numbers that matter</h3><p>
+•
+•
+•
+500M DAU, 8 feed sessions per user per day, 2.5 page fetches per session gives $500\mathrm{M} \cdot 8
+\cdot 2.5 = 10$B page fetches/day, or 116k QPS average and roughly 280k QPS at a 2.4x peak.
+500 candidates scored per request: about 300 from followed authors and 200 from recommendations. At
+20 items per page that is a 25:1 overfetch, which is what buys diversity and impression filtering room.
+Feature payload of 300 bytes per candidate gives 150 KB read per request, so GB/s of
+feature traffic at peak. That single number dictates the whole feature-fetch design below.
+671</p></section><section id="page-672"><small>Page 672</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="data-model-699">Data model</h3><p>
+Store Key Value Choice and reason
+feed_session session_id ordered list of the top 200 post ids,
+cursor offset, model version
+Redis, TTL 30 min. Partition key session_id so a
+session&#x27;s reads stay on one node
+impressions user_id rotating Bloom filter bitmaps, 3-day
+retention
+Redis, partitioned by user_id; approximate
+membership is acceptable, see the deep dive
+item_features post_id counters, age bucket, author id,
+topic ids, quality score
+Read-only snapshot pushed to a per-host sidecar
+every 60 s
+user_features user_id affinity vector over authors and
+topics, session context
+Feature store, recomputed hourly, read once per
+request
+real‐
+time_counters
+post_id and
+minute bucket
+likes, replies, dwell, skips in the last
+30 min
+Streaming aggregation, request-time read for
+recent posts only
+</p><h3 id="high-level-design-700">High-level design</h3><p>
+Session cache
+Timeline store for
+follows
+Candidate generator
+Recommendation retrieval
+Client Feed API
+Feature sidecar and
+store
+Ranker model service
+Impression filter
+Hydrator
+Post and author stores
+Impression log topic
+Impression writer
+Figure 25.5 — High-level design
+A first page fetch with no cursor: the Feed API asks the candidate generator for 300 ids from the follow graph
+and 200 from recommendation retrieval, drops anything present in the user&#x27;s impression filter, fetches features
+for what survives, calls the ranker, applies diversity and de-duplication rules, writes the top 200 ordered ids
+into the session cache, hydrates the first 20, and returns them plus an opaque cursor. A page 2 fetch with that
+cursor reads ids 20 to 39 straight out of the session cache and hydrates them — no candidate generation, no
+model call, which is why the p99 budget for later pages is a third lower. Impressions are logged
+asynchronously to a topic and folded into the filter within a second or two.
+672</p></section><section id="page-673"><small>Page 673</small><p>Chapter 25. Feeds and the Social Graph
+Start simpler and justify the steps. The simplest thing that works is: read the chronological timeline, return 20
+items. That fails the moment someone follows 2,000 accounts and the loud 1% drown the rest, and it fails for
+new users with 5 follows and nothing to show. Adding recommendations to the candidate pool fixes the empty
+feed. Once the pool is heterogeneous, chronological order is meaningless across sources, so you need a score.
+Once you have a score, you need features, and once you have features on the request path you need a budget.
+</p><h3 id="deep-dive-1-the-latency-budget-feature-freshness-and-the-fallback-ladder-701">Deep dive 1: the latency budget, feature freshness, and the fallback ladder</h3><p>
+Publish the budget as a table and defend each line. This is the artefact interviewers want to see, because it
+proves the design is feasible rather than plausible.
+Stage p50
+ms
+p99 allowance
+ms
+What it does
+Edge, auth, cursor decode 2 8 Validate and decrypt the cursor
+Candidate generation 14 45 Follow-graph read plus recommendation retrieval, in paral‐
+lel
+Impression filter 3 10 One Bloom lookup per candidate, local after a single fetch
+Feature fetch 18 55 Sidecar for item features, one remote call for user features
+Model scoring 12 35 One batched request, 500 rows
+Diversity, de-duplication, truncate 2 7 Pure CPU over 500 scored rows
+Hydration 22 70 Post bodies, authors, counters for 20 items only
+Assemble and serialize 4 10 Response construction
+Reserve for retries and GC
+pauses
+0 60 Deliberate slack
+Total 77 300
+Three consequences fall out of it. First, hydration happens after ranking and truncation, never before:
+hydrating 500 candidates instead of 20 would multiply that 70 ms line by 25. Second, the 42 GB/s of item-
+feature traffic computed above cannot cross the network, so item features live in a per-host sidecar. The
+working set is posts from the last 48 hours: 50M posts at 300 bytes is 15 GB, which fits comfortably on a 128
+GB host and is shared by every ranker process on it. Third, that sidecar is refreshed every 60 seconds, which
+means engagement counters in it are up to a minute stale.
+That staleness matters exactly once: for posts less than 30 minutes old, where the counter is the strongest
+signal and where a minute of lag is a large fraction of the post&#x27;s life. So split the features. Precomputed
+features — author quality, topic embeddings, historical engagement rate, viewer affinity — are hourly or daily
+and come from the sidecar and the feature store. Request-time features are only the real-time counters for
+candidates younger than 30 minutes, which is typically 40 to 60 of the 500 candidates, so one batched call of
+50 keys, not 500.
+The fallback ladder is the part candidates forget. If the model service exceeds its 35 ms allowance, do not retry
+— the budget has no room. Return whatever the timeout produced and fall back one rung:
+1.
+2.
+3.
+Model service slow or shedding: score with a linear fallback model compiled into the feed service itself,
+using only sidecar features. Roughly 60% of the quality lift, single-digit milliseconds, no network hop.
+Feature sidecar stale beyond 10 minutes or missing: score with author affinity and recency only.
+Recommendation retrieval down: serve follows-only candidates and log the degradation.
+673</p></section><section id="page-674"><small>Page 674</small><p>4.
+Chapter 25. Feeds and the Social Graph
+Everything ranking-related down: chronological merge of the follow timeline. Users notice, but the product
+works.
+A circuit breaker per dependency drives the rungs, and each rung is a metric you alert on, because a system
+that silently serves rung 2 for a week is worse than one that pages you.
+Interview probe. Your ranker is at p99 of 400 ms because someone shipped a bigger model. What does the user
+see? Strong answer. Nothing different, because the feed service times the ranker out at 35 ms and falls through
+to the in-process linear model, and the degradation ratio is on a dashboard with an alert at 1% of requests. I
+would also cap the blast radius by routing 1% of traffic to a new model version before it can move the fleet p99 at
+all. Red flag. Candidate raises the timeout to 500 ms so the model always answers. That converts a quality
+problem into an availability problem, and under load the queue in front of the ranker grows until every request
+times out anyway.
+</p><h3 id="deep-dive-2-stable-pagination-and-impression-tracking-702">Deep dive 2: stable pagination and impression tracking</h3><p>
+Offset pagination over a freshly ranked list is broken by construction. If the ranking is recomputed on every
+request, an item that was rank 25 when you fetched page 1 can be rank 18 when you fetch page 2, so you see
+it twice, and an item that moved the other way is never shown. Keyset pagination on (score, id) does not
+save you either, because the score itself is what changed — the boundary key may not even exist in the new
+ranking.
+The fix is to make ranking a per-session operation, not a per-request operation. On a page-1 request with no
+cursor, rank once, materialise the ordered top 200 ids, and store them under a fresh session_id. The cursor
+handed to the client is an opaque, signed blob containing session_id, offset, and the model version. Sub‐
+sequent pages are array slices of a frozen list: stable by definition, and cheap, because they skip candidate
+generation, features and scoring entirely. Pull-to-refresh deliberately discards the cursor and starts a new
+session — that is the one place the user has asked for the ranking to change.
+Cost: 46k sessions/s started at peak, a 30-minute TTL, so about 83M live sessions. At 200 ids of 8 bytes plus
+100 bytes of metadata that is 1.7 KB per session and 141 GB of Redis, which is four 64 GB nodes with replica‐
+tion headroom. If the user scrolls past 200 items, the 201st request re-ranks with the impression filter now
+excluding everything already served, and appends a second page block to the same session.
+Impressions are the other half. Per-user exact sets are the naive approach: 5,000 recent post ids at 8 bytes is 40
+KB per user, 500M users is 20 TB, and you would be paying it mostly for users who scroll ten items. A Bloom
+filter at a 1% false-positive rate costs 9.6 bits per element, so 5,000 impressions fit in 6 KB, and 500M users
+cost 3 TB — a factor of 6.7 better, and it drops to under 1 TB if you only materialise filters for users active in
+the last 3 days. The false positive is the right error to accept: it silently drops one candidate out of 500, which
+is invisible, whereas a false negative would show a duplicate, which is not. Bloom filters cannot delete, so use
+three daily bitmaps and rotate, querying all three and writing only to today&#x27;s.
+Interview probe. The impression log is asynchronous. What if the write lands after the user&#x27;s next request?
+Strong answer. For the current session it does not matter, because the session&#x27;s frozen list already excludes
+duplicates. The exposure is a new session started within a second of the last one. I close most of it by having the
+client send the last 50 ids it rendered in the refresh request as a client-side hint, and accept the residual — a rare
+duplicate on refresh is a much cheaper bug than a synchronous write on the read path. Red flag. Candidate
+writes impressions synchronously to a strongly consistent store before returning the response. That adds a write
+to a read path with 280k QPS and makes the feed unavailable when the impression store is.
+Diversity and de-duplication run after scoring, over the 500 scored rows, as deterministic rules rather than
+model outputs: at most 2 items per author per page, at most 3 per topic cluster, at most 1 recommended item
+in the first 3 positions, and a near-duplicate collapse using a SimHash of the post text so the same news story
+674</p></section><section id="page-675"><small>Page 675</small><p>Chapter 25. Feeds and the Social Graph
+reshared by 5 authors appears once. Implement it as a greedy pass down the ranked list with per-key counters,
+which is over the candidates and costs the 7 ms in the table.
+</p><h3 id="trade-offs-703">Trade-offs</h3><p>
+Decision Chosen Given up Choose otherwise when
+Ranking
+scope
+Once per session,
+frozen list
+Freshness within a session — a viral post
+published mid-scroll waits for the next re‐
+fresh
+The product is real-time-first, such as
+a live-event feed
+Item features Per-host sidecar
+snapshot, 60 s refresh
+15 GB of RAM per host and up to 60 s of
+counter staleness
+Candidate sets are small enough that
+a remote feature store fits the budget
+Impressions Rotating Bloom filters Exactness — about 1% of eligible candid‐
+ates are silently dropped
+You must prove non-repetition, for
+example paid placements
+Model on the
+read path
+Yes, with a compiled
+linear fallback
+Two models to maintain and evaluate Traffic is low enough that the model is
+never the bottleneck
+Candidate
+pool
+500, over-fetched
+25:1
+42 GB/s of feature traffic and the sidecar it
+forces
+Diversity rules are looser, in which
+case 200 candidates suffice
+</p><h3 id="follow-ups-they-ask-704">Follow-ups they ask</h3><p>
+•
+•
+•
+•
+How do you guarantee the viewer sees their own new post immediately? Inject it into the candidate
+pool from a per-user write-through cache and pin it to the top of the first page of the next session. Ranking
+never gets a vote on your own content.
+A new user has no follows and no history. Candidate generation falls entirely to recommendations,
+seeded by locale, device language, and the first few follows during onboarding. Expect the model side of
+this in Chapter 32; the serving side is unchanged.
+How do you A/B test ranking changes? Bucket by hashed user_id, stamp the model version into both
+the session record and the impression log, and never change the version mid-session — otherwise the
+experiment measures the switch rather than the model.
+Mid, senior and staff calibration. Mid-level is expected to produce the diagram and the candidate-then-
+rank shape. Senior is expected to produce the latency table and the pagination answer unprompted. Staff is
+expected to talk about the degradation ladder as a product decision and about who owns the quality
+regression when rung 1 fires.
+</p><h3 id="s10-design-trending-topics-and-a-general-top-k-service-705">S10. Design trending topics and a general top-K service</h3><p>
+Asked at. Social networks, news aggregators, e-commerce search, observability vendors · Very common, and
+the counting primitive here is reused by later chapters for rate limiting analytics, hot-key detection and abuse
+dashboards
+What they are really testing. Whether you will volunteer that exact counting is unnecessary, and whether you
+understand why summing per-shard top-K lists is not the same as the global top-K. Almost every candidate
+proposes the merge; few can state its error.
+675</p></section><section id="page-676"><small>Page 676</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="requirements-706">Requirements</h3><p>
+Functional. Return the top 50 trending terms — hashtags and detected entities — for a window of 5 minutes,
+1 hour and 24 hours; support a global list and per-region lists; rank by anomaly against a baseline, not by raw
+volume; exclude spam and coordinated manipulation.
+Non-functional. Updates visible within 30 seconds of ingestion. Approximate is fine and should be stated
+first: if the true 47th term appears at rank 52, no user and no product metric notices. Read QPS is high and
+cacheable — the answer is a single list per region, so a 10-second CDN or edge cache absorbs essentially all of
+it. Availability 99.9%; serving a 60-second-old list during a partition is correct behaviour.
+Out of scope. Entity extraction and language detection, which happen upstream; personalised trends, which
+are a recommendation problem.
+</p><h3 id="scale-numbers-that-matter-707">Scale numbers that matter</h3><p>
+•
+•
+•
+600k tagged events/s at peak, each carrying 1 to 3 terms, so about 1.2M term-occurrences/s.
+50M distinct terms per hour, with a Zipfian tail: the top 1,000 terms carry roughly 60% of volume and the
+top term alone can be 3 to 5% of it, which is 40k increments/s on one key.
+20 regions × 3 windows = 60 lists to maintain, each of 50 entries.
+</p><h3 id="data-model-708">Data model</h3><p>
+Store Key Value Reason
+bucket_sketch region, window granularity,
+bucket index
+count-min sketch, 918 KB Fixed memory regardless of term cardinality
+bucket_heavy region, granularity, bucket
+index
+Space-Saving table of 10k
+terms with counts
+The sketch cannot enumerate keys; this
+supplies the candidate terms
+term_baseline region and term expected count per weekday-
+hour, EWMA
+Turns raw volume into an anomaly score
+term_uniques region and term for top 10k
+only
+HyperLogLog, 12 KB each Counts distinct authors, not events, which is
+the main anti-spam lever
+trending_list region and window ordered top 50 with scores,
+version
+Written once every 10 s, read from cache
+676</p></section><section id="page-677"><small>Page 677</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="high-level-design-709">High-level design</h3><p>
+Event producers
+Ingest topic
+Per-node pre-aggregator
+Term partitioned topic
+Counter shard with
+sketch and heavy hitters
+Baseline store Spam and quality signals
+Merger and scorer
+Trending list store
+Trends API and edge
+cache
+Clients
+Figure 25.6 — High-level design
+</p><h3 id="the-approaches-in-the-order-you-should-present-them-710">The approaches, in the order you should present them</h3><p>
+Exact full count. A hash map from term to counter per window. 50M distinct terms per hour, at 32 bytes of
+term, 8 of counter and roughly 50 of map overhead, is about 90 bytes per entry and 4.5 GB per window per
+region. Six live windows across 20 regions is 540 GB, and that is before the sliding-window buckets multiply it
+again. Memory is not even the killer: the top term needs 40k atomic increments/s on a single key, so the shard
+owning it is a hot key you cannot split without giving up the exactness you were paying for. Say all of this in
+677</p></section><section id="page-678"><small>Page 678</small><p>Chapter 25. Feeds and the Social Graph
+three sentences and move on — proposing exact counting and then dismantling it yourself is what earns the
+credit.
+Count-min sketch. A array of counters; each term hashes to one column per row, increments all its estimate is the minimum across rows. The bound is one-sided:
+, and
+with probability , where is the total number of increments in the sketch, and . Pick
+and : $w = 27{,}183$, rounded to 32,768 for cheap masking, and . That is 229,376
+counters at 4 bytes each, 918 KB — four decimal orders of magnitude below the exact map.
+Now read the bound honestly, because this is the insight interviewers are listening for. A one-minute bucket
+holds $N = 600\mathrm{k} \cdot 60 = 36$M increments, so . A term whose true count is 800 may
+report 4,400, which is worthless. A term whose true count is 500,000 reports 503,600, an error of 0.7%.
+Count-min sketch error scales with total stream volume, not with the term&#x27;s own count, so it is only
+useful for heavy hitters — which is precisely and only what top-K needs.
+The sketch also cannot tell you which terms are heavy: it answers queries, it does not enumerate. So pair it
+with a bounded structure that tracks candidates — Space-Saving with 10,000 slots, which evicts the current
+minimum and inherits its count when a new term arrives. 10,000 slots at about 60 bytes is 600 KB, and the
+guarantee is that any term with more than $N / 10{,}000 = 3{,}600$ occurrences in the bucket cannot have
+been evicted.
+Sliding windows with bucketed counts. Do not attempt a true sliding window; keep a ring of fixed buckets
+and sum. 60 one-minute buckets serve the 5-minute and 1-hour windows, and 24 one-hour buckets serve the
+24-hour window, built by rolling up minutes. Sketches are linear, so summing 60 of them is a counter-wise
+addition — an operation exact maps cannot match. Memory per region is MB,
+and 20 regions is 2.6 GB: one machine, with the global list produced by merging regional sketches. Boundary
+error is at most one bucket, so a 5-minute window is really 5 to 6 minutes. Nobody cares, and saying so out
+loud is the right move.
+Rule of thumb. Bucket granularity is the shortest window you must answer divided by 5. If the shortest window is
+5 minutes, use one-minute buckets and accept 20% edge error; if someone demands a true 5-minute window you
+are being asked for exact counting again, and the answer is that it costs 500x the memory for an unobservable
+improvement.
+</p><h3 id="deep-dive-per-shard-local-top-k-and-why-merging-it-is-only-approximately-correct-711">Deep dive: per-shard local top-K, and why merging it is only approximately correct</h3><p>
+The natural parallel design is round-robin: 64 ingest shards, each keeping its own local top 1,000, all merged
+centrally by summing counts per term and taking the global top 50. It is fast and wrong, and the error is easy
+to construct. Suppose term X ranks 1,001st on all 64 shards with 900 occurrences each. It is evicted every‐
+where, so it contributes zero to the merge, while its true total is 57,600 — enough for the global top 50. The
+general statement: merging local top-K lists is exact only if every member of the global top-K appears in
+at least one local top-K, and round-robin partitioning gives no such guarantee, because a term can be
+uniformly just-below-threshold everywhere. Widening the local K to 10,000 shrinks the failure region — a
+term missed by all shards now needs to be below everywhere — but it never eliminates it.
+The fix is to change the partition key rather than the K. Partition by hash(term) so every occurrence of a term
+lands on exactly one shard. Each shard&#x27;s count for its terms is then complete, the local top-K is exact for the
+678</p></section><section id="page-679"><small>Page 679</small><p>Chapter 25. Feeds and the Social Graph
+terms it owns, and the merge is a concatenate-and-sort with no summation error at all. Two costs follow, and
+both have standard answers:
+•
+•
+Hot keys. The 40k/s term now hammers one shard. Fix it upstream with two-stage aggregation: every
+ingest node pre-aggregates locally for one second and emits partial counts, turning 40k messages/s into a
+handful of partials per second per node. This is the same combiner trick that makes any group-by-key job
+survive skew, and it is exact because addition is associative.
+Rebalancing. Shard count changes move term ownership and orphan in-flight buckets. Use consistent
+hashing with virtual nodes and let the affected buckets expire rather than trying to migrate them; losing
+one minute of counts for 1/64 of terms during a scale-out is invisible in a trending list.
+Interview probe. You partitioned by term hash. Why not just partition by user and merge? Strong answer. Be‐
+cause partitioning by user makes every shard&#x27;s count for every term partial, so the merge has to sum, and
+summing truncated lists silently drops terms that were uniformly just below each shard&#x27;s cutoff. Partitioning by
+term makes each shard&#x27;s count for its own terms complete, which converts an approximate merge into an exact
+one and moves the only remaining problem — skew — to a place I can solve with pre-aggregation. Red flag.
+Candidate claims the merge is exact because each shard keeps its top 1,000, or cannot say what the failure case
+looks like.
+</p><h3 id="ranking-spam-and-per-region-trends-712">Ranking, spam, and per-region trends</h3><p>
+Raw volume is not trending. A hashtag steady at 50,000/hour is not news; one that normally sees 200/hour
+and now sees 4,000 is. Score against the baseline for the same region and same weekday-hour, kept as an
+EWMA with a floor so brand-new terms are not divided by zero:
+where is the baseline, a smoothing floor around 10, and the distinct-author count. The denominator
+is a Poisson-noise normaliser, so a jump from 200 to 4,000 outranks one from 50,000 to 60,000.
+Spam and manipulation filtering is mostly about what you count:
+•
+Count distinct authors, not events. A HyperLogLog of 12 KB gives about 2% error and is kept only for the
+10,000 candidate terms, so 120 MB per region. One account posting a tag 10,000 times moves the event
+count and not the author count.
+•
+•
+Cap each author to one contribution per term per bucket, checked against a small per-bucket Bloom filter.
+Weight by account quality: age, prior standing, whether the account was created in the last 48 hours. A
+term whose author set is 90% week-old accounts is demoted or held for review.
+•
+Require a minimum distinct-author floor, for example 100, before a term is eligible at all — this alone
+removes most of the tail noise.
+•
+Keep a human-reviewable hold queue and an allowlist and blocklist, and expect the interviewer to ask
+about it: trending surfaces are a favourite target, and a design with no manual override is not a shippable
+one.
+Per-region trends need no new machinery: region is part of the partition key, so each region has its own
+sketch, heavy-hitter table and baselines. Region should be derived from the event&#x27;s inferred locale, not the
+viewer&#x27;s IP, or a term trending in one country leaks into another&#x27;s list through travellers. Small regions have
+small , which makes small and the sketch more accurate — the low-volume regions are the easy case, and
+their real problem is that 100 authors can manufacture a trend, which is why the distinct-author floor is scaled
+by region size.
+679</p></section><section id="page-680"><small>Page 680</small><p>Chapter 25. Feeds and the Social Graph
+In practice. Twitter&#x27;s published trending design and the follow-on work on Heron and streaming top-K is the usual
+reference here, and the count-min-plus-heavy-hitters shape survived. The part that changed at every company
+that has run one of these is the ranking and integrity layer, not the counting: the counting is a solved primitive, and
+the arguments are all about baselines, manipulation and editorial control.
+</p><h3 id="trade-offs-713">Trade-offs</h3><p>
+Decision Chosen Given up Choose otherwise when
+Counting
+structure
+Count-min sketch
+plus Space-Saving
+Accuracy for any term below ,
+and the ability to answer arbitrary
+term queries
+You need exact per-term counts for billing or com‐
+pliance — then it is a stream job into a warehouse,
+not a trending service
+Partitioning By term hash Even load; you now own a skew
+problem
+Cardinality is low enough to replicate all terms to all
+shards
+Window Ring of fixed buckets Up to one bucket of edge error Regulatory or billing windows must be precise
+Freshness 10 s recompute, 10 s
+edge cache
+Sub-second reaction to a spike The product is a live-incident console, where
+seconds matter
+Ranking
+signal
+Anomaly against
+baseline, author-
+weighted
+Simplicity, and predictability for
+publishers
+The product explicitly wants a raw volume chart
+</p><h3 id="follow-ups-they-ask-714">Follow-ups they ask</h3><p>
+•
+•
+•
+•
+How do you stop a term from being stuck at the top for days? Rank on the short window and apply a
+decay or a cooldown once a term has appeared for consecutive windows. Persistent high volume becomes
+the baseline, which is exactly what the anomaly score is designed to absorb.
+How do you reuse this for hot-key detection or per-tenant rate-limit analytics? Identically: the term
+becomes the cache key or the tenant id, the window shrinks to seconds, and the top-K is the input to a
+mitigation rather than to a UI. This is why the section is worth learning once.
+What if the counter shard crashes? In-memory buckets are lost. Recover by replaying the term-parti‐
+tioned topic from the last checkpoint — one minute of retained log is enough — and serve the previous list
+meanwhile. Never block the API on recovery.
+Can you do exact top-K if forced? Yes, offline: a batch job over the day&#x27;s log gives exact counts for the
+archive and the baselines. Serve approximate in real time and exact in reporting, and say plainly that these
+are two systems with two SLOs.
+</p><h3 id="notifications-715">Notifications</h3><p>
+</p><h3 id="s11-design-a-notification-system-716">S11. Design a notification system</h3><p>
+Asked at. Large consumer social apps · marketplaces and fintech · infrastructure platform teams · Very com‐
+mon
+What they are really testing. Whether you can hold four transport channels with wildly different physics in
+one design, and whether you take preferences, deduplication and delivery guarantees seriously instead of
+drawing a queue and calling it done. A notification system is mostly a fan-out problem wrapped in a compli‐
+680</p></section><section id="page-681"><small>Page 681</small><p>Chapter 25. Feeds and the Social Graph
+ance problem. Candidates who treat it as &quot;Kafka plus a worker&quot; get downlevelled; candidates who treat it as
+&quot;who is allowed to receive what, when, how often, and how do I prove it&quot; pass.
+</p><h3 id="requirements-717">Requirements</h3><p>
+Functional.
+1.
+2.
+3.
+4.
+5.
+Any product service can emit a notifiable event (&quot;Priya mentioned you&quot;, &quot;your payment failed&quot;, &quot;new season
+available&quot;) and have it turned into user-visible notifications.
+Four delivery channels: in-app inbox, mobile push, email, SMS. One event may produce zero, one or
+several channel deliveries per user.
+Per-user, per-category, per-channel preferences plus quiet hours in the user&#x27;s local timezone.
+Deduplication and collapsing: fifty mentions in one thread within a few minutes produce one push, not
+fifty.
+Targeted sends (one to a handful of users) and broadcasts (one message to up to 10M users), including
+scheduled sends.
+6.
+Unsubscribe, STOP-keyword handling and a suppression list that no send path can bypass.
+Non-functional.
+•
+•
+•
+•
+•
+Availability 99.95% for intake — a product service must never fail its own request because notifications are
+down. Intake accepts and returns; everything after is asynchronous.
+Latency SLO measured to handoff, not to the human: p99 under 5 s from event acceptance to push handed
+to APNs or FCM for transactional traffic. Broadcasts get minutes, and that is stated up front.
+At-least-once delivery with application-level deduplication. Exactly-once to a device is not achievable; I will
+say so explicitly rather than promise it.
+Durability: no accepted event is lost. Suppression decisions are durable and auditable for 2 years.
+Scale: 200M registered users, 50M DAU, 400M notifications/day steady state, 56k/s peak during a broad‐
+cast.
+Out of scope. Notification ranking and digesting into a daily summary email, web push, WhatsApp and other
+chat transports, and the marketing campaign authoring UI. I would confirm with the interviewer, because
+&quot;should low-value notifications be batched into a digest?&quot; is sometimes the whole question they wanted to ask.
+</p><h3 id="the-four-channels-are-not-interchangeable-718">The four channels are not interchangeable</h3><p>
+This table is the first thing I put on the board, because every later decision falls out of it.
+681</p></section><section id="page-682"><small>Page 682</small><p>Chapter 25. Feeds and the Social Graph
+Chan‐
+nel
+Typical delivery
+latency
+Cost per million Can you confirm delivery Can you can‐
+cel or edit
+after send
+Practical throughput
+ceiling
+In-app
+inbox
+50–500 ms, or on next
+open
+~$2 (write plus
+30-day storage)
+Yes — it is your own data‐
+base, and you see the read
+Yes, delete or
+edit the row
+Your own write capa‐
+city, 100k/s+
+Mobile
+push
+1–3 s when device is
+online; hours or never
+if offline
+~$5 infra only,
+APNs and FCM
+are free
+Only &quot;accepted by APNs&quot;
+— not &quot;shown to human&quot;
+Partially, via
+collapse key
+overwrite
+20k–50k/s per app
+with pooled connec‐
+tions
+Email 5 s to several minutes,
+queued by the receiv‐
+ing MTA
+$100–$700 de‐
+pending on
+vendor
+Accepted, then bounce or
+complaint webhooks;
+opens are unreliable
+No Provider-negotiated,
+often 5k–20k/s
+SMS 2–30 s, carrier-de‐
+pendent, no ordering
+guarantee
+$7,500 US, up to
+$30,000 interna‐
+tional
+Carrier receipt, often
+delayed minutes and some‐
+times wrong
+No 100–500/s per long
+code, higher on short
+codes
+Two honest consequences. First, SMS is roughly 1,500x the cost of push per message, so SMS is never a fan-
+out channel — it is for account security and delivery-failure cases only, and I will defend that in the
+requirements review, not in the code. Second, only the in-app channel can tell you whether a human saw
+anything. Any product requirement phrased as &quot;guarantee the user is notified&quot; is really &quot;notify on three
+channels and hope&quot;.
+</p><h3 id="scale-estimates-719">Scale estimates</h3><p>
+Assumptions stated as I go.
+•
+•
+50M DAU, average 8 notifiable events per active user per day (mentions, follows, likes above a threshold,
+transactional). That is 400M notifications/day.
+notifications per second average. Diurnal peak is roughly 3x average, so 14k/s from
+•
+organic traffic.
+Channel mix after preferences, from observed opt-in rates: in-app 100%, push 55% (opt-in times device-
+present), email 20%, SMS 0.5%. So 400M/day becomes 400M in-app rows, 220M push sends, 80M emails,
+2M SMS.
+•
+Push sends exceed push notifications because users have multiple devices: 1.4 active device tokens per
+opted-in user, so 220M × 1.4 = 308M APNs/FCM calls per day, 3,560/s average.
+Now the broadcast. A product launch message to 10M users, target completion 5 minutes:
+Quantity Arithmetic Result
+In-app rows 10M × 1.0 10M writes
+Push sends 10M × 0.55 × 1.4 devices 7.7M calls
+Emails 10M × 0.20 2M messages
+SMS broadcast category is SMS-ineligible by policy 0
+Fan-out rate needed 19.7M sends / 300 s 65,700 sends/s
+On top of organic peak 65,700 + 14,000 ~80k/s peak
+Two numbers to react to. Email at 2M messages in 300 s is 6,700/s, which is above the 5,000/s a mid-tier ESP
+will give you without warning, so the email lane deliberately stretches the broadcast to s and
+the SLO for broadcast email is 10 minutes, not 5. And if someone insists on SMS for a 10M broadcast: at 300
+682</p></section><section id="page-683"><small>Page 683</small><p>Chapter 25. Feeds and the Social Graph
+messages/s on a short code that is 9.3 hours and $75,000 at US rates. Saying that number out loud usually
+ends the request.
+Storage: an in-app row is ~300 bytes (user id, event id, category, actor, target ref, collapse key, timestamps,
+state). 400M/day × 300 B = 120 GB/day, 3.6 TB for a 30-day inbox retention, ~11 TB with replication factor
+3 and index overhead. Trivial. The dedup and idempotency state is the interesting store: at 400M events/day
+with a 24-hour TTL and 60 bytes per key, that is 24 GB of Redis, or 8 GB if you shard by hour and drop cold
+hours.
+</p><h3 id="api-720">API</h3><p>
+Intake is deliberately tiny and idempotent.
+POST /v1/events
+Header: Idempotency-Key: &lt;producer-generated event id&gt;
+Body: { &quot;category&quot;: &quot;mention&quot;, &quot;recipient_id&quot;: &quot;u_913&quot;,
+&quot;actor_id&quot;: &quot;u_20&quot;, &quot;entity&quot;: &quot;post_88121&quot;,
+&quot;collapse_key&quot;: &quot;mention:post_88121&quot;,
+&quot;priority&quot;: &quot;transactional&quot;,
+&quot;params&quot;: { &quot;actor_name&quot;: &quot;Priya&quot;, &quot;snippet&quot;: &quot;...&quot; } }
+200: { &quot;event_id&quot;: &quot;...&quot;, &quot;status&quot;: &quot;accepted&quot; }
+POST /v1/broadcasts
+Body: { &quot;category&quot;: &quot;product_launch&quot;, &quot;audience_query_id&quot;: &quot;seg_44&quot;,
+&quot;template_id&quot;: &quot;launch_v3&quot;, &quot;channels&quot;: [&quot;in_app&quot;,&quot;push&quot;,&quot;email&quot;],
+&quot;send_at&quot;: &quot;2026-09-10T15:00:00Z&quot;, &quot;rate_cap_per_sec&quot;: 40000 }
+202: { &quot;broadcast_id&quot;: &quot;...&quot;, &quot;estimated_recipients&quot;: 10041233 }
+GET /v1/users/{user_id}/notifications?cursor=&amp;limit=50
+PUT /v1/users/{user_id}/preferences
+POST /v1/unsubscribe { &quot;token&quot;: &quot;&lt;signed opaque token&gt;&quot; }
+POST /v1/providers/{name}/receipts -- provider webhook, HMAC verified
+Producers send events, not rendered messages. If a producer could send &quot;the body text&quot;, every localisation,
+template fix and compliance footer change would be a deploy in six services. Rendering belongs to the
+notification system.
+</p><h3 id="data-model-721">Data model</h3><p>
+Store Key Partition key and reason
+event_log (Kafka) event_id Partition by recipient_id so all work for one user is ordered
+on one partition, which makes per-user rate limiting and
+collapsing local
+notification (Cassandra or
+DynamoDB)
+(user_id, created_at
+desc, notification_id)
+Partition by user_id; the only read pattern is &quot;this user&#x27;s
+inbox, newest first&quot;
+preferences (Postgres,
+cached)
+(user_id, category, chan‐
+nel)
+Partition by user_id; small, read 100x more than written,
+cache-aside with a 60 s TTL
+suppression (Postgres, replic‐
+ated read-only cache)
+(channel, address_hash) Keyed by address, not user, because an unsubscribed email
+address must stay suppressed even if it is later attached to a
+new account
+dedup_state (Redis) collapse_key + user_id Sharded by the same hash as the Kafka partition so a worker&#x27;s
+dedup reads are local
+delivery_attempt (append-
+only, e.g. Kafka to warehouse)
+(notification_id, at‐
+tempt_no)
+Written once per attempt for receipts, audit and cost attribution
+683</p></section><section id="page-684"><small>Page 684</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="high-level-design-722">High-level design</h3><p>
+Start with the simplest thing that works: the product service writes an in-app row and calls APNs inline. That
+is fine at 100 notifications/s and it breaks in four specific places — a slow provider raises the product&#x27;s own
+p99, a provider outage loses notifications, preferences get reimplemented (differently) in every service, and
+there is no way to rate limit one user. Each component below exists to fix one of those.
+Product services emit
+events
+Notification intake API
+Event log partitioned by
+recipient
+Fan-out and eligibility
+workers
+Preference and quiet
+hours store Dedup and collapse store Template render service
+Push queues by priority Email queues by priority SMS queue In-app inbox writer
+Per provider adapters
+with token buckets
+Receipt and webhook
+ingest
+Figure 25.7 — S11. Design a notification system
+One targeted write, end to end. Priya mentions Alok. The posts service calls POST /v1/events with an idem‐
+potency key that is a hash of (post_id, actor_id, recipient_id, mention_offset). Intake validates the
+schema, rejects unknown categories, checks the idempotency key against a 24-hour Redis set, appends to the
+event log partitioned by recipient_id, and returns 200 in under 20 ms. A fan-out worker consumes the parti‐
+tion, loads Alok&#x27;s preferences (cache hit ~98%), finds mentions are on for in-app and push and off for email,
+checks the collapse key, renders two payloads from the mention template in Alok&#x27;s locale, writes the in-app
+row, and enqueues one push job per device token onto the transactional push queue. The push adapter holds
+warm HTTP/2 connections to APNs, spends a token from its bucket, sends, and writes a delivery_attempt
+row. Total p50 about 900 ms, dominated by nothing in particular.
+One read. The mobile client opens the inbox and calls GET /v1/users/u_913/notifications. That is a single
+partition scan with a limit, 5 ms at p50, plus a hydration fan-out to fetch actor names and thumbnails, which is
+cache-served. Unread count is a separate counter in Redis, decremented on read and reconciled nightly,
+684</p></section><section id="page-685"><small>Page 685</small><p>Chapter 25. Feeds and the Social Graph
+because computing it from the partition on every app launch is a 50M-per-day full-partition scan you do not
+need.
+</p><h3 id="deep-dives-723">Deep dives</h3><p>
+</p><h3 id="preferences-eligibility-and-quiet-hours-evaluate-at-fan-out-or-at-delivery-724">Preferences, eligibility and quiet hours — evaluate at fan-out or at delivery</h3><p>
+There are three candidate points to check &quot;may I send this to this person right now&quot;: at fan-out time (before
+enqueue), at delivery time (in the adapter, just before the provider call), or both. The answer is both, with
+different responsibilities, and the reason is queue latency.
+Evaluate at fan-out time the things that are stable and expensive to get wrong: category opt-out, channel opt-
+out, locale, device token list, and the segment membership for broadcasts. This is where you avoid the work —
+filtering 10M recipients down to 2M email jobs before you enqueue saves you 8M queue writes and 8M render
+calls. Do it before the queue, always.
+Evaluate at delivery time the things that can change between enqueue and send: the suppression list, a hard
+bounce recorded 30 seconds ago, an account that got deleted, a device token that got invalidated, and quiet
+hours. For a transactional push with 400 ms of queue lag, the two evaluations are identical and the second is a
+cheap Redis lookup. For a broadcast whose email lane takes 400 s, and for a scheduled send queued 12 hours
+ahead, they are not identical at all, and a user who hit unsubscribe in that window must not receive the
+message. The suppression check at delivery time is the compliance backstop: it is the last gate, it is not
+cacheable beyond a few seconds, and it fails closed. If the suppression store is unreachable, the email and SMS
+lanes stop; they do not proceed optimistically.
+Quiet hours are the one that trips people. Storing &quot;22:00 to 07:00 local&quot; and evaluating it at fan-out time is
+wrong twice over: fan-out may run hours before delivery, and the user may have flown to another timezone
+since. The workable design: store quiet hours as local wall-clock times plus the user&#x27;s current IANA timezone
+(updated from the device on each app launch), and evaluate at delivery time. When a job is in quiet hours,
+you have three options and they are per category:
+•
+Drop for low-value social notifications. Nobody wants a 3 a.m. like, and nobody wants forty of them at 7
+a.m. either.
+•
+•
+Defer to the window edge for medium value, with jitter. Deferral is where you create your own thunder‐
+ing herd: 4M deferred pushes all timestamped 07:00:00 local is a 4M-in-one-second spike per timezone.
+Spread over the first 30 minutes with a hash-based offset, offset = hash(user_id) mod 1800, which
+turns it into 2,200/s.
+Send anyway for security and payment failures. This must be an explicit per-category over‐
+ride_quiet_hours: true flag with an owner, not a hardcoded exception list in the dispatcher.
+Interview probe. A user turns off email notifications for &quot;mentions&quot; while a 10-minute broadcast that includes
+them is halfway through its email lane. What happens? Strong answer. For a broadcast the category is a market‐
+ing category, so the gate that matters is the suppression list and the category opt-out, both checked in the
+adapter immediately before the provider call, not at fan-out. So the send is suppressed if their opt-out landed
+before their job reached the adapter, and it goes out if it landed after. I would not try to make this transactional —
+cancelling in-flight jobs by scanning queues is far more machinery than the requirement justifies. What I would
+commit to is a bounded staleness number: preference cache TTL is 5 s on the delivery path, so the worst case is
+that a user receives one message up to 5 seconds after opting out, and I would put that number in the compliance
+review. Red flag. Candidate checks preferences only at fan-out time and then claims unsubscribe is honoured
+&quot;immediately&quot;. For a scheduled send queued 12 hours in advance that is a legal problem, not a design nit.
+685</p></section><section id="page-686"><small>Page 686</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="deduplication-and-collapsing-one-notification-for-fifty-mentions-725">Deduplication and collapsing — one notification for fifty mentions</h3><p>
+Three distinct mechanisms get conflated. Keep them separate:
+Idempotency deduplicates the same event delivered twice. The producer supplies an idempotency key; intake
+does SET key 1 NX EX 86400 in Redis and drops the event if the key already exists. This handles producer
+retries, at-least-once redelivery from the event log, and a fan-out worker that crashed after enqueueing but
+before committing its offset. It must be enforced again at the adapter, keyed by (notification_id,
+device_token), because the queue itself is at-least-once — a consumer that processes a job and dies before
+acking will see it again.
+Collapsing deduplicates different events that mean the same thing to the user. The producer sets collapse_key
+= &quot;mention:post_88121&quot;. The fan-out worker does INCR collapse:{user}:{key} with a 300 s TTL. On the
+first increment, send normally. On increments 2..n, do not send a new push; instead update the in-app row in
+place and, if the platform supports it, re-send a push with the same APNs apns-collapse-id or FCM col‐
+lapse_key so the device replaces the old notification rather than stacking a new one. The user&#x27;s lock screen
+shows one entry that reads &quot;Priya and 49 others mentioned you&quot; and their phone buzzed once. The re-send is
+rate limited to at most one per 60 s per collapse key, otherwise fifty mentions become fifty silent APNs calls —
+cheap, but they still count against your connection budget and against the platform&#x27;s &quot;excessive notification&quot;
+heuristics.
+Frequency capping deduplicates unrelated notifications that together are spam. This is a per-user token bucket
+in the same Redis shard as the collapse state: for example 1 push per 2 minutes and 10 pushes per day for
+social categories, with transactional and security categories exempt. Chapter 7&#x27;s token bucket applies
+unchanged; the only notification-specific detail is that the bucket is keyed by (user_id, priority_class) so
+a marketing burst cannot exhaust the budget a fraud alert needs.
+The state cost: 400M events/day, one dedup key plus one collapse counter each, 60 bytes, 24-hour TTL is
+roughly 48 GB across the Redis fleet. If that is unacceptable, drop the TTL to 4 hours (8 GB) and accept that a
+producer retrying 6 hours later double-notifies — which almost never happens, and is a correct trade to state
+out loud.
+Rule of thumb. Collapse windows should be around the time a user takes to context-switch back to your app: 2–
+5 minutes for chat-like activity, 30–60 minutes for social activity, 24 hours for digest-style categories. Any window
+longer than the user&#x27;s session gap turns collapsing into silent dropping.
+</p><h3 id="per-channel-queues-priority-lanes-retries-and-provider-throttling-726">Per-channel queues, priority lanes, retries and provider throttling</h3><p>
+Why not one queue with a channel field? Because the four channels have throughput ceilings that differ by
+two orders of magnitude and failure modes that do not correlate. With one queue, the SMS provider throttling
+you at 300/s creates head-of-line blocking for push at 40k/s: the shared consumer pool fills with retrying SMS
+jobs and everything stops. Isolation is the whole point — separate queues give each channel its own consumer
+pool, its own concurrency, its own retry policy and its own blast radius.
+Then split each channel by priority. Two lanes is enough: transactional (security alerts, payment failures,
+direct messages, 2FA) and bulk (broadcasts, social digests, marketing). Weighted consumption, roughly 80%
+of consumer capacity reserved for transactional, with bulk allowed to burst into idle transactional capacity but
+never the reverse. Three lanes is defensible; five is a scheduling problem you will get wrong. Without lanes, a
+10M broadcast enqueued at 65k/s puts a 3-minute queue delay in front of every password-reset email sent in
+that window, which is the single most common real-world incident in this system.
+Retry policy per channel, and the differences are the point:
+686</p></section><section id="page-687"><small>Page 687</small><p>Chapter 25. Feeds and the Social Graph
+Chan‐
+nel
+Retry on Do not retry on Backoff Give up after
+Push 5xx, 429, connection error BadDeviceToken, Unregistered
+— delete the token instead
+1 s, 4 s, 16 s
+with jitter
+3 attempts, ~1 min. A stale
+push is worthless
+Email 4xx from your ESP, soft
+bounce, 421 from remote MTA
+Hard bounce, complaint, sup‐
+pression hit
+1 min, 5 min,
+30 min, 2 h
+4 attempts over 3 h
+SMS provider 5xx, throttle invalid number, opt-out, unrout‐
+able
+30 s, 2 min, 10
+min
+3 attempts
+In-app any write error validation failure 100 ms, 400
+ms, 1.6 s
+5 attempts, then page — this
+one is your own database
+Provider throttling deserves its own mechanism. A 429 from an ESP is not a per-message failure, it is a signal
+about the whole lane, so retrying the individual job with backoff while the consumer pool keeps pulling new
+jobs at full rate makes it worse. The adapter holds a shared token bucket sized to the contracted rate (say
+5,000/s for email), and a 429 or a rising error rate shrinks that bucket adaptively — halve it, then recover
+10% every 30 s — which is the same additive-increase multiplicative-decrease shape as TCP congestion
+control. When the bucket is empty the consumers stop polling, so the queue absorbs the backpressure instead
+of the provider. Add a circuit breaker per provider that opens after, say, 50% errors over a 30 s window with a
+minimum of 20 requests.
+Dead letters go to a per-channel DLQ with the full rendered payload and the attempt history. The policy that
+matters is what you do with them, and it is per priority: bulk DLQ entries are counted, sampled and discarded
+after 7 days; transactional DLQ entries page a human, because a payment-failure email that never arrived
+becomes a support ticket and possibly a chargeback. A DLQ nobody replays is a very expensive log file —
+commit to a replay tool and an alert on DLQ depth, or admit you are dropping.
+</p><h3 id="idempotency-receipts-and-surviving-a-provider-outage-727">Idempotency, receipts, and surviving a provider outage</h3><p>
+Idempotency has to hold at three boundaries, because each one retries independently: producer to intake
+(producer-supplied key), event log to fan-out worker (offset commit after enqueue, so replays re-enqueue —
+deduped by notification_id), and queue to provider ( (notification_id, device_token) marked in Redis
+with SETNX before the provider call, not after). That ordering matters: mark-then-send means a crash between
+mark and send loses a notification; send-then-mark means a crash between send and mark duplicates it. For
+push and email I choose mark-then-send with a short TTL for transactional categories so a genuine loss is
+retried by an outer sweeper, and I say plainly that this is at-least-once with a small duplicate window rather
+than exactly-once. For SMS, where duplicates cost real money and annoy users badly, mark before send and
+never retry an ambiguous send.
+Delivery receipts: be precise about the ladder, because interviewers push here.
+•
+•
+•
+•
+•
+Accepted by us — you know this, it is your own row.
+Accepted by provider — you know this from the API response. It means the provider took custody.
+Nothing more.
+Delivered to device or MTA — push gives you nothing here for APNs beyond error feedback; email gives
+you a delayed bounce or nothing; SMS gives you a carrier DLR that is late and sometimes fabricated.
+Rendered to human — unknowable on push and email. Email open pixels are blocked by Apple Mail Pri‐
+vacy Protection and by most corporate gateways, so open rate is a floor, not a measurement.
+Acted on — knowable, and the only honest metric: click-through with a signed tracking token, and in-app
+read state.
+687</p></section><section id="page-688"><small>Page 688</small><p>Chapter 25. Feeds and the Social Graph
+So the dashboard is accepted → provider_accepted → bounced/failed → clicked, and I refuse to report a
+&quot;delivery rate&quot; that implies more. Aggregate the delivery_attempt stream into per-category, per-channel
+counters and alert on ratio changes: a category whose provider-accept rate drops from 99.3% to 96% is a
+broken template or a token rotation, and it will not show up in an absolute-count alert during a traffic dip.
+Provider failover: run two providers per paid channel, with traffic split 90/10 in steady state so the secondary
+is genuinely warm — IP warmed, domain authenticated with SPF, DKIM and DMARC, templates verified. A
+cold failover ESP will have most of its mail spam-foldered on day one, so an unwarmed backup is a comfort
+blanket, not a control. Failover is triggered by the circuit breaker and shifts the weight to 0/100 for
+transactional lanes first; bulk lanes just pause, because a marketing broadcast can wait an hour and does not
+deserve the secondary&#x27;s limited reputation. Keep the adapter interface narrow — send(rendered, address)
+-&gt; {provider_message_id, status} plus a receipt parser — so a third provider is a class, not a project.
+Interview probe. Your primary SMS provider is down and you have 200,000 queued 2FA codes. Strong answer.
+2FA codes have a 60-second useful life, so replaying a 20-minute backlog is worse than dropping it: users get
+codes for login attempts they abandoned, then re-request, and you pay twice. I fail over the live traffic to the sec‐
+ondary immediately, and I drop queued SMS jobs older than 90 seconds rather than replay them, while surfacing
+&quot;resend code&quot; in the client and falling back to email or push-based approval where the user has it. The general
+principle: time-sensitive notifications need a TTL on the job itself, and the adapter discards expired jobs instead of
+delivering stale ones. Red flag. Candidate proposes a single global retry queue that replays everything after an
+outage. That is how you send 200,000 useless codes and blow a month of SMS budget in ten minutes.
+</p><h3 id="unsubscribe-and-compliance-as-a-hard-requirement-728">Unsubscribe and compliance as a hard requirement</h3><p>
+This is not a feature, it is a constraint on every send path, and senior candidates raise it unprompted.
+•
+•
+•
+•
+Every marketing email carries a one-click unsubscribe header (RFC 8058 List-Unsubscribe-Post) plus a
+visible link with a signed token, and the unsubscribe endpoint must work without login. Regulations expect
+the opt-out honoured within a short window — days under CAN-SPAM, and Gmail and Yahoo bulk-sender
+rules effectively require it in under two days — but engineer for seconds, because the cheap design already
+gives you that.
+SMS STOP, UNSTOP and HELP keywords are handled by the inbound webhook and write to the suppres‐
+sion list keyed by phone number, applying across every category. There is no &quot;but this one is transactional&quot;
+exception on a consumer short code.
+The suppression list is checked in the adapter, fails closed, and is the one component that no code path
+may bypass. I would put an integration test in CI that attempts to send to a suppressed address through
+every channel adapter and asserts it is blocked, because this is the check that a well-meaning &quot;urgent hotfix
+path&quot; quietly routes around.
+Transactional-versus-marketing classification is a per-category attribute with a named owner, and it is
+audited. &quot;It is transactional because we need the engagement&quot; is how companies get fined.
+</p><h3 id="broadcast-versus-targeted-fan-out-and-scheduled-sends-729">Broadcast versus targeted fan-out, and scheduled sends</h3><p>
+Targeted fan-out is the path above: event in, small recipient set, done in seconds. Broadcast is a different shape
+and should be a different pipeline sharing the same dispatchers.
+A broadcast starts as a segment query, not a list of user ids. Materialise the audience in a batch job into a
+partitioned, ordered file or table (10M rows, ~200 MB), and record broadcast_id + shard + high-water-
+mark so the job is resumable and idempotent — a fan-out worker that dies at row 4.1M restarts at 4.1M, not at
+zero. Feed it into the same event log at a governed rate: rate_cap_per_sec is an explicit parameter, defaulted
+from the channel&#x27;s provider capacity, so nobody can enqueue 10M jobs in 60 seconds and DoS the
+transactional lanes even with priority lanes in place. Belt and braces.
+688</p></section><section id="page-689"><small>Page 689</small><p>Chapter 25. Feeds and the Social Graph
+Scheduled sends need a timer store, not a queue: a table keyed by (due_minute, shard) scanned once per
+minute, which is the same pattern as a delayed-job scheduler and is boring on purpose. The subtlety is &quot;9 a.m.
+local time&quot; broadcasts — that is 24 (really 38, with half-hour offsets) separate waves, each of which must be
+rate-capped independently, and India&#x27;s 9 a.m. wave is far larger than New Zealand&#x27;s. Compute per-timezone
+recipient counts at materialisation time so you know the shape of your day before it happens.
+In practice. The classic outage in this system is not the notification service failing — it is a marketing broadcast,
+sent at the daily peak, whose in-app writes hot-spot one shard while its push wave drives 10M users to open the
+app in the same 90 seconds. The notification system worked perfectly and took down the feed service. This is
+why the rate cap is on the broadcast, why launch checklists include &quot;who else scales with this&quot;, and why the in-
+app write path for broadcasts often becomes fan-out on read against a single broadcast row instead of 10M per-
+user rows.
+</p><h3 id="failure-modes-and-bottlenecks-730">Failure modes and bottlenecks</h3><p>
+•
+•
+•
+•
+•
+Preference store down. Fan-out fails closed for marketing and bulk categories (do not send if you cannot
+verify consent) and fails open for security and payment categories using a last-known-good cached copy.
+Two behaviours, stated per category, is the senior answer.
+Redis dedup cluster loses a shard. You lose collapse and idempotency state for that key range: duplicates,
+not losses. Acceptable for social, so degrade rather than stop. The exception is SMS, which stops.
+One provider slow, not down. The dangerous case. p99 goes from 200 ms to 8 s, consumers hold connec‐
+tions, queue depth climbs. Fix: aggressive client timeouts (2 s for push, 10 s for email), concurrency limits
+per provider, and depth-based load shedding that drops bulk jobs when the transactional lane&#x27;s age exceeds
+its SLO.
+First thing to break at scale. The in-app write path during broadcasts, at roughly 30k writes/s to one
+table, and the email lane&#x27;s provider cap. Both are known in advance, which is why both have explicit caps
+rather than discovery-by-incident.
+Poison payload. One template that throws on a null field can spin a consumer forever. Cap attempts, DLQ
+on repeated deterministic failure, and alert on DLQ-by-template so you find the one bad template instead
+of blaming the queue.
+689</p></section><section id="page-690"><small>Page 690</small><p>Chapter 25. Feeds and the Social Graph
+</p><h3 id="trade-offs-731">Trade-offs</h3><p>
+Decision What I chose What I gave up When I would choose otherwise
+Queue topo‐
+logy
+Separate queue per chan‐
+nel per priority lane
+8 queues to operate, monitor
+and capacity-plan
+Under ~1,000/s with one channel, a single
+queue with a priority field is genuinely enough
+Preference
+evaluation
+Coarse filter at fan-out,
+suppression and quiet
+hours at delivery
+Two code paths and a bounded
+staleness window
+If all sends were sub-second targeted, fan-
+out-time only would be fine
+Delivery se‐
+mantics
+At-least-once plus applica‐
+tion dedup
+A small duplicate window on
+crash boundaries
+For SMS, mark-before-send and no ambigu‐
+ous retries, accepting rare loss instead
+Broadcast in-
+app storage
+Materialise 10M rows 3 GB and 30k writes/s per
+broadcast
+Fan-out on read against one broadcast row
+when broadcasts are frequent — cheaper, but
+per-user read state gets harder
+Rendering Centralised template ser‐
+vice, producers send
+events
+A shared service on the critical
+path; producers cannot express
+arbitrary copy
+If notification copy is genuinely owned per
+team, ship a rendering library instead and
+accept version skew
+Provider
+strategy
+Two warm providers per
+paid channel, 90/10
+Two contracts, two reputations
+to maintain, higher fixed cost
+Single provider is defensible for SMS if your
+fallback channel is push or email rather than
+another carrier
+</p><h3 id="follow-ups-they-ask-732">Follow-ups they ask</h3><p>
+•
+Is notification ordering guaranteed? Within one channel for one user, yes, if you partition the event log
+by recipient_id and use a single-consumer-per-partition model with a per-user in-flight limit of one.
+Across channels, no — email and SMS have independent latency, so a user can get the SMS before the
+email for the same event. Do not promise cross-channel ordering; instead make each notification self-
+contained so out-of-order arrival is harmless, and for state changes render the current state at delivery time
+rather than the delta.
+•
+•
+•
+•
+What if a user changes preferences mid-fan-out? See the delivery-time gate: the change is honoured for
+every job that has not yet reached an adapter, and the worst case is one message within the 5 s preference-
+cache TTL. I would not cancel in-flight queue entries — the correct fix is to shorten the window, not to
+build queue surgery.
+Cost per million by channel, and what do you do with that? Push ~$5, in-app ~$2, email $100–$700,
+SMS $7,500–$30,000. So the design decision is policy, not code: SMS is allowlisted per category with a
+finance-approved budget and a hard per-day spend cap in the adapter that trips a circuit breaker. A bug
+that loops an SMS send costs $10,000 an hour, which is why the cap lives in the send path and not in a
+dashboard.
+How do you test this without spamming users? A sink provider adapter in staging that records instead
+of sends, a per-environment allowlist of real destinations, and shadow mode for new templates where the
+render runs and the send is suppressed but counted. Mid-level candidates skip this; staff candidates raise it
+before being asked.
+How does this differ at staff level? The design above is a strong senior answer. Staff-level additions are
+the organisational ones: who owns category classification, how you stop teams from shipping a new notific‐
+ation without a frequency budget, how you attribute provider cost back to product teams, and how you
+retire notification categories that nobody clicks — because the biggest reliability problem in a mature
+notification system is volume nobody approved.
+690</p></section><footer><a href="../chapter-24-foundational-designs/">← Previous chapter</a><a href="../chapter-26-messaging-and-chat/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

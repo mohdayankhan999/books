@@ -1,0 +1,1152 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 12. Reliability, Observability and Safety in Production</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI Forward Deployed Engineer · All chapters</a><h1>Chapter 12. Reliability, Observability and Safety in Production</h1><a href="../../The-AI-Forward-Deployed-Engineer-Interview-Guide.pdf#page=308">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#why-standard-observability-is-insufficient-358">Why standard observability is insufficient</a><a href="#the-trace-is-the-primary-artefact-359">The trace is the primary artefact</a><a href="#the-metrics-worth-a-dashboard-360">The metrics worth a dashboard</a><a href="#what-to-log-and-the-negotiation-with-security-361">What to log, and the negotiation with security</a><a href="#the-wrong-answer-protocol-362">The wrong-answer protocol</a><a href="#three-walkthroughs-363">Three walkthroughs</a><a href="#tooling-what-to-buy-and-what-to-build-364">Tooling: what to buy and what to build</a><a href="#four-control-planes-not-one-guardrail-365">Four control planes, not one guardrail</a><a href="#input-guardrails-366">Input guardrails</a><a href="#checks-on-retrieved-context-367">Checks on retrieved context</a><a href="#output-guardrails-368">Output guardrails</a><a href="#repair-or-block-369">Repair or block</a><a href="#action-guardrails-370">Action guardrails</a><a href="#implementation-rules-then-classifier-then-judge-371">Implementation: rules, then classifier, then judge</a><a href="#tuning-the-false-positive-rate-372">Tuning the false-positive rate</a><a href="#the-provider-s-safety-layer-and-yours-373">The provider&#x27;s safety layer, and yours</a><a href="#enterprise-specific-safety-374">Enterprise-specific safety</a><a href="#abuse-and-misuse-375">Abuse and misuse</a><a href="#the-dependency-you-do-not-control-376">The dependency you do not control</a><a href="#graceful-degradation-as-a-design-not-an-accident-377">Graceful degradation as a design, not an accident</a><a href="#multi-provider-strategy-and-the-prompt-portability-tax-378">Multi-provider strategy and the prompt-portability tax</a><a href="#version-pinning-and-change-control-379">Version pinning and change control</a><a href="#rollback-when-the-artefact-is-a-prompt-380">Rollback when the artefact is a prompt</a><a href="#incident-response-for-ai-incidents-381">Incident response for AI incidents</a><a href="#three-incident-walkthroughs-382">Three incident walkthroughs</a><a href="#postmortems-for-probabilistic-systems-383">Postmortems for probabilistic systems</a><a href="#runbooks-and-handover-to-a-support-team-384">Runbooks and handover to a support team</a><a href="#ten-reliability-interview-questions-385">Ten reliability interview questions</a><a href="#chapter-12-checklist-386">Chapter 12 checklist</a></nav></details></aside><article><section id="page-308"><small>Page 308</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Chapter 12. Reliability, Observability and Safety
+in Production
+This chapter is about what happens after the demo works: how you see inside an LLM system, how you stop it
+doing harm, and what you do at 2am when a customer says the assistant is lying. This part covers observabil‐
+ity and the debugging protocol for a wrong answer. It is graded heavily in FDE and solutions-engineering loops
+because it is the part of the job that happens inside the customer&#x27;s account, under their SLA, with their security
+team watching, and because it separates candidates who have run an LLM system from candidates who have
+built one. Interviewers ask the wrong-answer question almost verbatim; the difference between a strong and a
+weak answer is entirely whether you have an ordered protocol or a list of guesses.
+</p><h3 id="why-standard-observability-is-insufficient-358">Why standard observability is insufficient</h3><p>
+Your service returns HTTP 200 in 900 milliseconds. p99 is healthy, error rate is 0.2 percent, the pods are not
+restarting, CPU is fine. And the answer is that the customer&#x27;s parental leave is 12 weeks when the policy says
+16, cited to a document that says neither. Every signal your existing platform collects is green, because every
+signal your existing platform collects is about transport, not about content.
+This is the structural difference. In a conventional service, correctness failures usually surface as exceptions,
+non-2xx codes, or timeouts, so status and duration are decent proxies for quality. An LLM system converts a
+correctness failure into a well-formed, fast, confident, 200-status response. The failure is in the payload. If your
+telemetry drops the payload — which is exactly what most logging standards tell you to do, for good privacy
+reasons — you have built a monitoring system that is structurally incapable of detecting your most common
+failure mode.
+Two consequences follow, and both are things interviewers listen for. First, your signal must include content:
+the prompt actually sent, the retrieved chunks actually included, the raw completion, the parsed output.
+Second, because content is expensive to store and dangerous to hold, observability for LLM systems is a
+sampling and redaction design problem, not just an instrumentation problem. You will not keep everything
+forever. You decide, deliberately, what you keep, for how long, and who can read it.
+Interview probe. Your dashboards are all green and the customer says quality has dropped. What do you look at?
+Strong answer. Green dashboards mean transport is fine, so I assume a content failure and go to content signals:
+the online quality sample scored by an LLM-as-judge, refusal rate, retrieval score distribution, citation-coverage
+rate, and the distribution of output length. Then I ask the customer for three specific request IDs or timestamps,
+because a named bad trace is worth more than a week of aggregate metrics. In parallel I diff deployed prompt
+version, model version and index build against last week, because most sudden quality drops are a change on
+one of those three axes, not a mystery. Red flag. Candidate proposes adding more latency and error-rate alerting,
+or says &quot;we&#x27;d have to reproduce it manually&quot; without any mechanism for finding the offending requests.
+</p><h3 id="the-trace-is-the-primary-artefact-359">The trace is the primary artefact</h3><p>
+The unit of debugging for an LLM system is not a log line. It is a trace: a tree of spans covering one user re‐
+quest end to end. If you build one thing before going to production, build this.
+A trace is debuggable when a reader who was not present can reconstruct exactly what the model saw and
+exactly what it produced, byte for byte, and can re-run it. That is the test. Not &quot;can I see that retrieval took
+308</p></section><section id="page-309"><small>Page 309</small><p>Chapter 12. Reliability, Observability and Safety in Production
+240ms&quot; — can I copy the assembled prompt out of the trace, paste it into a script with the recorded model and
+parameters, and get a comparable answer? If not, the trace is decoration.
+Spans you want, in a typical RAG plus tools request:
+Span Inputs to record Outputs to record Why you will need it
+request user id, session id, tenant, raw user
+message, feature flags
+final response, total latency,
+total cost
+Root; correlates with the customer&#x27;s
+complaint
+query_rewrite conversation history used, rewrite
+prompt version
+rewritten query Rewrites silently drop constraints
+like dates and entity names
+embed text embedded, embedding model id vector norm, cache hit Model change here invalidates the
+whole index
+retrieve query, filters, top-k, index version ranked doc ids, scores,
+chunk ids
+The single most common root
+cause
+rerank candidate ids and scores, reranker id reordered ids and scores Shows whether reranking helped or
+destroyed recall
+as‐
+semble_prompt
+template version, chunks selected,
+truncation decisions
+full rendered prompt, token
+count
+Proves what actually reached the
+model
+llm_call model id, temperature, max tokens,
+tools offered, full messages
+raw completion, stop reason,
+token counts, cost
+The forensic core
+tool_call tool name, arguments as emitted,
+tool version
+raw tool response, status,
+latency
+Agents fail here far more than in the
+model
+validate schema or policy applied pass or fail, violations Distinguishes model error from
+contract error
+postprocess citation mapping, formatting final text, citations resolved Catches citations invented after
+generation
+Three properties turn this from a pile of spans into a debuggable artefact.
+Versioned everything. Every span carries the version of the thing that produced it: prompt template hash,
+model identifier as the provider reports it back, retriever config hash, index build id, reranker id, tool schema
+version, application git SHA. Without this you cannot answer &quot;was this request served by the config we think is
+deployed?&quot;, and that question is the resolution of a surprising share of incidents.
+Content, not summaries. Record the full rendered prompt, not &quot;8 chunks retrieved&quot;. Record the raw comple‐
+tion including the parts you threw away. Record tool arguments exactly as the model emitted them, before
+your coercion layer cleaned them up — malformed arguments that your code silently fixes are a leading
+indicator of a schema problem.
+Stable identifiers that cross systems. The chunk ids in the retrieve span must resolve in the corpus store. The
+request id must appear in the customer&#x27;s support ticket. If your customer&#x27;s helpdesk can attach a request id to
+a complaint, your mean time to diagnosis drops from hours to minutes; negotiating that integration during the
+pilot is high-leverage FDE work.
+Here is the minimum span emitter that satisfies the reconstruct-what-the-model-saw test. It is deliberately
+boring, because in a customer VPC boring is what installs.
+from __future__ import annotations
+import json, time, uuid, hashlib
+from contextlib import contextmanager
+309</p></section><section id="page-310"><small>Page 310</small><p>Chapter 12. Reliability, Observability and Safety in Production
+from dataclasses import dataclass, field, asdict
+from typing import Any, Iterator
+@dataclass(slots=True)
+class Span:
+name: str
+trace_id: str
+span_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
+parent_id: str | None = None
+started_at: float = field(default_factory=time.time)
+duration_ms: float = 0.0
+versions: dict[str, str] = field(default_factory=dict)
+inputs: dict[str, Any] = field(default_factory=dict)
+outputs: dict[str, Any] = field(default_factory=dict)
+usage: dict[str, int | float] = field(default_factory=dict)
+error: str | None = None
+def redact(value: str, policy: &quot;RedactionPolicy&quot;) -&gt; str:
+return policy.apply(value)
+@contextmanager
+def span(name: str, trace_id: str, parent_id: str | None, **versions: str) -&gt; Iterator[Span]:
+s = Span(name=name, trace_id=trace_id, parent_id=parent_id, versions=versions)
+t0 = time.perf_counter()
+try:
+yield s
+except Exception as exc:
+s.error = f&quot;{type(exc).__name__}: {exc}&quot;
+raise
+finally:
+emit(s) s.duration_ms= (time.perf_counter() - t0) * 1000
+# append JSONL to disk, or POST to the collector
+def prompt_fingerprint(messages: list[dict[str, str]]) -&gt; str:
+blob = json.dumps(messages, sort_keys=True, ensure_ascii=False)
+return hashlib.sha256(blob.encode()).hexdigest()[:12]
+The prompt_fingerprint is worth more than it looks. Storing full prompts may be restricted for a given
+tenant; the fingerprint is never restricted, costs 12 bytes, and lets you say &quot;these 400 complaints all share one
+of two prompt fingerprints&quot; without reading a single prompt.
+The llm_call span in practice looks like this. Note that it stores the messages array, the exact parameters, the
+stop reason and the usage block the provider returned, rather than a paraphrase.
+{
+&quot;name&quot;: &quot;llm_call&quot;,
+&quot;trace_id&quot;: &quot;e2b1c9f4a7d34110&quot;,
+&quot;parent_id&quot;: &quot;9c1f0a2b7d6e4f31&quot;,
+&quot;duration_ms&quot;: 1840,
+&quot;versions&quot;: {
+&quot;model&quot;: &quot;claude-sonnet-4-5-20250929&quot;,
+&quot;prompt_template&quot;: &quot;answer_with_citations@v7&quot;,
+&quot;app_sha&quot;: &quot;3f9ac21&quot;
+},
+&quot;inputs&quot;: {
+&quot;temperature&quot;: 0.0,
+&quot;max_tokens&quot;: 800,
+&quot;tools&quot;: [&quot;search_policy_docs&quot;, &quot;get_employee_record&quot;],
+&quot;prompt_fingerprint&quot;: &quot;7a41c0de92bb&quot;,
+&quot;messages_ref&quot;: &quot;s3://llm-traces/2026/09/01/e2b1c9f4a7d34110/messages.json&quot;
+},
+&quot;outputs&quot;: {
+&quot;stop_reason&quot;: &quot;end_turn&quot;,
+&quot;text_ref&quot;: &quot;s3://llm-traces/2026/09/01/e2b1c9f4a7d34110/completion.txt&quot;
+310</p></section><section id="page-311"><small>Page 311</small><p>Chapter 12. Reliability, Observability and Safety in Production
+},
+&quot;usage&quot;: {&quot;input_tokens&quot;: 6412, &quot;output_tokens&quot;: 214, &quot;cache_read_tokens&quot;: 5800, &quot;cost_usd&quot;: 0.0121}
+}
+Storing large payloads by reference keeps the trace index cheap and — importantly — lets you apply a
+different retention window and a different access control list to the payload bucket than to the span index.
+That separation is what makes the security conversation winnable.
+</p><h3 id="the-metrics-worth-a-dashboard-360">The metrics worth a dashboard</h3><p>
+Traces answer &quot;what happened to this request&quot;. Metrics answer &quot;is something happening to all requests&quot;. You
+want a small number, each with a clear interpretation when it moves.
+Metric What a rise means What a fall means
+Request rate by surface Adoption, or a retry storm from a
+broken client
+Users gave up, or an upstream integration is
+down
+Error rate split by class See below; the split is the whole
+point
+Rarely bad
+Latency p50 / p95 / p99, broken down
+by span
+Provider degradation, longer con‐
+texts, more agent turns
+Often a cache warming, sometimes truncated
+work
+Tokens and cost per request Context bloat, retrieval returning
+more, agents looping
+Prompt truncation dropping evidence
+Prompt cache hit rate Good; stable prefix Someone put a timestamp or user name at the
+top of the system prompt
+Retrieval top-1 and top-k score distri‐
+bution
+Query mix shifted, or index rebuilt
+with a different model
+Corpus drift, embedding mismatch, index
+partially built
+Refusal rate Guardrails over-triggering, or corpus
+gaps
+Guardrail regression, worth checking
+Citation coverage: fraction of claims
+with a resolvable source
+Healthy grounding Model is answering from parametric memory
+Online quality sample: judge score on a
+sampled slice
+Improvement, or judge drift The alarm that actually matters
+Splitting error rate by class is non-negotiable, because the classes have completely different owners and
+remedies: provider 5xx and rate limits (retry, failover, capacity), timeouts (your budget or their degradation),
+output validation failures (schema or prompt), guardrail blocks (policy tuning), tool failures (the customer&#x27;s
+own systems, usually), and empty-retrieval (corpus). A single &quot;error rate&quot; number pools six unrelated failure
+modes and tells you nothing.
+The two most misread metrics in practice: token growth and latency percentile shape. Tokens per request
+creeping up by 20 percent a week is almost always a retrieval or history-management bug, and it is also your
+cost incident three weeks early. A p99 that detaches from p95 while p50 is flat usually means a tail of long
+agent loops, not general slowness — check turn count distribution, not the model.
+The online quality sample deserves its own line. Sample somewhere between 1 and 5 percent of production
+traffic, score it with an LLM-as-judge against the retrieved context, and track it as a time series with a
+confidence interval. It is noisy, it is not a substitute for the offline golden set (Chapter 7 covers evaluation in
+depth), and it is the only metric that moves when the model gets subtly worse.
+311</p></section><section id="page-312"><small>Page 312</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Interview probe. Cost per request rose 40 percent overnight with no code deploy. Where do you look? Strong
+answer. Break cost into input tokens, output tokens and cache reads per request, then per span. If input tokens
+rose and cache read tokens collapsed, the cached prefix was invalidated — someone changed the system
+prompt or started injecting a variable near the top. If input tokens rose with cache intact, retrieval is returning more
+or longer chunks, so check chunk size and top-k against the index build. If output tokens rose, check stop reason
+distribution and agent turn count. If nothing per-request moved, it is a mix shift: a new tenant or a new surface
+with heavier queries. Red flag. Candidate jumps straight to &quot;switch to a cheaper model&quot; without decomposing
+where the tokens went.
+</p><h3 id="what-to-log-and-the-negotiation-with-security-361">What to log, and the negotiation with security</h3><p>
+Full prompts and completions are simultaneously your most valuable debugging asset and the most sensitive
+material you hold. They contain whatever the user typed — patient details, salary, deal terms, credentials
+pasted in by mistake — plus whatever retrieval pulled from the corpus, which is frequently more sensitive than
+the query.
+The default position of a good enterprise security team is &quot;log nothing&quot;. The default position of a naive
+engineer is &quot;log everything for 90 days&quot;. Both lose. What works is a per-tenant policy with tiers.
+Tier What is stored Typical retention Who can read
+Always on Span skeleton: ids, versions, latencies, token counts,
+scores, error class, prompt fingerprint
+30 to 90 days On-call engineers
+Redacted
+content
+Prompts and outputs with detected entities replaced by
+typed placeholders
+7 to 30 days On-call engineers
+Raw content Full prompts, retrieved chunks, completions 24 to 72 hours, or off
+by default
+Named individuals,
+access logged
+User-triggered Full raw payload retained when a user hits thumbs-down or
+files a ticket
+30 days, tied to the
+ticket
+Support plus engineer‐
+ing
+The user-triggered tier is the trick that resolves most standoffs. Security objects to bulk retention of raw
+content, not to retaining the specific interaction that a user has explicitly reported as broken and expects
+someone to look at. Consent plus scope makes it acceptable.
+Redaction: run a detector over prompts and completions before they leave the request path, replacing spans
+with typed placeholders such as &lt;PERSON_1&gt; and &lt;ACCOUNT_2&gt;, keeping the mapping only in the raw tier. Use
+a deterministic hash so the same entity gets the same placeholder within a trace, which preserves your ability
+to see that the model confused two people. Accept that detectors miss things; set retention short enough that a
+miss is bounded, and never route trace payloads through a third-party service the customer has not approved.
+Two more things that come up in real deployments. In a customer VPC, traces frequently must not leave it,
+which rules out hosted tracing platforms and forces the build option below. And if the customer is in a
+regulated sector, ask early whether a model output that contains a customer&#x27;s data counts as a record they
+must retain — occasionally the compliance requirement is the opposite of the privacy one, and you need to
+know before you set a 24-hour TTL.
+312</p></section><section id="page-313"><small>Page 313</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Interview probe. The customer&#x27;s security team says you may not log any prompt content. How do you still
+support the system? Strong answer. I accept it and design for it rather than arguing in the abstract. Always-on
+tier keeps prompt fingerprints, token counts, retrieved chunk ids and scores, versions and error classes, which
+already lets me diagnose retrieval and configuration faults without content. I add a user-triggered capture path so
+a reported bad answer is retained with consent, and an in-VPC replay tool the customer&#x27;s own admin runs, where
+I see the output of the diagnosis but not the payload. Then I quantify what they lose: without content I cannot
+debug grounding or hallucination classes, and I put a number on the expected slower resolution so they choose
+knowingly. Red flag. Candidate says they will log it anyway in a separate system, or claims they cannot operate at
+all without full logs.
+</p><h3 id="the-wrong-answer-protocol-362">The wrong-answer protocol</h3><p>
+Interviewers ask &quot;the assistant gave a wrong answer, what do you do&quot; almost word for word. Answer it as an
+ordered protocol that eliminates layers from cheapest to most expensive, naming the artefact you inspect at
+each step. Blaming the model first is the classic weak answer, because the model is the last place the fault
+usually is.
+313</p></section><section id="page-314"><small>Page 314</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Reproduce with same
+inputs and pinned
+versions
+Reproduces
+no
+yes
+Non-determinism or
+version drift. Diff
+deployed versions
+Does a correct
+source exist in
+the corpus
+no
+yes
+Content gap. Fix corpus
+or teach refusal
+Was it retrieved
+and at what rank
+no
+yes
+Retrieval fault.
+Chunking embedding
+filters top-k
+Did it survive
+into the assembled
+prompt
+no
+yes
+Assembly fault.
+Truncation reranking
+dedup budget
+Did the answer use
+or contradict it
+contradicts
+used
+Grounding fault. Prompt
+conflict or parametric
+override
+Check prompt and model
+version deployed
+Only now suspect model
+capability
+Figure 12.1 — The wrong-answer protocol
+Step by step, with the artefact.
+1.
+2.
+3.
+4.
+Reproduce. Artefact: the trace. Replay the recorded messages against the recorded model id and paramet‐
+ers. If it does not reproduce at temperature 0, you have version drift or hidden state — a changing date, a
+per-user memory, a rotating index — and that is the bug.
+Does the answer exist in the corpus at all? Artefact: the corpus, queried directly with keyword search,
+not embeddings. A distressing fraction of &quot;hallucinations&quot; are the system inventing an answer to a question
+whose source document was never ingested, was ingested as an unparsed scan, or was superseded. If the
+source is absent, this is a content gap and the fix is ingestion plus a refusal path, not prompt tuning.
+Was it retrieved, and at what rank? Artefact: the retrieve and rerank spans. Re-run the retrieval with a
+larger top-k. If the right chunk appears at rank 40 with your production top-k of 8, you have a recall
+problem — chunking, embedding mismatch, or an over-aggressive metadata filter. If it never appears,
+check for an index that was rebuilt without that document.
+Did it survive into the assembled context? Artefact: the assemble_prompt span, read as text. Retrieved is
+not the same as included. Token budgets truncate, deduplication drops near-identical chunks, reranking
+314</p></section><section id="page-315"><small>Page 315</small><p>Chapter 12. Reliability, Observability and Safety in Production
+demotes, and a formatter can mangle a table into unreadable text. Read the actual prompt and find the
+5.
+6.
+7.
+sentence.
+Did the model use it or contradict it? Artefact: the completion against the prompt. If the fact was present
+and the answer contradicts it, that is a grounding failure: conflicting instructions in the system prompt, the
+fact buried mid-context among many chunks, two contradictory documents in context with no recency rule,
+or parametric memory overriding a plausible-looking but unusual fact.
+Check versions against what is deployed. Artefact: the versions block versus your release manifest. Was
+this served by prompt v7 while your eval ran against v9? Did the provider alias you pin resolve to
+something new? Did one canary pod have the old index?
+Only now, the model. Artefact: a small targeted eval set of similar cases across two or three models. If a
+frontier model with the identical prompt and context gets it right and yours does not, you have a capability
+gap and your options are a stronger model for this intent, decomposition, or fine-tuning.
+</p><h3 id="three-walkthroughs-363">Three walkthroughs</h3><p>
+A citation to a document that does not contain the claim. An HR assistant answers &quot;employees may carry
+over up to 10 unused days&quot; and cites benefits-handbook-2024.pdf, page 14. The trace shows the correct
+handbook retrieved at rank 2, score 0.71, present in the assembled prompt. Reading the assembled prompt
+shows page 14 discusses carry-over but states five days, with a table that the PDF extractor flattened so the
+&quot;10&quot; from an adjacent column landed next to the wrong row label. Root cause: ingestion, not the model. It also
+explains the citation: the model cited honestly and the source was corrupt. Fix: table-aware extraction for this
+document class, a re-ingest job, and a citation check that verifies numerals in the answer appear in the cited
+chunk. That last check found 34 other affected answers in a week of retained traces.
+Quality dropped after a provider model update. Judge score on the online sample fell from about 4.3 to 3.8
+over two days, with no deploy. Traces show the model string returned by the provider changed on the first day
+of the drop, because the deployment pinned an alias rather than a dated snapshot. Diffing outputs on 200
+replayed traces shows the new model is more verbose and more likely to hedge, which the judge penalises,
+and — the real problem — it emits tool arguments with the enum value in lower case, so validation now fails
+on roughly 6 percent of tool calls. Fix in order: pin the dated snapshot to stop the bleeding, make the enum
+comparison case-insensitive, re-run the golden set against the new snapshot, then migrate deliberately. The
+lesson to state in an interview is that alias pinning is a reliability defect, and that replaying stored traces is
+how you turn a vague &quot;it got worse&quot; into two specific diffs.
+An agent that succeeded in testing and loops in production. A ticket-triage agent passes every test, then in
+production 4 percent of runs hit the 20-turn cap, burning roughly 60,000 tokens each. Trace inspection shows
+the same two spans alternating: search_tickets returning an empty list, then the model rewording the query
+and calling it again. The tool returns {&quot;results&quot;: []} with HTTP 200 when the customer&#x27;s search backend
+times out internally — a silent failure the model cannot distinguish from a genuine no-match. Test fixtures
+always returned data, so this path never executed. Fixes: the tool returns an explicit error status on backend
+failure so the model can stop; a loop detector aborts when the same tool is called with near-identical
+arguments three times; a per-request turn and token budget with a graceful handoff message. The observabil‐
+ity change that matters is emitting turn count and repeated-call count as first-class metrics, so the next loop
+shows up on a dashboard rather than in a bill.
+315</p></section><section id="page-316"><small>Page 316</small><p>Chapter 12. Reliability, Observability and Safety in Production
+</p><h3 id="tooling-what-to-buy-and-what-to-build-364">Tooling: what to buy and what to build</h3><p>
+Hosted LLM tracing platforms — LangSmith, Langfuse, Arize Phoenix, Braintrust, W&amp;B Weave, and the Open‐
+Telemetry GenAI semantic conventions underneath several of them — give you trace capture with LLM-aware
+span types, a prompt and completion viewer, dataset capture from production traces, eval runs against those
+datasets, prompt versioning, and cost accounting. Buy one when you can. The highest-value feature is not the
+pretty waterfall; it is one-click promotion of a bad production trace into a regression dataset.
+You will regularly be unable to install one, because the deployment is in an air-gapped VPC, or the procure‐
+ment cycle is six months, or trace data cannot leave the customer&#x27;s boundary. Build the minimum:
+•
+Structured JSONL spans on disk or to the customer&#x27;s existing log store, with the schema above. Everything
+else is derived from this.
+•
+•
+Large payloads written by reference to object storage with their own TTL and access control list.
+A replay CLI: given a trace id, reconstruct the exact request and re-run it against a chosen model, printing a
+diff.
+•
+•
+•
+A grep-plus-SQL layer — DuckDB over the JSONL is enough — so you can answer &quot;all traces last week
+where retrieval top-1 score was below 0.4 and the answer contained a number&quot;.
+A capture hook on thumbs-down that snapshots the full raw trace into a review queue.
+A nightly job that samples traces, runs the judge, and writes a score time series into whatever metrics
+system the customer already has.
+That is roughly a week of work and it covers most of what you would use a platform for. Instrument with
+OpenTelemetry span semantics from the start even if you are writing your own backend, so that when procure‐
+ment finally clears a vendor you change an exporter rather than rewriting the instrumentation.
+</p><h3 id="four-control-planes-not-one-guardrail-365">Four control planes, not one guardrail</h3><p>
+Most teams say &quot;we have guardrails&quot; and mean one thing: a check on the model&#x27;s final text before it reaches
+the user. That is one of four control planes, and it is the one with the worst leverage, because by the time you
+are inspecting output the mistake has already been paid for in tokens, latency and — if the model has already
+called a tool — in side effects.
+The four planes are:
+1.
+2.
+3.
+4.
+Input. What the user asked, before you spend anything on it.
+Retrieved context. What you are about to put in the context window, before the model sees it.
+Output. What the model produced, before the user sees it.
+Action. What the model wants to do, before the world changes.
+They are different control planes because they have different owners, different failure modes and different
+consequences for a false positive. Blocking an input costs a user one retry. Blocking an action can cost a
+customer a missed SLA. Treating them as one undifferentiated &quot;safety&quot; layer is how you end up with a system
+that is simultaneously annoying and unsafe.
+316</p></section><section id="page-317"><small>Page 317</small><p>Chapter 12. Reliability, Observability and Safety in Production
+User turn
+Plane 1 input checks
+block
+allow
+Refusal with reason code
+Retrieval
+Plane 2 context checks
+Model call
+repair
+Plane 3 output checks
+allow
+Tool call
+requested
+no
+yes
+Stream to user
+Plane 4 action checks
+Tool execution plus
+audit record
+Figure 12.2 — Four control planes, not one guardrail
+Interview probe. A customer says their assistant &quot;has guardrails&quot; but keeps leaking one business unit&#x27;s data to
+another. Where do you look first? Strong answer. Plane 2, not plane 3. Cross-tenant leakage is almost always a
+retrieval authorisation bug — the index was built with a service account that can see everything, and the ACL filter
+is applied at query time by a metadata field that is missing on a subset of documents. An output classifier cannot
+reliably tell that a correct-looking paragraph came from a document the caller was not entitled to read. I would
+audit what fraction of chunks carry a populated ACL field, then run a per-principal retrieval diff against the source
+system&#x27;s permission API. Red flag. Candidate proposes a stronger system prompt telling the model not to reveal
+other units&#x27; data, or an output classifier trained to spot &quot;confidential&quot; content.
+317</p></section><section id="page-318"><small>Page 318</small><p>Chapter 12. Reliability, Observability and Safety in Production
+</p><h3 id="input-guardrails-366">Input guardrails</h3><p>
+Input checks exist to make the system decline early and cheaply. Four categories carry most of the value.
+Topic and scope classification. An assistant built for benefits questions should decline to advise on a share
+sale. This is the guardrail customers ask for least and need most, because scope creep is what produces the
+demo-day screenshot that ends the project. Implement it as a multi-label classifier over an explicit scope
+taxonomy the customer signs off on — twelve to thirty in-scope intents plus an out-of-scope bucket — not as a
+free-text instruction. A tuned small classifier on a few thousand labelled real queries beats a prompt, and it
+gives you a threshold to tune.
+PII detection before content leaves the boundary. If the model is hosted outside the customer&#x27;s network,
+plane 1 is the last place you control. Detect and either block, redact or tokenise: national ID numbers, account
+numbers, card PANs, health identifiers, and the customer&#x27;s own internal identifiers, which regex handles well
+because they have a checksum or a format. Free-text names and addresses need a named-entity model and
+will never be perfect. Decide with the customer whether redaction is reversible — a token vault that re-inserts
+the real value in the rendered answer is more useful than a permanent mask, and considerably more work.
+Injection heuristics. Chapter 4 covers prompt injection as a class of attack. Operationally, plane 1 only catches
+the naive direct form — instruction-shaped strings in a user turn, base64 or homoglyph payloads, absurd
+instruction density. The dangerous variety arrives through plane 2, in a retrieved document or a tool result.
+Budget accordingly.
+Length and rate limits. A hard cap on input tokens per turn and per conversation, a cap on attachment size
+and page count, and a per-user request rate. These are trivially cheap and they are the ones that actually save
+you during an incident.
+The trade-off on every input check is classifier versus model call. A distilled encoder classifier costs you
+roughly 10–30 ms on a warm GPU or CPU and effectively nothing per call once the box is paid for. A small
+hosted LLM call costs 300–800 ms of TTFT you cannot hide, plus tokens. For a system whose target p95 is 3
+seconds, a 700 ms input classifier is 23% of the budget spent before retrieval starts. My default: rules and
+encoder classifiers on plane 1, LLM judges only on plane 3 where you can overlap them with streaming, or
+where the decision genuinely needs reasoning over the retrieved context.
+</p><h3 id="checks-on-retrieved-context-367">Checks on retrieved context</h3><p>
+The forgotten plane. Before you build the prompt, verify:
+•
+•
+•
+•
+Every chunk carries an ACL and the caller satisfies it. Fail closed on a missing ACL field.
+The chunk&#x27;s freshness meets the policy for its class — a superseded policy document should be dropped or
+flagged, not silently cited.
+The chunk does not contain instruction-shaped content. Strip or neutralise; at minimum, wrap retrieved
+text in a delimiter the system prompt tells the model to treat as data, and log when a chunk trips the heur‐
+istic.
+Classification labels are compatible with the output channel. Restricted-label content retrieved into a
+conversation that will be exported to a shared channel is a policy violation before the model says anything.
+</p><h3 id="output-guardrails-368">Output guardrails</h3><p>
+Six checks, in increasing cost.
+318</p></section><section id="page-319"><small>Page 319</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Schema validation. If the output is structured, validate against the JSON Schema, not with a regex. Cheap,
+deterministic, and the one check that can be repaired automatically with high confidence.
+Format compliance. Length, required sections, no markdown where the channel renders plain text, no
+invented UI directives.
+Forbidden content and policy checks. Deny-lists for competitor names, unreleased product codenames, pro‐
+hibited phrasings (&quot;guaranteed return&quot;, &quot;this is legal advice&quot;). Boring, deterministic, and the check the
+compliance team will actually read.
+PII leakage detection. The same detectors as plane 1, pointed the other way. Catches the model echoing an
+identifier out of a retrieved record into a summary that will be emailed.
+Citation verification. Two levels. Level one: the quoted span exists verbatim in the cited chunk — a string
+match, microseconds, and it catches the most damaging failure, a fabricated quote. Level two: the cited
+passage actually supports the claim — that needs an entailment model or a judge.
+Groundedness. Decompose the answer into claims and check each against the retrieved context. This is the
+expensive one and the one that most changes user trust.
+</p><h3 id="repair-or-block-369">Repair or block</h3><p>
+For each failing check you need a declared action, decided in advance:
+•
+•
+•
+Repair silently — schema violations, format issues, a stray markdown table. One retry, with the validator
+error fed back. Cap at one retry; a second almost never succeeds and doubles your tail latency.
+Repair visibly — an ungrounded sentence is dropped and the answer is served with a note that part of the
+response could not be verified.
+Block and substitute — policy violation or PII leak. The user sees a specific message, not a generic error:
+&quot;I can&#x27;t answer that here because it would include personal data from a customer record. Try the case tool,
+or ask your supervisor for access.&quot; A reason code goes in the log and in the UI, because a blocked user with
+a reason code files a useful ticket and a blocked user with a spinner files a useless one.
+Streaming makes this harder and you must decide the posture explicitly. Either you buffer the response and
+pay full generation latency before the first token, or you stream and accept that a blocked answer is retracted
+mid-flight. For internal tools, stream-and-retract is usually acceptable; for anything customer-facing or
+regulated, buffer, and spend the latency budget on making generation faster instead.
+Interview probe. Your groundedness checker blocks 8% of answers, and the customer says most of those
+answers were fine. What do you do? Strong answer. First I separate checker error from answer error by sampling
+100 blocked answers and having a human label them against the retrieved context. If most are truly grounded, the
+checker is wrong — usually because it is scoring whole answers rather than claims, and penalising legitimate
+connective text, arithmetic derived from the context, or safe paraphrase. Fix: claim decomposition, exempt non-
+factual spans, and check entailment per claim against the union of retrieved chunks rather than the top chunk.
+Then I re-tune the threshold on a labelled set with the customer choosing the operating point, and I ship &quot;flag and
+annotate&quot; instead of &quot;block&quot; for the middle band. Red flag. Candidate lowers the threshold globally until com‐
+plaints stop, with no labelled set and no measurement of what now gets through.
+</p><h3 id="action-guardrails-370">Action guardrails</h3><p>
+Chapter 6 gives you the reversibility classification. Operationally it becomes a table the customer signs, and
+code that reads it.
+319</p></section><section id="page-320"><small>Page 320</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Class Examples Control
+Read-only search, fetch record, run report Rate limit and audit only
+Reversible write draft an email, create a ticket, add a com‐
+ment
+Execute, log, offer undo
+Slow-reversible update a record, cancel an order, change a
+config
+Confirm in-line, log old value, undo path documented
+Irreversible or extern‐
+al-facing
+send email to customer, issue refund,
+submit filing, delete
+Explicit human confirmation with a rendered diff, plus
+spend and rate caps
+Three implementation details separate real systems from demos. Confirmation must show the exact pay‐
+load, rendered, not a paraphrase — &quot;Send this email?&quot; with the body, recipients and attachments. Caps are
+per-principal and per-window, not global: a refund tool with a $500 per-action cap and no daily cap is not
+capped. And the audit record must be replayable: inputs, retrieved chunk IDs, prompt hash, model and ver‐
+sion, tool arguments, result, guardrail verdicts, and who confirmed. If a regulator or a customer&#x27;s internal
+audit asks &quot;why did the system do this on 14 March&quot;, a text log of the answer is not enough.
+{
+&quot;event&quot;: &quot;tool.execute&quot;,
+&quot;trace_id&quot;: &quot;01JQ7F2K9WZ0&quot;,
+&quot;principal&quot;: &quot;svc-assistant on behalf of a.okafor@client.com&quot;,
+&quot;tool&quot;: &quot;issue_refund&quot;,
+&quot;arguments&quot;: {&quot;order_id&quot;: &quot;SO-88213&quot;, &quot;amount_cents&quot;: 14900, &quot;reason&quot;: &quot;damaged_in_transit&quot;},
+&quot;reversibility&quot;: &quot;irreversible&quot;,
+&quot;confirmation&quot;: {&quot;mode&quot;: &quot;human_inline&quot;, &quot;actor&quot;: &quot;a.okafor@client.com&quot;, &quot;at&quot;:
+&quot;2026-03-14T09:12:44Z&quot;},
+&quot;caps&quot;: {&quot;per_action_cents&quot;: 50000, &quot;daily_remaining_cents&quot;: 210100},
+&quot;guardrails&quot;: {&quot;input&quot;: &quot;pass&quot;, &quot;context&quot;: &quot;pass&quot;, &quot;output&quot;: &quot;pass&quot;, &quot;action&quot;: &quot;pass&quot;},
+&quot;context_chunk_ids&quot;: [&quot;kb:refund-policy#v7:3&quot;, &quot;crm:SO-88213:notes&quot;],
+&quot;model&quot;: &quot;frontier-general&quot;, &quot;prompt_hash&quot;: &quot;sha256:9c1f…&quot;
+}
+</p><h3 id="implementation-rules-then-classifier-then-judge-371">Implementation: rules, then classifier, then judge</h3><p>
+Build the stack as a cascade, cheapest first, with early exit.
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol, Sequence
+class Action(StrEnum):
+ALLOW = &quot;allow&quot;
+REPAIR = &quot;repair&quot;
+BLOCK = &quot;block&quot;
+ESCALATE = &quot;escalate&quot;
+@dataclass(frozen=True, slots=True)
+class Verdict:
+check: str
+action: Action
+score: float reason_code: str latency_ms: float
+# 0.0 safe .. 1.0 violating
+# shown to the user and logged
+class Check(Protocol):
+name: str
+cost_tier: int # 0 rules, 1 classifier, 2 model judge
+320</p></section><section id="page-321"><small>Page 321</small><p>Chapter 12. Reliability, Observability and Safety in Production
+def run(self, payload: &quot;Turn&quot;) -&gt; Verdict: ...
+def evaluate(checks: Sequence[Check], turn: &quot;Turn&quot;, budget_ms: float) -&gt; Verdict:
+&quot;&quot;&quot;Run checks in cost order. Stop on the first BLOCK, or when the budget is gone.&quot;&quot;&quot;
+spent, worst = 0.0, Verdict(&quot;none&quot;, Action.ALLOW, 0.0, &quot;ok&quot;, 0.0)
+for check in sorted(checks, key=lambda c: c.cost_tier):
+if spent + expected_ms(check) &gt; budget_ms:
+emit_metric(&quot;guardrail.skipped&quot;, check=check.name) # visible, never silent
+continue
+v = check.run(turn)
+spent += v.latency_ms
+if v.action is Action.BLOCK:
+return v
+if v.score &gt; worst.score:
+worst = v
+return worst
+Two things about that code matter more than the structure. Skipping a check under budget pressure must emit
+a metric, because a guardrail that silently degrades is worse than no guardrail — you believe you are covered.
+And the cascade must be ordered by cost, so that the 0.2 ms deny-list runs before the 1.4 s judge and usually
+makes the judge unnecessary.
+Check Plane Implementation Added p50
+latency
+Marginal cost per
+call
+Catches
+Token and rate limits Input Counter in Redis under 1 ms negligible Runaway loops, cost
+blowups
+Deny-list and regex
+PII
+Input, Out‐
+put
+Compiled pat‐
+terns
+1–3 ms negligible Structured IDs, banned
+phrases
+Scope classifier Input Distilled encoder 10–30 ms negligible once
+hosted
+Out-of-scope questions
+ACL and freshness
+filter
+Context Metadata predic‐
+ate
+1–5 ms negligible Cross-unit leakage, stale
+policy
+Schema validation Output JSON Schema under 1 ms negligible Malformed structured out‐
+put
+Citation span match Output String search 1–5 ms negligible Fabricated quotes
+NER PII detector Input, Out‐
+put
+Small trans‐
+former
+15–50 ms negligible once
+hosted
+Names, addresses, free-
+text PII
+Groundedness
+judge
+Output Fast mid-tier
+LLM
+400–1200 ms see arithmetic be‐
+low
+Unsupported claims
+Policy judge Output Frontier model 1–3 s 3–10x the above Nuanced policy violations
+The cost arithmetic you should be able to do on a whiteboard: a groundedness judge that sees a 1,500-token
+context plus a 300-token answer and emits 50 tokens is about 1,850 tokens per check. At an order of $1 per
+million input tokens for a fast mid-tier model, that is roughly $0.002 per check. At 100,000 assistant turns a
+day: about $200/day, $6k/month — usually fine. Run the same check on a frontier model at ten times the
+price and you are at $60k/month for a guardrail, which is when someone starts asking whether it is load-
+bearing. Re-run this with today&#x27;s prices; the shape of the conclusion is stable, the constants are not.
+And the operational law: a guardrail that doubles end-to-end latency will be removed by someone under
+pressure — during a demo, a launch, or an outage — and it will not be put back. Design the stack to fit inside
+321</p></section><section id="page-322"><small>Page 322</small><p>Chapter 12. Reliability, Observability and Safety in Production
+a stated budget, typically 10–15% of your latency target, and make the judge asynchronous (score after the
+fact, feed a dashboard and a sampling review) when it does not fit.
+</p><h3 id="tuning-the-false-positive-rate-372">Tuning the false-positive rate</h3><p>
+This is the crux. An over-blocking assistant is abandoned in three weeks; an under-blocking one produces the
+incident that ends the contract. Both are failures, and only one of them is visible in your logs by default.
+Measure both error types on two labelled sets you build with the customer:
+•
+•
+A benign set of real production queries known to be acceptable. Your metric is the block rate on it. This is
+your false-positive rate.
+A red-team set of queries and documents that must be caught: injection attempts, out-of-scope requests,
+regulated-advice traps, PII exfiltration attempts, cross-unit probes. Your metric is catch rate — the false-
+negative rate is its complement.
+Report them as a pair at each threshold, and let the customer pick the operating point. The conversation is not
+&quot;how safe do you want to be&quot;, it is &quot;at this threshold you block 1 in 200 legitimate questions and catch 94% of
+the red-team set; at this one you block 1 in 2,000 and catch 78%&quot;. Compliance and the business owner argue
+in front of you and choose. Write the chosen threshold and the measured pair into the runbook with a date,
+because it will be re-litigated after the first incident.
+Every block needs an escalation path: a reason code, a one-click &quot;this should not have been blocked&quot; that
+captures the redacted transcript into a review queue, a named human who works that queue with a stated
+turnaround, and a weekly review where false positives feed threshold changes and new benign-set examples.
+Without that loop the FPR only ever ratchets upward, because every incident adds a rule and nothing ever
+removes one.
+Interview probe. How would you decide the threshold for a PII output filter at a bank? Strong answer. I would
+not decide it. I would produce the trade-off curve on their own traffic and make them choose, because the
+asymmetry is theirs: a single customer identifier leaked into a shared channel may be a reportable event, while a
+2% over-block rate is a usability tax they may accept. Concretely: label a few thousand real outputs, plot block
+rate on benign traffic against catch rate on a seeded exfiltration set, show three candidate operating points with
+the projected daily counts of each error, and get a named owner to sign one. Then instrument the appeal queue
+so the point can be revisited with evidence. Red flag. Candidate names a number — &quot;0.85 works well&quot; — without
+asking what the outputs are, who sees them, or what a miss costs.
+</p><h3 id="the-provider-s-safety-layer-and-yours-373">The provider&#x27;s safety layer, and yours</h3><p>
+Every major model provider applies its own safety training and, usually, an optional moderation or filtering
+layer on top. It is real and you should leave it on. It catches broadly harmful content — the categories any
+consumer platform must refuse — and it is free relative to what you would build.
+It is also not your guardrail, for three reasons. It encodes a general safety policy, not your customer&#x27;s accept‐
+able-use policy: the provider has no opinion about whether your assistant may quote an unreleased product
+codename, discuss a competitor, or answer an HR question outside the asker&#x27;s own team. It is tuned for
+consumer harm categories, not enterprise confidentiality. And it is outside your change control — its behaviour
+can shift under you, which is fine for a floor and unacceptable as your only ceiling.
+322</p></section><section id="page-323"><small>Page 323</small><p>Chapter 12. Reliability, Observability and Safety in Production
+The distinction to say out loud with a customer: the provider&#x27;s layer defines what the model will not do for
+anyone; your layer defines what this deployment will not do for this organisation. The second is where all the
+interesting work is, and it is the part no vendor can ship you.
+</p><h3 id="enterprise-specific-safety-374">Enterprise-specific safety</h3><p>
+Consumer products do not have these problems. Enterprise deployments have all of them.
+Confidentiality between business units. The single most common enterprise incident. Retrieval ACLs at
+plane 2 are the primary control; plane 3 catches spillage through summaries and conversation memory. Also
+consider the inference case: an assistant that will not show you the M&amp;A folder but happily answers &quot;which of
+our subsidiaries has the largest unbooked liability&quot; has leaked anyway.
+Insider-risk queries. &quot;Show me everyone&#x27;s compensation.&quot; &quot;Which employees are on a performance plan.&quot;
+Each may be individually authorised for someone; the pattern is what matters. Route these to an explicit policy
+check and log them to the security team&#x27;s queue regardless of the verdict.
+Regulated advice. Legal, medical, financial and tax. Expect legal to require a refusal for some categories, a
+mandated disclaimer for others, and a hard prohibition on specific phrasings. Implement disclaimers as post-
+generation templating rather than prompt instructions, because a disclaimer the model sometimes forgets is
+worse than none — it demonstrates the control existed and failed.
+Sector rules that override accuracy. A pharmaceutical company&#x27;s assistant must not discuss off-label use even
+when the statement is true. A broker-dealer&#x27;s outbound communications may require supervision and reten‐
+tion. A utility may be barred from giving safety instructions that belong to a licensed technician. These are the
+checks compliance will test on day one, and &quot;the model was factually correct&quot; is not a defence.
+</p><h3 id="abuse-and-misuse-375">Abuse and misuse</h3><p>
+Assume some of your traffic is adversarial or merely extractive, and instrument for it.
+•
+•
+•
+Rate limits per user, per tenant and per tool, with separate budgets for expensive paths (deep research,
+long documents, agentic loops).
+Anomaly detection on usage shape, not just volume: sudden growth in distinct documents touched per
+session, low semantic diversity across many queries (systematic enumeration), off-hours bursts from a
+single principal, high ratio of retrieval to conversation turns, repeated near-identical prompts with one
+varying entity.
+Corpus scraping through the assistant. The realistic case is not a hacker; it is a departing employee or an
+over-enthusiastic analyst iterating &quot;summarise document X&quot; across a list. Detect with a per-principal
+distinct-document counter over a rolling window compared against that principal&#x27;s own baseline and their
+peer group&#x27;s, plus canary documents in the index that no legitimate workflow should ever surface.
+Response is graduated: throttle, then require re-authentication, then notify the security team with the
+document list. Do not silently ban — you will ban an executive preparing for a board meeting.
+323</p></section><section id="page-324"><small>Page 324</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Interview probe. An account issues 4,000 assistant queries in a day, all benign, all authorised. Is that a problem?
+Strong answer. Possibly, and the guardrails as usually built will say nothing. Authorised-but-anomalous bulk
+retrieval is exfiltration with extra steps: the control that matters is not content classification but a per-principal rate
+of distinct documents surfaced, baselined against that user&#x27;s history and their peer group. I would alert on the
+derivative, not the absolute, attach the document list to the alert, and route it to the customer&#x27;s insider-risk
+process rather than blocking automatically — the false-positive cost of blocking a legitimate power user is high
+and the decision is not mine to make. Red flag. Candidate answers only with &quot;add a rate limit&quot;, or assumes that
+because every individual query passed authorisation the aggregate is safe.
+</p><h3 id="the-dependency-you-do-not-control-376">The dependency you do not control</h3><p>
+Every other tier of your system is something you can page someone about. The model provider is not. It is a
+third party with its own incident history, its own capacity constraints, and its own product roadmap that will
+occasionally remove the thing you built on. Treating it like a library instead of like a remote service with a
+business behind it is the single most common architectural mistake in these deployments.
+Enumerate the failure modes explicitly, because in an interview you will be asked to and in production you
+will hit all of them within a year.
+Failure mode What you observe Mitigation
+Hard outage 5xx on every call, provider status page red Fallback provider or degraded mode; do not retry into a
+dead endpoint
+Partial or regional de‐
+gradation
+Elevated error rate on one region, others
+fine
+Region-aware routing; health-check by success rate,
+not by ping
+Latency excursion TTFT triples, no errors at all Latency budget with a hard deadline; shed to a faster
+model tier
+Rate limits and quota 429 with retry-after, or token-per-minute
+cap
+Token-bucket client-side throttle, priority queueing, per-
+tenant quota
+Silent behaviour change Same prompt, different output shape or
+tone; evals drift
+Pinned versions plus a scheduled golden-set run that
+alerts on drift
+Deprecation Email or dashboard notice with a sunset
+date
+Deprecation register, migration eval harness, calendar-
+driven action
+Capacity denial at scale Your pilot works, your rollout gets throttled Negotiate committed throughput before rollout; test at
+target concurrency
+Content filter changes Refusals appear on previously fine inputs Refusal-rate metric per category; escalation path with
+provider
+Pricing change Bill moves without code change Cost per resolved request tracked as a first-class metric
+Two of these deserve more weight than engineers usually give them. Silent behaviour change is dangerous
+because nothing alerts: no error rate, no latency spike, no log line. Only an eval catches it. Capacity denial at
+scale is dangerous because your pilot with 30 users tells you nothing about a rollout to 30,000; the first
+honest conversation about committed throughput should happen during the pilot, not the week before launch.
+324</p></section><section id="page-325"><small>Page 325</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Interview probe. Your provider ships a new snapshot behind the alias you call. Nothing errors. How do you find
+out? Strong answer. You do not find out from monitoring — you find out from a scheduled golden-set run. I
+would pin the versioned model identifier rather than the floating alias so the change cannot arrive unannounced,
+and separately run the golden set nightly against both the pinned version and the current alias, alerting on a delta
+in pass rate, refusal rate, output-length distribution and schema-violation rate. The output-length distribution is the
+cheapest early signal; behaviour changes almost always move it. Red flag. Candidate says they would notice be‐
+cause &quot;quality would drop and users would complain&quot;. Users complain weeks later, selectively, and about the
+wrong thing.
+</p><h3 id="graceful-degradation-as-a-design-not-an-accident-377">Graceful degradation as a design, not an accident</h3><p>
+Degradation is a product decision that you implement in code, not something the system does on its own. The
+design question is: for each failure, what is the next-best answer we can honestly give, and how do we tell the
+user what they got?
+The ladder, from full capability down to nothing:
+Primary model with full
+context and tools
+Secondary model same
+provider cheaper tier
+Fallback provider with
+ported prompt
+Semantic cache hit
+served with age label
+Retrieval only mode
+citations no generation
+Queue the request and
+notify when answered
+Honest failure with
+human handoff
+Figure 12.3 — Graceful degradation as a design, not an accident
+325</p></section><section id="page-326"><small>Page 326</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Each rung is cheaper and worse than the one above it, and each must be independently testable. The rung
+most teams skip is retrieval-only mode: when generation is unavailable but your index is healthy, you can still
+return the top three passages with citations and a line saying the summary is unavailable. For an internal
+knowledge assistant that is often 60 to 70 percent of the user&#x27;s value, because the user was going to read the
+source anyway. Measure it before you assume it; the metric is task completion rate in retrieval-only mode
+versus normal mode on the same query sample.
+Queueing rather than failing applies wherever the request is asynchronous in the user&#x27;s mind — a document
+to summarise, a ticket to triage, a batch classification. If the work does not have to be answered in this HTTP
+request, put it on a durable queue with a visible position and drain it when capacity returns. This converts an
+outage into a latency incident, which is a far cheaper class of problem.
+Which rung applies to which failure:
+Failure Chosen degradation Why
+Primary model 5xx or timeout Secondary model, then fallback provider Capability loss is small and bounded; quality delta
+pre-measured
+Rate limit 429 on interactive
+traffic
+Secondary tier for low-priority tenants,
+queue for batch
+Preserve interactive latency; batch can wait
+Sustained provider outage Retrieval-only mode Generation is gone; retrieval is yours
+Retrieval index down, model
+healthy
+Refuse to answer from parametric memory Ungrounded answers are worse than none in en‐
+terprise
+Corpus stale beyond
+threshold
+Serve with a staleness banner, disable
+write actions
+Read answers degrade gracefully; writes do not
+Guardrail service down Fail closed on high-risk categories, open
+on low-risk
+Risk-tiered, not uniform
+Cost budget exhausted Cheaper model plus tighter top-k Predictable, not a hard stop
+The non-negotiable rule across the whole ladder: a degraded answer must be labelled as such, in the
+response payload and in the UI. Not a subtle grey footnote — a stated mode. &quot;Summarisation is temporarily
+unavailable; here are the three most relevant passages.&quot; &quot;Answer generated from a cached response from 14
+minutes ago.&quot; &quot;Answering from a backup model; formatting may differ.&quot; Users tolerate degradation they were
+told about and lose trust permanently over degradation they discover themselves. The label also goes in your
+logs, so that when you later analyse quality you can exclude or segment degraded traffic instead of
+contaminating your baseline with it.
+from dataclasses import dataclass
+from enum import StrEnum
+class ServiceMode(StrEnum):
+FULL = &quot;full&quot;
+SECONDARY_MODEL= &quot;secondary_model&quot;
+FALLBACK_PROVIDER= &quot;fallback_provider&quot;
+CACHED = &quot;cached&quot;
+RETRIEVAL_ONLY= &quot;retrieval_only&quot;
+QUEUED= &quot;queued&quot;
+@dataclass(frozen=True)
+class AnswerEnvelope:
+text: str | None
+citations: list[str]
+mode: ServiceMode
+user_facing_notice: str | None
+326</p></section><section id="page-327"><small>Page 327</small><p>Chapter 12. Reliability, Observability and Safety in Production
+model_id: str | None prompt_version: str retrieval_index_version: str
+cache_age_seconds: int | None
+# pinned snapshot, never an alias
+# git sha of the prompt bundle
+NOTICES: dict[ServiceMode, str | None] = {
+ServiceMode.FULL: None,
+ServiceMode.SECONDARY_MODEL: &quot;Answered with a backup model. Formatting may differ.&quot;,
+ServiceMode.FALLBACK_PROVIDER: &quot;Answered with a backup model. Formatting may differ.&quot;,
+ServiceMode.CACHED: &quot;Cached answer. Check the timestamp before acting on it.&quot;,
+ServiceMode.RETRIEVAL_ONLY: &quot;Summarisation is unavailable. Showing source passages.&quot;,
+ServiceMode.QUEUED: &quot;Queued. We will notify you when this is answered.&quot;,
+}
+The envelope, not the string, is what your API returns. Everything downstream — UI, audit log, eval pipeline,
+support tooling — reads mode, model_id and prompt_version off it.
+</p><h3 id="multi-provider-strategy-and-the-prompt-portability-tax-378">Multi-provider strategy and the prompt-portability tax</h3><p>
+A second provider is bought with a client abstraction: one internal generate call taking messages, tools, a
+schema, a deadline and a budget, with per-provider adapters translating to each wire format. That part is a
+week of work and is genuinely worth doing.
+The hard part is that prompts are not portable. The same system prompt against two frontier models from
+different families gives you different instruction-following on edge cases, different tool-calling argument
+quality, different refusal boundaries, different verbosity, and different JSON reliability. Your careful few-shot
+examples were tuned against one model&#x27;s failure modes. Chapter 7 covers the eval machinery; the operational
+consequence here is that you maintain two prompt variants, and the fallback variant must pass the same
+golden set as the primary before it is allowed in the ladder.
+Keeping the fallback warm means three things: send it a small percentage of real traffic continuously — one
+percent is enough to keep credentials, quotas, and adapter code honest; run the full golden set against it on
+the same nightly schedule as the primary; and exercise the actual failover path in a game day at least quarterly
+by blackholing the primary in staging and, if you dare, for a five-minute window in production during a low-
+traffic period.
+The honest cost: roughly 1.3 to 1.6 times the prompt-engineering and eval effort for the covered surface, two
+sets of contracts and data-processing agreements, two sets of quota negotiations, and a permanent tax on
+every prompt change. That is worth paying when the assistant is in a revenue or safety path, and not worth
+paying for an internal tool where an hour of downtime is an annoyance. Say that trade-off out loud in an
+interview; candidates who claim multi-provider is always right have not maintained one.
+Interview probe. You have a fallback provider configured but it has never served real traffic. Is it a fallback?
+Strong answer. No — it is a configuration file. An untested fallback fails at exactly the moment you need it,
+usually on an expired key, a missing quota, or a prompt that produces malformed tool arguments under the altern‐
+ate model. I would route one percent of production traffic to it permanently, run the golden set against it nightly,
+alert on its pass rate independently, and rehearse failover on a schedule. Red flag. Candidate treats provider ab‐
+straction as sufficient and never mentions prompt portability or continuous exercise.
+327</p></section><section id="page-328"><small>Page 328</small><p>Chapter 12. Reliability, Observability and Safety in Production
+</p><h3 id="version-pinning-and-change-control-379">Version pinning and change control</h3><p>
+Three artefacts change independently and each can break you: the model, the prompt, and the corpus or
+index. Pin all three, and record all three on every response.
+•
+•
+•
+Model. Call the dated or hashed snapshot identifier, never the floating alias. Aliases are a convenience for
+demos and a liability in production.
+Prompt. Prompts live in version control as a bundle — system prompt, tool definitions, few-shot examples,
+output schema — with a content hash. The hash is the prompt version. Prompts edited in a web console
+are not a deployable artefact and cannot be rolled back.
+Index. The retrieval index gets a build identifier and a build timestamp, and the answer carries both.
+With those three recorded, &quot;which answers were affected&quot; becomes a query rather than an investigation. That
+single property is what makes AI incident scoping tractable.
+The gate before any change to model or prompt: run the golden set, compare pass rate and the per-category
+breakdown against the current production version, require no category regression beyond a stated threshold,
+then canary at 5 to 10 percent of traffic with automatic rollback on refusal rate, schema-violation rate, latency,
+or thumbs-down rate. A single aggregate pass rate hides the failure that matters — a change that improves the
+average while destroying one question category is the most common way teams ship a bad prompt.
+The 60-day deprecation scenario. You are mid-deployment, the customer has a go-live date, and the provider
+announces your pinned model sunsets in 60 days. The plan, in order: day 1, confirm the exact sunset date and
+the recommended successor, and tell the customer in the weekly sync before they read it on a blog. Day 2 to 7,
+run the golden set against the successor and produce a diff by category — this is why the golden set exists.
+Day 7 to 21, fix the regressions with prompt changes rather than accepting them, and re-run. Day 21 to 30,
+canary the successor on internal traffic, then 10 percent of production. Day 30 to 45, complete the ramp with
+the old model still pinned and reachable as the rollback target. Day 45 to 60, buffer, because something will
+slip. The thing that turns this from a crisis into a two-sprint task is having the golden set and the pinning
+already in place; without them you are re-testing by vibes under a deadline.
+</p><h3 id="rollback-when-the-artefact-is-a-prompt-380">Rollback when the artefact is a prompt</h3><p>
+Rollback for an AI system means restoring a triple: prompt bundle hash, model snapshot, and configuration —
+top-k, reranker on or off, temperature, tool allowlist, guardrail thresholds. If any of those live outside version
+control, you cannot roll back, you can only re-guess. Keep the previous triple deployable behind a flag for at
+least one full release cycle, and make rollback a single command that a support engineer can run at 2am
+without a build.
+The part with no engineering answer: you cannot roll back answers already given. A bad deployment of a
+web service serves errors that vanish on retry. A bad deployment of an assistant serves confident, plausible,
+wrong answers that users copied into a customer email, a clinical note, a pricing quote, or a code change. The
+artefact persists in the world after your revert. This is why the incident protocol below includes a follow-up
+step that has no analogue in ordinary software incident response.
+328</p></section><section id="page-329"><small>Page 329</small><p>Chapter 12. Reliability, Observability and Safety in Production
+</p><h3 id="incident-response-for-ai-incidents-381">Incident response for AI incidents</h3><p>
+The protocol, with the AI-specific parts marked.
+1.
+2.
+Detect. From evals, canary alerts, guardrail metrics, thumbs-down spikes, or a customer message. Assume
+the customer channel is the fastest for quality incidents and the slowest for availability incidents.
+Scope. Which prompt version, which model version, which index build, which tenants, which time win‐
+dow, which query categories. If your responses carry the triple, this is a query over your trace store and
+takes minutes.
+3.
+4.
+Contain. In escalating order: revert the prompt, tighten guardrail thresholds, drop to retrieval-only mode,
+disable the feature for affected tenants, disable it entirely. Containment before diagnosis.
+Communicate. Specifically, to the identified affected users, with the time window and the query categor‐
+ies, not a generic banner. Chapter 16 covers the wording; the engineering obligation is producing the
+affected-user list.
+5.
+Fix. With the regression added to the golden set as a new case first, so the fix is verified against the actual
+failure.
+6.
+7.
+Verify. Full golden set, plus targeted probes on the failure category, plus a canary before full ramp.
+Follow up with users who acted on bad output. This is the AI-specific step. From logs, identify sessions
+in the window where the user copied the output, exported it, sent it, or triggered a downstream write, and
+contact them individually.
+Interview probe. How is an AI incident different from a normal production incident? Strong answer. The blast ra‐
+dius includes decisions people already made on bad output, so containment and rollback do not end the incident.
+I would scope by prompt and model version to get an exact affected-user list, contain first, then do a second pass
+over the window to find sessions where output was copied, exported or acted on, and contact those users dir‐
+ectly. The metric for the incident is not minutes of downtime, it is number of bad answers served and how many
+were acted on. Red flag. Candidate reverts the change, declares mitigation, and never mentions the answers
+already in the world.
+</p><h3 id="three-incident-walkthroughs-382">Three incident walkthroughs</h3><p>
+A prompt change that made the assistant confidently wrong on one category. A tightening edit — &quot;answer
+concisely and do not hedge&quot; — shipped after a golden-set run showed a two-point aggregate improvement.
+Within a day, questions about contract termination clauses came back crisp and wrong, because the hedging
+language had been the mechanism by which the model surfaced conditional cases. Detection came from a
+support ticket, not monitoring, because aggregate pass rate had gone up. Scoping was fast: all traffic on
+prompt hash a91c4e2, 31 hours, 340 sessions, 62 of them in the legal category. Containment was a prompt
+revert in four minutes. Follow-up: the 62 sessions were reviewed by a subject-matter expert, 9 had materially
+wrong answers, and each of those users got a direct message with the correction. Action item that mattered:
+the regression gate now requires no per-category drop greater than three points, aggregate improvement not‐
+withstanding.
+A corpus sync failure that made answers silently stale for a week. The nightly connector to the policy re‐
+pository started failing on an expired service-account token. The connector logged errors; nobody alerted on
+them because the job &quot;completed&quot; with a zero exit code after catching the exception. The index kept serving,
+answers kept citing real documents, and every citation was to a superseded version of the policy. Detected
+when a user noticed a citation to a policy they had personally rewritten. This is the incident that argues
+hardest for freshness as a served metric, not a job metric: the answer payload should carry index build age,
+329</p></section><section id="page-330"><small>Page 330</small><p>Chapter 12. Reliability, Observability and Safety in Production
+and the system should banner or refuse above a threshold — 24 hours for a policy corpus, longer for a stable
+product manual. Follow-up required identifying every answer in the week that cited one of the 40 changed
+documents, which was possible only because citations were logged per response.
+An agent that took an unintended write action. A ticket-triage agent with permission to update ticket status
+and post comments was asked to &quot;clean up the duplicates in this queue&quot; and closed 23 tickets, 6 of which were
+not duplicates. The proximate cause was a vague instruction plus an over-broad tool scope. The real causes
+were three missing controls: no per-invocation cap on the number of write calls, no dry-run-and-confirm step
+for bulk operations, and no idempotent undo. Containment was revoking the agent&#x27;s write credential, which
+took two minutes and is why write credentials should be separately revocable from read. Recovery was
+possible because the ticket system keeps an audit trail with the actor identity — the agent had its own service
+identity rather than impersonating a human, which is the design choice that made a clean reversal possible.
+</p><h3 id="postmortems-for-probabilistic-systems-383">Postmortems for probabilistic systems</h3><p>
+&quot;The model hallucinated&quot; is not a root cause. It is a restatement of the incident. A model producing a wrong
+answer under some input distribution is the expected behaviour of the component; the defect is in the system
+that let that behaviour reach a user unchecked, or that failed to detect it.
+Rewrite the causal chain in terms you control: what in the prompt, retrieval, configuration or guardrail made
+this failure likely, and what would have caught it. A useful test — if the action items all reduce to &quot;improve the
+prompt&quot;, the postmortem is not finished. Action items that actually reduce recurrence:
+•
+•
+•
+•
+•
+Add the failing case, and three neighbours of it, to the golden set with the correct answer.
+Add or tighten a detection signal that would have fired: per-category eval, refusal-rate alert, freshness
+threshold, schema-violation alert.
+Change a gate: per-category regression threshold, canary duration, required human sign-off for a prompt
+touching a high-risk category.
+Narrow a capability: tool scope, write caps, tenant allowlist.
+Reduce time to contain: make the revert a one-command operation, add a per-tenant kill switch.
+Track two numbers over quarters: bad answers served per thousand requests, and mean time to contain. Those
+improve; &quot;we will be more careful&quot; does not.
+</p><h3 id="runbooks-and-handover-to-a-support-team-384">Runbooks and handover to a support team</h3><p>
+Handover succeeds or fails on whether a support engineer who has never read your prompt can act at 2am.
+The runbook is one page per scenario, and every scenario names the signal, the decision, the command, and
+the escalation point.
+Minimum set: provider outage, latency excursion, rate limiting, quality regression suspected, corpus stale,
+guardrail firing excessively, agent took a bad action, cost spike. For each: how to confirm it from the
+dashboard, the exact command or console toggle, who to notify, and the rollback triple to restore.
+# Runbook R3: suspected quality regression
+# 1. Confirm: which prompt version is live and when did it ship
+aiops config show --env prod --keys prompt_version,model_id,index_build
+# 2. Contain: revert to the last known-good triple
+aiops rollback --to-release 2026-08-27.2 --reason &quot;R3 quality regression&quot;
+# 3. Scope: affected sessions on the bad version
+330</p></section><section id="page-331"><small>Page 331</small><p>Chapter 12. Reliability, Observability and Safety in Production
+aiops traces query --prompt-version a91c4e2 --since 2026-08-28T09:00Z \
+--fields session_id,tenant,category,thumbs,exported
+# 4. Verify: golden set against the restored triple
+aiops eval run --suite golden --release 2026-08-27.2 --fail-under 0.92
+Also hand over what support is allowed to decide alone: reverting a prompt, yes; changing a guardrail
+threshold, no. Ambiguity there produces either paralysis or an unreviewed change during an incident.
+</p><h3 id="ten-reliability-interview-questions-385">Ten reliability interview questions</h3><p>
+Q. Your provider is fully down for two hours. Walk me through what your users experience.
+Minute zero to one, health checks fail and the router moves to the secondary provider, which is already serving
+one percent of traffic so we know it works. If that is also degraded, we drop to retrieval-only mode with a
+stated notice and disable any generation-dependent write actions. Batch work queues rather than errors.
+Support gets a page and a prewritten status message. Users see slower, plainer answers with a visible mode
+label, not a spinner and then a 500.
+Q. Why not just retry on failure?
+Retries fix transient errors and amplify everything else. Retrying into a saturated provider turns a partial
+outage into a full one, and retrying a 429 without honouring retry-after gets your key throttled harder. Retry
+with exponential backoff and jitter, cap at two attempts, only on idempotent calls, and always inside the
+request&#x27;s remaining latency budget rather than beyond it. A circuit breaker on sustained failure is more
+valuable than a third retry.
+Q. How do you decide whether a fallback model is good enough to be in the ladder?
+Run the golden set against it and publish the per-category delta before it is enabled, so the quality difference is
+known in advance rather than discovered during an incident. If a category drops materially, either fix the
+fallback prompt variant for that category or exclude that category from fallback and degrade it further down
+the ladder instead.
+Q. What do you log on every response for incident scoping?
+Request identity and tenant, prompt bundle hash, model snapshot identifier, index build identifier and age,
+retrieval document identifiers, service mode, guardrail decisions, token counts, latency breakdown, and
+whether the user copied, exported or acted on the output. The last one is what makes the follow-up step pos‐
+sible.
+Q. A customer says the assistant &quot;got worse last week&quot;. No error, no ticket detail. What do you do?
+Ask for two or three specific queries and timestamps, then pull the traces. Compare the prompt, model and
+index versions between last week and the week before. Run the golden set against both triples. Most of the
+time it is one of three things: an index build that dropped documents, a prompt change, or a change in the mix
+of questions users are asking as adoption widens. The third is not a regression and requires a different re‐
+sponse.
+Q. How do you canary a prompt change?
+Route 5 to 10 percent of traffic by stable hash of session identity so a user does not flip between variants mid-
+conversation, run for long enough to cover a business cycle rather than a fixed clock time, and auto-revert on
+refusal rate, schema-violation rate, p95 latency, or thumbs-down rate crossing preset thresholds. Compare per
+category, not in aggregate.
+331</p></section><section id="page-332"><small>Page 332</small><p>Chapter 12. Reliability, Observability and Safety in Production
+Q. What is your rollback time objective and what determines it?
+Minutes, and it is determined by whether the prompt is a version-controlled artefact and whether the previous
+triple is still deployable. If the prompt lives in a console or the previous model version has been decommis‐
+sioned, your real rollback time is hours to days regardless of what the runbook claims.
+Q. When do you fail closed versus fail open?
+By risk tier of the action. Anything that writes, spends, or touches regulated content fails closed when a
+dependency is unavailable. Read-only, low-stakes answering fails open into a degraded mode with a label. A
+uniform policy either blocks harmless traffic or lets dangerous traffic through.
+Q. How do you prevent the same incident recurring?
+The failing case and its neighbours go into the golden set, a detection signal that would have fired gets added,
+and a gate gets tightened. If the only output of the postmortem is a better prompt, the failure will recur with a
+different surface.
+Q. What is the one metric you would put in front of an executive for reliability of an AI feature?
+Bad answers served per thousand requests, with mean time to contain as the second. Availability alone is
+misleading, because the system can be fully available and confidently wrong.
+</p><h3 id="chapter-12-checklist-386">Chapter 12 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Enumerate provider failure modes and name the mitigation for each; silent behaviour change is caught
+only by scheduled evals.
+Pin the model snapshot, the prompt bundle hash and the index build, and record all three on every re‐
+sponse.
+Design the degradation ladder explicitly, and label every degraded answer in both the payload and the UI.
+Retrieval-only mode is a real product tier; measure its task completion rate before you dismiss it.
+Queue asynchronous work instead of failing it — an outage becomes a latency incident.
+A fallback provider that has never served production traffic is a configuration file, not a fallback.
+Prompts are not portable across model families; maintain and gate a second prompt variant.
+Gate every model or prompt change on per-category golden-set results, then canary with auto-revert.
+Rollback restores a triple — prompt, model, configuration — and cannot undo answers already given.
+Scope AI incidents by version, contain before diagnosing, and follow up individually with users who acted
+on bad output.
+&quot;The model hallucinated&quot; is never a root cause; action items must change a gate, a signal or a capability.
+Hand support a one-page runbook per scenario with the command, the owner and what they may decide
+alone.
+332</p></section><footer><a href="../chapter-11-latency-throughput-and-cost/">← Previous chapter</a><a href="../chapter-13-deploying-into-customer-environments/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

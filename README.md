@@ -1,5 +1,7 @@
 # Technical Interview Guides
 
+[Read the guides online](https://mohdayankhan999.github.io/books/)
+
 Five LLM-written technical interview guides. Each PDF includes bookmarks for chapter navigation.
 
 - [AI Forward Deployed Engineer](The-AI-Forward-Deployed-Engineer-Interview-Guide.pdf)

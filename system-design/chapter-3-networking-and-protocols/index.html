@@ -1,0 +1,1041 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 3. Networking and Protocols</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 3. Networking and Protocols</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=73">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#name-resolution-before-anything-else-74">Name resolution before anything else</a><a href="#record-types-that-show-up-in-designs-75">Record types that show up in designs</a><a href="#ttl-is-a-deployment-lever-with-a-bill-attached-76">TTL is a deployment lever with a bill attached</a><a href="#tcp-and-why-short-connections-are-expensive-77">TCP, and why short connections are expensive</a><a href="#tls-and-where-you-terminate-it-78">TLS, and where you terminate it</a><a href="#http-versions-79">HTTP versions</a><a href="#the-full-cold-path-80">The full cold path</a><a href="#where-to-stop-81">Where to stop</a><a href="#choosing-how-the-server-pushes-82">Choosing how the server pushes</a><a href="#the-five-options-side-by-side-83">The five options side by side</a><a href="#the-arithmetic-that-kills-short-polling-84">The arithmetic that kills short polling</a><a href="#the-economics-of-a-long-lived-connection-85">The economics of a long-lived connection</a><a href="#why-the-connection-tier-is-its-own-tier-86">Why the connection tier is its own tier</a><a href="#staying-connected-87">Staying connected</a><a href="#heartbeats-and-idle-timeouts-88">Heartbeats and idle timeouts</a><a href="#backoff-with-jitter-and-the-reconnect-storm-89">Backoff with jitter, and the reconnect storm</a><a href="#resuming-from-a-cursor-90">Resuming from a cursor</a><a href="#mobile-realities-and-the-fallback-ladder-91">Mobile realities and the fallback ladder</a><a href="#load-balancers-and-deploying-a-stateful-tier-92">Load balancers and deploying a stateful tier</a><a href="#choosing-the-interface-between-two-services-93">Choosing the interface between two services</a><a href="#serialisation-formats-94">Serialisation formats</a><a href="#schema-evolution-precisely-95">Schema evolution, precisely</a><a href="#compression-96">Compression</a><a href="#timeouts-and-deadlines-97">Timeouts and deadlines</a><a href="#retries-98">Retries</a><a href="#hedged-requests-and-cancellation-99">Hedged requests and cancellation</a></nav></details></aside><article><section id="page-73"><small>Page 73</small><p>Chapter 3. Networking and Protocols
+Chapter 3. Networking and Protocols
+&quot;Walk me through what happens when I open the app&quot; is a warm-up question that separates candidates faster
+than most whiteboard problems. The answer is a chain of four independent systems — name resolution, trans‐
+port, encryption, application protocol — each with its own failure mode and its own latency bill. This part
+follows one request from a finger on glass to the first byte your handler sees, and prices every step.
+</p><h3 id="name-resolution-before-anything-else-74">Name resolution before anything else</h3><p>
+Your app has a hostname, api.example.com. It needs 4 or 16 bytes of IP address. Nothing else can happen
+until it has them.
+The client asks its stub resolver — a thin library in the OS — which forwards to a recursive resolver, usually
+the one handed out by DHCP or a public one like 1.1.1.1 or 8.8.8.8. On a cold cache the recursive resolver
+does the walk: ask a root server for the .com nameservers, ask a .com TLD server for the example.com
+nameservers, ask those for the api record. Three round trips, each to a different operator, each typically 15–
+30 ms away because all of them are anycast. Budget 60–80 ms for a fully cold lookup and 1–5 ms for a warm
+one served from the recursive resolver&#x27;s cache.
+The simplest thing that works is one A record pointing at one server&#x27;s IP. That is genuinely fine until the server
+dies. Everything below is a step up from that, and each step costs something.
+</p><h3 id="record-types-that-show-up-in-designs-75">Record types that show up in designs</h3><p>
+Record What it holds Where it matters in a design
+A / AAAA IPv4 / IPv6 address The terminal answer. Return both; ~45% of mobile clients prefer IPv6
+CNAME Alias to another name Points your api at a load balancer or CDN hostname you do not control
+ALIAS /
+ANAME
+Provider-specific apex
+alias
+You cannot put a CNAME at the zone apex. Route 53 alias records exist purely for ex‐
+ample.com with no www
+TXT Arbitrary string ACME domain validation, SPF, and domain-ownership proofs during migrations
+SRV Host plus port plus pri‐
+ority
+Service discovery in Kubernetes and Consul. Rarely used by browsers
+NS Delegation How you hand a subdomain to another team or move providers
+CAA Which CAs may issue
+for you
+Cheap blast-radius reduction against mis-issuance
+Two extra layers exist above the record: weighted records for canaries and blue-green cutovers, and latency-
+based or geo records that answer differently depending on where the query came from. Latency-based routing
+is what puts a Sydney user on ap-southeast-2. Its cost is that the authoritative server sees the resolver&#x27;s ad‐
+dress, not the user&#x27;s. A user on a corporate VPN or on a centralised public resolver can be steered to the wrong
+continent. EDNS Client Subnet passes a truncated client prefix through to fix this, but not every resolver sends
+it and some strip it for privacy, so assume 5–15% of users get a suboptimal answer and design so that
+suboptimal means &quot;80 ms slower&quot;, not &quot;broken&quot;.
+Anycast is the other half of the story: announce the same IP from 50 locations and let the network deliver
+each packet to the topologically nearest one. This is how every serious DNS operator and every CDN works. It
+73</p></section><section id="page-74"><small>Page 74</small><p>Chapter 3. Networking and Protocols
+gives you sub-20 ms reach for most of the planet with a single address and no client changes. Its cost is that a
+routing change can move packets from a live connection to a different site, which resets the connection. That
+is invisible for a one-packet DNS query and painful for a 30-minute WebSocket, which is why anycast is
+universal for DNS and needs care for long-lived TCP.
+</p><h3 id="ttl-is-a-deployment-lever-with-a-bill-attached-76">TTL is a deployment lever with a bill attached</h3><p>
+The TTL you publish is how long resolvers may cache the answer. It is the single knob controlling how fast you
+can move traffic.
+TTL Failover speed in
+practice
+Query cost at 20M daily devices When to use it
+30–60
+s
+2–10 min for 99% of
+clients
+~2.4B queries/day, roughly $960/day at $0.40
+per million
+Ahead of a planned migration or region
+evacuation
+300 s 10–30 min ~480M/day, ~$190/day Sensible default for a service endpoint
+3600
+s+
+Hours, some clients
+never
+~40M/day, ~$16/day Static assets, NS records, things you
+never move
+The arithmetic assumes each device is active for 2 hours a day and re-resolves once per TTL; real numbers are
+lower because recursive resolvers aggregate millions of clients behind one query, but the ratio between rows is
+what matters.
+Note &quot;in practice&quot; in that table. TTL is a floor on cache lifetime, not a ceiling. Browsers keep their own cache
+for roughly 60 s regardless. Some JVM configurations cache resolved addresses for the life of the process.
+Corporate resolvers and some ISPs clamp low TTLs upward to cut their own query load. Empirically, a mean‐
+ingful tail of clients keeps using a withdrawn IP for 3–10× the published TTL, and a small fraction keeps using
+it until they restart.
+Interview probe. Your primary region is down. Is DNS your failover mechanism? Strong answer. DNS is the
+mechanism of last resort for a whole-region evacuation, and I plan for 10–30 minutes to drain even with a 60 s TTL
+because of client-side caching I do not control. For anything faster I fail over behind a stable IP: anycast plus
+health-checked load balancers, so the address the client already holds keeps working and the routing changes
+underneath in seconds. I would pre-lower the TTL to 60 s a day before any planned move, because lowering it
+during the incident does not help — clients holding the old 3600 s answer never see the new TTL. Red flag. Can‐
+didate says &quot;we just update DNS and traffic moves in 60 seconds&quot;. That claim tells an interviewer you have never
+watched a cutover graph flatten out with 3% of traffic still hitting the dead region an hour later.
+</p><h3 id="tcp-and-why-short-connections-are-expensive-77">TCP, and why short connections are expensive</h3><p>
+With an IP in hand the client opens a connection. SYN, SYN-ACK, ACK: one full round trip before a single byte
+of your request can be sent, plus the ACK can carry data in the same packet so the cost is exactly 1 RTT.
+The useful mental model for RTT is geographic. Light in fibre travels about 200 km/ms, so distance alone adds
+1 ms of RTT per 100 km, and real paths add 30–50% for routing detours. Sydney to Virginia is ~16,000 km,
+so 160 ms is the floor and 200–220 ms is what you measure. Within a region expect 10–25 ms from a
+residential fibre client, 30–60 ms on LTE, 15–40 ms on 5G. Inside a datacenter, 0.5 ms.
+Congestion control is the reason the second byte is not as cheap as the first. TCP maintains a congestion
+window — how much unacknowledged data may be in flight — and grows it based on feedback. Classic al‐
+gorithms treat packet loss as the congestion signal and halve the window on loss; CUBIC, the Linux default,
+74</p></section><section id="page-75"><small>Page 75</small><p>Chapter 3. Networking and Protocols
+grows more aggressively on high-bandwidth long-distance paths; BBR models the path&#x27;s bandwidth and min‐
+imum RTT instead of waiting for loss, which helps a lot on lossy mobile links and on paths through oversized
+buffers. The cost of BBR is that it can take more than its fair share when competing with CUBIC flows, so it is a
+considered choice at your edge, not a default you sprinkle everywhere.
+Slow start is what makes short connections expensive. A fresh connection begins with an initial window of 10
+segments, about 14.6 KB. To deliver a 200 KB response the window must roughly double four times — 14.6,
+44, 102, 219 KB cumulative — so four extra round trips before the response is fully delivered. At a 200 ms
+cross-ocean RTT that is 800 ms of pure protocol overhead on top of the handshakes. On a 15 ms path to a
+nearby edge it is 60 ms. Same bytes, 13× difference, and the only thing that changed is where the connection
+terminates.
+Hence keep-alive. Reusing a warm connection skips the TCP handshake, the TLS handshake and slow start. A
+new connection to a service 80 ms away costs 3 RTTs before the response arrives, 240 ms; a pooled one costs
+80 ms. That is the whole argument for connection pools in every HTTP client you write.
+Connection reuse has two failure modes worth naming. First, idle-timeout mismatch: if your load balancer
+closes idle connections at 60 s and your client pool holds them for 120 s, the client will periodically write into
+a socket the server has already closed and surface a sporadic, unreproducible 5xx. Set the client idle timeout
+below the server&#x27;s — 50 s against a 60 s balancer. Second, ephemeral port exhaustion on the client side:
+Linux offers about 28,000 ports per destination tuple by default, and a connection sits in TIME_WAIT for 60 s
+after closing, so a proxy opening 5,000 new connections per second needs 300,000 slots and will fall over. The
+fix is reuse first, more destination addresses second, socket options last.
+</p><h3 id="tls-and-where-you-terminate-it-78">TLS, and where you terminate it</h3><p>
+Encryption adds another handshake on top of TCP.
+•
+•
+•
+•
+TLS 1.2: 2 RTTs — ClientHello/ ServerHello, then key exchange and Finished.
+TLS 1.3: 1 RTT. Fewer options, fewer messages, forward secrecy mandatory. If you are asked which version
+to use, the answer is 1.3 with 1.2 as a fallback, and there is no interesting trade-off.
+Session resumption: the server hands the client a ticket or pre-shared key so a later connection skips the
+full key exchange. In 1.3 this makes reconnection 1 RTT with the request piggybacked.
+0-RTT: with 1.3 the client can send application data in its very first packet, saving the last round trip. Its
+cost is real: early data is replayable, so it is only safe for idempotent requests. Never put a payment POST
+behind 0-RTT.
+So a fully cold HTTPS request is DNS, then 1 RTT of TCP, then 1 RTT of TLS, then 1 RTT for the request and
+response — three round trips plus name resolution, before your server has done any work.
+Termination at the edge is the single highest-leverage networking decision in most designs. Put a PoP 15 ms
+from the user, terminate TCP and TLS there, and carry the request to the origin over a connection that is
+already open and already past slow start. You convert three long round trips into three short ones plus one
+long hop. The cost: the edge sees plaintext, which is a compliance conversation in regulated environments,
+and you now operate certificates and configuration in two places.
+End-to-end TLS means the edge re-encrypts to the origin, or passes the TCP stream through untouched. Re-
+encryption keeps the latency win and costs origin CPU. Pure passthrough keeps the origin as the only holder of
+the private key and costs you everything the edge could have done — no caching, no HTTP-level routing, no
+request coalescing, no early handshake.
+75</p></section><section id="page-76"><small>Page 76</small><p>Chapter 3. Networking and Protocols
+Mutual TLS adds a client certificate so both sides authenticate. It is the standard answer for service-to-service
+authentication inside a mesh and the standard answer for high-value partner APIs. The cost is entirely
+operational: you now issue, distribute and rotate certificates for every workload. Mesh implementations issue
+short-lived certs, often 24 hours, via a local agent, which is why mTLS is answered as &quot;the mesh does it&quot; rather
+than &quot;we mount PEM files&quot;.
+Certificate management is an operational concern, not a footnote. Expired certificates remain one of the most
+common causes of self-inflicted outages, and the industry is removing the option of manual renewal: the
+maximum public certificate lifetime is on a scheduled decline toward 47 days by 2029. Automate with ACME,
+alert on 30 days remaining, and treat any manual renewal step as a defect.
+Interview probe. Why is your mobile app&#x27;s first request 700 ms when your server p99 is 25 ms? Strong answer.
+Because 675 ms of it is not my server. For a Sydney user hitting a Virginia origin at 200 ms RTT, a cold path is ~70
+ms of DNS plus TCP plus TLS plus request, three round trips, ~670 ms total. Terminating TLS at a Sydney PoP
+with a warm pooled origin connection takes that to ~340 ms, and if the response is cacheable, to ~85 ms. The fix
+is topological, not algorithmic. Red flag. Candidate reaches for a faster database or more replicas when the entire
+deficit is handshakes and speed of light.
+</p><h3 id="http-versions-79">HTTP versions</h3><p>
+HTTP/1.1 HTTP/2 HTTP/3
+Transport TCP TCP QUIC over UDP
+Concurrency One request per connection;
+browsers open 6 per origin
+Many streams multiplexed on one
+connection
+Many streams, independent
+Head-of-line
+blocking
+At the application layer — a
+slow response blocks the
+connection
+Removed at HTTP layer, still present
+at TCP layer: one lost packet stalls
+every stream
+Removed. Loss on one stream does not
+stall others
+Headers Plaintext, repeated on every
+request
+HPACK compression QPACK compression
+Setup cost TCP plus TLS, 2–3 RTT Same, once, then amortised Transport and crypto handshake com‐
+bined, 1 RTT or 0-RTT
+Network
+change
+New connections New connections Connection ID survives an IP change
+from Wi-Fi to cellular
+Costs and
+caveats
+Header bloat, connection
+count
+Worse than 1.1 on links above ~2%
+loss; a single connection is a single
+failure point
+Userspace CPU cost, UDP blocked or
+throttled on ~3–5% of networks, harder
+to debug and trace
+Pipelining — sending several 1.1 requests without waiting for responses — is specified, was implemented, and
+is disabled everywhere because broken intermediaries mis-ordered responses. Do not propose it.
+What to say when asked which one to use: HTTP/2 as the baseline at the edge, HTTP/3 additionally for
+mobile and other lossy last miles, HTTP/1.1 only where a middlebox or a debugging requirement forces
+it. Internally, between services in the same datacenter, packet loss is near zero and RTT is under a millisecond,
+so HTTP/3 buys almost nothing and gRPC over HTTP/2 with long-lived pooled connections is the expected
+answer. Note the one HTTP/2 trap that gets asked: multiplexing onto a single connection defeats connection-
+level load balancing, so a client that opens one HTTP/2 connection to a pool of 50 backends pins all its traffic
+to one of them until something rebalances.
+76</p></section><section id="page-77"><small>Page 77</small><p>Chapter 3. Networking and Protocols
+Rule of thumb. HTTP/2 and HTTP/3 fix concurrency, not bandwidth and not distance. If your problem is a 200 ms
+RTT, no protocol version saves you; only moving the termination point does.
+</p><h3 id="the-full-cold-path-80">The full cold path</h3><p>
+77</p></section><section id="page-78"><small>Page 78</small><p>User app Stub resolver Recursive resolver Authoritative DNS Edge PoP Origin service
+resolve api hostname
+forward query
+walk root then TLD then zone
+anycast address with TTL 60
+address answer
+TCP handshake one RTT
+TLS 1.3 handshake one RTT
+HTTP request
+forward on warm pooled connection
+response bytes
+response bytes
+Figure 3.1 — The full cold path
+78</p></section><section id="page-79"><small>Page 79</small><p>Chapter 3. Networking and Protocols
+Step Same-region user, 12
+ms RTT
+Cross-ocean direct, 200
+ms RTT
+Cross-ocean via edge PoP,
+15 ms RTT
+Stub to recursive resolver 2 ms 2 ms 2 ms
+Recursive walk, cold 65 ms 70 ms 70 ms
+TCP handshake 12 ms 200 ms 15 ms
+TLS 1.3 handshake 12 ms 200 ms 15 ms
+Request, server work at 25 ms, re‐
+sponse
+37 ms 225 ms 240 ms
+Total cold ~128 ms ~697 ms ~342 ms
+Total warm — DNS cached, con‐
+nection pooled
+~37 ms ~225 ms ~40 ms
+Add 200 KB body through slow start +48 ms +800 ms +60 ms
+Assumptions: TLS 1.3 without 0-RTT, initial congestion window of 10 segments, origin in us-east-1, edge-to-
+origin connection already open and past slow start, server p50 of 25 ms. The row that wins arguments is the
+last one.
+Interview probe. Your p50 is fine and your p99 is 900 ms. Where would you look first? Strong answer. At the
+split between cold and warm paths, not at the server. p99 is disproportionately app cold starts: fresh DNS lookup,
+fresh TCP, fresh TLS, slow start, and often a client on LTE at 60 ms RTT rather than fibre at 12 ms. I would
+instrument client-side timing — DNS, connect, TLS, time to first byte — as four separate histograms before
+touching a single query plan, because server-side metrics cannot see any of the first three. Red flag. Candidate
+only has server-side latency and asserts the network is fine.
+</p><h3 id="where-to-stop-81">Where to stop</h3><p>
+Two things are safe to skip, and saying so is better than bluffing. BGP internals — AS paths, route reflectors,
+communities, prefix filtering — are asked at network infrastructure teams and essentially nowhere else; know
+that anycast works because BGP picks a nearest announcement and stop there. TCP option minutiae such as
+Nagle interacting with delayed ACK, window scaling constants and TIME_WAIT tuning only matter if you are
+debugging a specific production symptom or working in low-latency trading. Naming these as out of scope in
+an interview reads as calibration. Guessing at them reads as the opposite.
+</p><h3 id="choosing-how-the-server-pushes-82">Choosing how the server pushes</h3><p>
+Almost every interesting design in this book has a moment where the server knows something the client does
+not: a new message, a price tick, a build finished, someone else moved their cursor. There are exactly five
+transports interviewers expect you to know, and the correct opening move is the cheapest one, not the most
+impressive one.
+Start with the simplest thing that works. Short polling is a client asking GET /messages?since=t on a timer.
+No new infrastructure, no connection state, works through every proxy ever built, and retries are free because
+every request is independent. For a dashboard refreshed every 30 seconds by 500 internal users that is 17 QPS
+and you are done. Say that out loud in an interview before you draw a WebSocket gateway — candidates who
+79</p></section><section id="page-80"><small>Page 80</small><p>Chapter 3. Networking and Protocols
+jump straight to WebSockets for a system that tolerates five-second staleness are demonstrating pattern-
+matching, not judgement.
+</p><h3 id="the-five-options-side-by-side-83">The five options side by side</h3><p>
+Option Direc‐
+tion
+Typical de‐
+livery
+latency
+Server cost per
+idle client
+Proxy and load
+balancer friendli‐
+ness
+Reconnection
+story
+Pick it when
+Short
+polling
+Client
+pulls
+Half the inter‐
+val on
+average, so
+2.5 s at a 5 s
+interval
+Zero between
+polls, but one full
+request per inter‐
+val
+Perfect. Plain
+HTTP, cacheable,
+any L7 hop
+Nothing to re‐
+connect. Next
+poll is the retry
+Low client count, stale‐
+ness of seconds is fine,
+or as the universal fall‐
+back
+Long
+polling
+Client
+pulls,
+server
+holds
+50–200 ms
+after the
+event
+One in-flight re‐
+quest slot plus
+~10 KB of buf‐
+fers; needs
+async servers
+Good, but interme‐
+diaries with a 60 s
+read timeout will
+cut the hold
+Client re-issues
+immediately with
+a cursor. Simple
+and well under‐
+stood
+You need push semantics
+but must traverse hostile
+proxies, or you are retro‐
+fitting an existing REST
+API
+Server-
+sent
+events
+Server
+to client
+only
+10–50 ms One socket,
+~15–40 KB
+Good over HTTP/
+2. Beware the
+HTTP/1.1 six-con‐
+nections-per-origin
+limit
+Built in. Browser
+auto-reconnects
+and replays
+Last-Event-ID
+Feeds, notifications,
+dashboards, LLM token
+streaming. Anything one-
+directional
+WebSock‐
+ets
+Full du‐
+plex
+5–30 ms One socket,
+~20–60 KB, plus
+app state
+Needs Upgrade
+support end to
+end. L7 proxies
+must be con‐
+figured for it
+You build it.
+Heartbeats,
+backoff, resume
+cursor are all
+yours
+Chat, collaborative edit‐
+ing, multiplayer, trading
+UIs. Anything with fre‐
+quent client to server
+messages
+WebRTC
+data
+channel
+Peer to
+peer,
+full du‐
+plex
+1–10 ms on a
+direct path
+Nothing on your
+servers on a dir‐
+ect path; TURN
+relay bandwidth
+otherwise
+Worst. Needs
+STUN, usually
+TURN, and UDP
+that many net‐
+works block
+ICE restart, plus
+a signalling
+channel that is
+usually a Web‐
+Socket anyway
+Sub-frame latency
+between two clients, or
+you want media and data
+on the same session.
+Rarely the answer outside
+video calls and games
+Two things to note so you do not get caught. HTTP/2 server push is dead — Chrome removed it in 2022 — so
+if an interviewer mentions it, the correct answer is that it was for pushing subresources, never for application
+events, and SSE replaced it. And WebRTC data channels give you something the others cannot: unreliable, un‐
+ordered delivery, because they run SCTP over DTLS and you can set maxRetransmits: 0. For cursor positions,
+where the next update makes the previous one irrelevant, dropping is better than head-of-line blocking. That
+is the one genuinely unique property in the table.
+</p><h3 id="the-arithmetic-that-kills-short-polling-84">The arithmetic that kills short polling</h3><p>
+Take 1 million concurrent clients that need to see a new message within a couple of seconds. Assume a 5-
+second poll interval, an 800-byte request with cookies and headers, and a 400-byte empty response.
+•
+•
+•
+•
+1,000,000 / 5 = 200,000 QPS, all of it against your edge, auth, and datastore.
+200,000 × 1.2 KB = 240 MB/s ≈ 1.9 Gbps of pure overhead.
+If each user receives a message once every 100 seconds, 19 of every 20 polls return empty. 95% waste.
+At a modest 5,000 QPS per API server you need 40 servers to answer &quot;nothing new&quot;.
+80</p></section><section id="page-81"><small>Page 81</small><p>Chapter 3. Networking and Protocols
+The same 1 million clients on WebSockets with a 30-second heartbeat generate 1,000,000 / 30 = 33,000 tiny
+frames per second fleet-wide, roughly 100 bytes each on the wire with TCP and IP headers, so about 6.6 MB/s
+in total — a 36x bandwidth reduction and no datastore load at all. That is the argument for stepping up in
+complexity, and it is an argument made with numbers.
+Rule of thumb. Below roughly 10,000 concurrent clients, or above roughly 5 seconds of tolerable staleness, poll.
+Above 100,000 concurrent clients with sub-second requirements, hold connections. Between those, either is de‐
+fensible and you should say which you would prototype first and what metric would change your mind.
+</p><h3 id="the-economics-of-a-long-lived-connection-85">The economics of a long-lived connection</h3><p>
+The moment you hold a socket open, memory becomes your capacity unit instead of CPU. Budget it explicitly,
+because &quot;we&#x27;ll use WebSockets&quot; without a per-connection number is where senior candidates separate from
+mid.
+Cost component Default Tuned for many con‐
+nections
+Note
+Kernel receive buf‐
+fer
+128 KB autotuned 4–16 KB via SO_RCVBUF Chat frames are tiny. Autotuning is
+sized for throughput, not for a million
+idle sockets
+Kernel send buffer 128 KB autotuned 4–16 KB A slow client with a full send buffer is
+your backpressure signal
+TLS record buffers ~34 KB per connection in OpenSSL ~17 KB with a smaller
+max record size
+Often the single largest item. People
+forget it entirely
+Userspace per-
+connection objects
+8 KB Go goroutine stack, x2 for
+read and write; a few KB for a Netty
+channel
+8–16 KB One goroutine per direction is idiomatic
+and costs real memory
+Application session
+state
+Unbounded if you are careless 1–2 KB: user id, device
+id, subscriptions, ack
+cursor
+Do not cache the user profile here
+File descriptor 1 per connection 1 ulimit -n defaults to 1024. Raise it to
+1,048,576 and set fs.file-max to
+match
+Add it up: roughly 25–60 KB per idle TLS connection in a well-tuned Go or Java gateway. A 32 GB machine
+reserving 8 GB for the runtime, buffers, and headroom has 24 GB for connections, which at 40 KB is 600,000
+sockets in theory. In practice plan for 100,000 to 250,000 per node and say why: you need headroom for a
+burst of reconnects, garbage collection pauses grow with live object count, and a node holding 600,000 clients
+is a blast radius you do not want. WhatsApp&#x27;s famous 2-million-connections-per-box result from 2012 was
+Erlang with hand-tuned FreeBSD and almost no per-connection application logic; quote it as an upper bound,
+not as your plan.
+81</p></section><section id="page-82"><small>Page 82</small><p>Chapter 3. Networking and Protocols
+Interview probe. You said one gateway holds 200,000 WebSocket connections. Aren&#x27;t you limited to 65,535
+because of TCP ports? Strong answer. No. A TCP connection is identified by the four-tuple of source IP, source
+port, destination IP, destination port. The 65,535 limit applies to ephemeral source ports, so it binds the client side,
+or my server when it makes outbound connections to a backend. Inbound connections to port 443 are limited by
+file descriptors and memory, not ports. Where the port limit does bite is a NAT gateway or an L7 proxy in the
+middle making outbound connections to a single backend IP — that caps at about 64,000 per source IP, which is
+why you add backend IPs or source IPs there. Red flag. Candidate insists on &quot;one server, 65k connections max&quot;,
+or cannot say what a connection costs in bytes.
+</p><h3 id="why-the-connection-tier-is-its-own-tier-86">Why the connection tier is its own tier</h3><p>
+A connection is a liability with a long lifetime; business logic changes weekly. Coupling them means every
+feature deploy drops a million sockets. So split them: a gateway tier whose only job is to terminate TLS, au‐
+thenticate once, keep the socket alive, and translate frames into ordinary RPCs or queue messages; and
+stateless services behind it that neither know nor care that a socket exists.
+This is exactly why every real chat system — Slack, WhatsApp, Discord, Messenger — has a dedicated gateway
+or &quot;edge&quot; tier. The gateway is thin, changes rarely, and is the only stateful thing in the request path.
+82</p></section><section id="page-83"><small>Page 83</small><p>Chapter 3. Networking and Protocols
+Mobile client
+Web client
+Layer 4 load balancer
+Gateway node 1
+Chat service stateless
+Pub sub fanout bus
+Message store
+Push relay to APNs and
+FCM
+Gateway node 2
+Session registry with
+TTL
+Figure 3.2 — Why the connection tier is its own tier
+One outbound message: the client sends a frame to gateway 1, which validates the already-authenticated
+session and calls the stateless chat service over plain gRPC. Chat writes to the store, gets a monotonic
+sequence number for the conversation, and publishes to the bus. Every gateway holding a subscriber for that
+conversation receives the event and writes it to the relevant sockets; gateways holding nobody drop it.
+Recipients with no live socket are picked up by the push relay.
+Two ways to find a recipient, and you must state the trade. Broadcast to all gateways via the bus is simple
+and needs no registry, but at 200 gateways every message hits 200 nodes — fine at 10,000 messages/s, a
+problem at 500,000. A session registry — device_id -&gt; gateway_id, 1 million entries at 200 bytes is 200
+MB in Redis with a 60-second TTL refreshed by heartbeat — makes delivery a single targeted hop but adds a
+dependency in the delivery path and a write per reconnect. Middle ground: partition the bus by conversation
+so a gateway subscribes only to the shards it holds members for.
+83</p></section><section id="page-84"><small>Page 84</small><p>Chapter 3. Networking and Protocols
+</p><h3 id="staying-connected-87">Staying connected</h3><p>
+</p><h3 id="heartbeats-and-idle-timeouts-88">Heartbeats and idle timeouts</h3><p>
+Something in the middle will kill your idle socket, and it will do so silently, leaving the client believing it is
+connected. Known defaults worth memorising: AWS ALB idle timeout 60 s by default, NLB TCP idle 350 s and
+not configurable, nginx proxy_read_timeout 60 s, Cloudflare about 100 s, and carrier NAT mappings for TCP
+anywhere from 2 to 30 minutes, with some mobile networks far more aggressive. So the standard answer is a
+ping every 20–45 seconds, chosen below the tightest timeout in the path, with the client declaring the
+connection dead if two consecutive pongs are missed — a 30-second interval gives you a 60–90 second worst-
+case detection time.
+TCP keepalive is not a substitute: the Linux default is 7,200 seconds before the first probe, and it proves the
+kernel is alive, not that your event loop is. Use application-level ping frames so a deadlocked gateway is detec‐
+ted.
+</p><h3 id="backoff-with-jitter-and-the-reconnect-storm-89">Backoff with jitter, and the reconnect storm</h3><p>
+Now the failure that gets designs rejected. You run 10 gateways with 100,000 connections each. You deploy, or
+a rack loses power, and 500,000 clients reconnect. Each reconnect costs a TLS handshake (~1–2 ms of CPU on
+a modern core for ECDHE), a token validation, and one or two reads to restore subscriptions. If they all arrive
+within one second, you need 500,000 reconnects/s against a fleet that can do perhaps 20,000/s — so the
+surviving gateways fall over, and the clients from those gateways now reconnect too. That is a thundering
+herd that converts a partial outage into a total one.
+Fixed backoff does not fix it, because every client fails at the same instant and retries at the same instant. You
+need full jitter.
+import random
+def next_delay(attempt: int, base: float = 1.0, cap: float = 60.0) -&gt; float:
+&quot;&quot;&quot;Full jitter. Attempt 0 waits 0-1s, attempt 5 waits 0-32s, then 0-60s.&quot;&quot;&quot;
+return random.uniform(0.0, min(cap, base * (2.0 ** attempt)))
+With a 60-second cap, 500,000 reconnects spread roughly uniformly over the window average 8,300/s — sur‐
+vivable. Three more defences that cost almost nothing: have the gateway send a reconnect_after_ms hint in
+its close frame during a planned drain so clients spread themselves deliberately; put a token bucket on the
+gateway that sheds new handshakes above, say, 3,000/s per node with a Retry-After, so you fail fast instead
+of collapsing; and cache the auth token validation so a reconnect does not hit your identity service 500,000
+times. The cost of backoff is honest: a client that hits a genuine transient error now waits up to a minute, so
+cap the first few attempts low and keep a user-initiated &quot;reconnect now&quot; path.
+Interview probe. A gateway holding a million connections restarts. Walk me through the next sixty seconds.
+Strong answer. Clients detect the close immediately, so all million enter reconnect at once. Full jitter over a 60-
+second cap gives about 17,000 attempts per second spread across the remaining gateways; each one is a TLS
+handshake plus a cached token check plus a subscription restore, so I size the fleet with 30% reconnect head‐
+room and admission-control the rest. Each client resumes from its last acknowledged sequence number, so the
+gateway serves a bounded backfill from a 5-minute ring buffer rather than a full history read. If the cursor is older
+than the buffer, I return a resync_required and the client fetches a snapshot. Red flag. Candidate says &quot;clients
+just reconnect&quot; with no jitter, no admission control, and no resume cursor — that is an outage that never ends.
+84</p></section><section id="page-85"><small>Page 85</small><p>Chapter 3. Networking and Protocols
+</p><h3 id="resuming-from-a-cursor-90">Resuming from a cursor</h3><p>
+A reconnect that loses messages is worse than a disconnect the user can see. Give every stream a monotonic
+position — a per-conversation sequence number, a Kafka offset, an SSE event id — and have the client send its
+last acknowledged position on reconnect. SSE gives you this for free via Last-Event-ID; on WebSockets you
+build it into your first frame.
+Keep a bounded per-stream ring buffer on the delivery path, sized by an explicit assumption: 5 minutes of
+retention at 50 messages/s per busy conversation is 15,000 messages, at 500 bytes each is 7.5 MB — cheap.
+Beyond that, tell the client to resync from the store. Also make delivery idempotent: you are at-least-once, so a
+client must be able to receive sequence 41 twice and de-duplicate on the sequence number. Promising exactly-
+once over a network the client can drop is a red flag.
+</p><h3 id="mobile-realities-and-the-fallback-ladder-91">Mobile realities and the fallback ladder</h3><p>
+On a phone, a socket is not free even when idle, because keeping it alive means waking the radio. Assume LTE
+with a 5–10 second RRC tail: after the last packet the radio stays in a high-power state, so a single 100-byte
+keepalive costs roughly 1 joule end to end. A 30-second heartbeat is 120 wakeups per hour, so 2,880 J/day. A
+3,000 mAh battery at 3.85 V holds about 41,600 J, so that heartbeat alone is about 7% of the battery per day
+for one app doing nothing. Multiply by twenty apps and the phone is dead by lunchtime.
+That is the entire reason push notifications exist. APNs and FCM keep one multiplexed connection per device
+for the whole operating system, so the wake-up cost is paid once and shared. The design consequence: a push
+payload is a wake signal, not a data channel — APNs caps a normal notification at 4 KB and delivery is best-ef‐
+fort with no ordering. Send &quot;you have new messages in conversation C&quot;, let the app foreground, reconnect,
+and pull from its cursor.
+So the rule for mobile: hold the WebSocket while the app is foregrounded, tear it down within seconds of
+backgrounding, and let push wake you. Do not fight the OS; iOS and Android will suspend your process re‐
+gardless.
+The fallback ladder, in order, with the trigger for each step down:
+Step Trigger to fall back What it costs you
+WebSocket Default for foreground app or open tab Most complexity, best latency
+SSE over HTTP/
+2
+Upgrade blocked or stripped by a corporate proxy, typic‐
+ally 1–3% of enterprise clients
+Lose the client-to-server channel, so writes go
+over normal HTTP POST
+Long polling SSE buffered by an intermediary that will not stream, or a
+very old client
+5–10x more requests, and one held request slot
+per client
+Short polling at
+15–60 s
+Metered or 2G network, low battery, or background state Seconds of staleness, and you must widen the
+interval as clients grow
+Detecting the need to fall back is practical, not theoretical: if the WebSocket handshake fails, or the connection
+dies before the first heartbeat completes twice in a row, mark the network as hostile, remember it for that
+network SSID or carrier for an hour, and use SSE. Measure the split — if more than 5% of your traffic is on the
+fallback path, your fallback is production code and needs the same resume-from-cursor semantics as the
+primary.
+85</p></section><section id="page-86"><small>Page 86</small><p>Chapter 3. Networking and Protocols
+</p><h3 id="load-balancers-and-deploying-a-stateful-tier-92">Load balancers and deploying a stateful tier</h3><p>
+An L7 load balancer only makes a routing decision when a connection is established, and a WebSocket is
+established once. Two consequences that catch people out.
+First, new capacity gets no traffic. Add five gateways during an incident and they sit idle, because every
+existing client is pinned to an old node for as long as it stays connected. The fix is a maximum connection
+lifetime: disconnect every client after, say, 30 minutes with 10 minutes of jitter, with a reconnect_after_ms
+hint. At 1 million clients that is a steady background churn of 1,000,000 / 2,400 s ≈ 420 reconnects/s, which
+you now must be able to serve continuously — the price of being rebalanceable. Cheap insurance, and it also
+exercises your reconnect path daily instead of during an outage.
+Second, draining is your problem, not the load balancer&#x27;s. ALB deregistration delay defaults to 300 s and
+waits for connections to close on their own; a WebSocket never does. So the gateway needs a drain mode: fail
+the health check so no new connections arrive, then close existing ones in batches — 1% of 200,000 connec‐
+tions per second finishes in 100 seconds and keeps reconnect load flat. Rolling one node at a time across 10
+gateways at 150 seconds each is about 25 minutes per deploy, which is the real reason to keep business logic
+out of the gateway: you want to deploy it monthly, not six times a day.
+Sticky routing is only required if the gateway holds state that cannot be rebuilt. Prefer a design where any
+gateway can serve any client and the session registry says where they currently are — then sticky routing
+becomes an optimisation rather than a correctness requirement, and losing a node costs you a reconnect
+instead of a lost conversation.
+In practice. Teams almost always discover their drain logic during their first incident, because a normal deploy in
+staging with 50 test connections looks instant. The tell in an interview is a candidate who mentions blue-green for
+the gateway tier without noticing it means running double the connection capacity — 1 million extra sockets and
+40 GB of memory — for the length of the deploy. Rolling with drain is the usual answer; blue-green is defensible
+only if you can hand connections over gradually.
+Red flag. Candidate designs a WebSocket gateway with a session registry, sticky load balancing, heartbeats, and
+per-connection state for a system with 2,000 internal users receiving one update a minute. Over-engineering is
+scored the same as under-engineering. Say &quot;polling at 10 seconds is 200 QPS and needs nothing new; I would
+move to a gateway when concurrency passes 50,000 or the latency requirement drops below a second&quot;.
+</p><h3 id="choosing-the-interface-between-two-services-93">Choosing the interface between two services</h3><p>
+Start with the simplest thing that works: JSON over HTTP, one endpoint, no code generation. For an internal
+service with three callers and 200 QPS, that is the correct answer and you should say so out loud. The reason
+to move off it is specific — you have twenty callers and no way to know who depends on a field, or you are
+paying 30% of a 20 ms budget in JSON parsing, or you need server-push, or the caller is a browser and cannot
+speak your binary protocol.
+Four interface styles cover essentially every interview.
+86</p></section><section id="page-87"><small>Page 87</small><p>Chapter 3. Networking and Protocols
+Style Contract
+strength
+Streaming Browser Tooling Latency overhead
+per call
+Right answer when
+REST over
+HTTP with
+JSON
+Weak by default,
+medium with
+OpenAPI, en‐
+forced only by
+tests
+Server-
+sent
+events or
+long poll
+only
+Native Universal: curl,
+browsers, every
+proxy, every load
+balancer
+Baseline. 0.3–1 ms
+of JSON encode
+plus decode on a 2
+KB body, plus
+HTTP header over‐
+head of 100–800
+bytes
+Public APIs, partner
+integrations, anything
+a browser or a shell
+script calls, small in‐
+ternal services
+gRPC over
+HTTP/2
+with proto‐
+buf
+Strong:
+generated stubs,
+compile-time
+break on incom‐
+patible change
+Bidirec‐
+tional, first-
+class
+Needs
+grpc-web
+plus a
+proxy, or
+Connect
+Good but nar‐
+rower: needs
+protoc in the
+build, needs
+HTTP/2-aware L7
+proxies
+30–60% less CPU
+and 50–70% fewer
+bytes than JSON;
+typically 0.5–2 ms
+saved per hop at 2
+KB payloads
+Internal service-to-
+service on a large
+mesh, chatty call
+patterns, mobile cli‐
+ents on poor net‐
+works, streaming
+GraphQL Strong schema,
+weak operational
+contract: clients
+compose queries
+you did not anti‐
+cipate
+Subscrip‐
+tions over
+WebSock‐
+et
+Native Good client tool‐
+ing, weaker serv‐
+er-side ops:
+caching and rate
+limiting are your
+problem
+Adds a resolver
+hop, 1–5 ms; a bad
+query can fan out
+to 200 backend
+calls
+One aggregation lay‐
+er in front of many
+services for many
+heterogeneous UI cli‐
+ents. Almost never as
+a service-to-service
+protocol
+Message-
+based over
+a broker
+Schema in a re‐
+gistry; contract is
+the event, not the
+call
+Inherently
+a stream
+No Kafka, SQS, Pub/
+Sub tooling is
+mature;
+debugging is
+harder
+5–50 ms added by
+broker hop and
+consumer batch‐
+ing, sometimes
+seconds under lag
+The caller does not
+need the answer
+now, the consumer
+set is open, or you
+need buffering so a
+slow consumer can‐
+not stall the producer
+The distinction that matters most in the room is synchronous versus asynchronous, not gRPC versus REST. A
+synchronous call couples your availability to theirs multiplicatively: five sequential hops at 99.9% each give
+you 99.5%, which is 3.6 hours of downtime a month. A message hop decouples availability but converts a
+latency problem into a staleness problem, and the client now needs a way to learn the outcome — a status
+endpoint, a callback, or a second event.
+Interview probe. You have picked gRPC for internal calls. The mobile app team asks to call the same service
+directly. What do you do? Strong answer. gRPC works fine from native mobile, so the app can use it directly;
+what breaks is web. I would keep the gRPC service as the source of truth and put a thin gateway in front that
+exposes JSON over HTTP/1.1 for browsers, generated from the same proto with grpc-gateway or Connect, so
+there is one schema and no hand-maintained second contract. The cost is one extra hop, roughly 1–2 ms and one
+more thing to deploy, plus the gateway becomes a place where the JSON shape can drift from the proto if
+someone hand-edits it. Red flag. Candidate claims gRPC works in browsers unmodified, or proposes maintaining
+two independent hand-written schemas for the same resource.
+</p><h3 id="serialisation-formats-94">Serialisation formats</h3><p>
+Assume a representative internal record: an order event with 12 fields — two 16-byte IDs, four small integers,
+three short strings averaging 12 characters, a timestamp, and a two-element nested list. Numbers below are
+order-of-magnitude, measured on that shape on a modern x86 core; they move by 2x with payload shape and
+by 3x with library and language.
+87</p></section><section id="page-88"><small>Page 88</small><p>Chapter 3. Networking and Protocols
+Format Bytes on
+the wire
+Relative decode CPU Schema location Self-describ‐
+ing
+JSON, UTF-8, no
+whitespace
+480 1.0x baseline, roughly 150–400 MB/s
+per core with a good parser
+Nowhere enforced Yes
+MessagePack 330 0.5x Nowhere enforced Yes
+Protocol Buffers,
+proto3
+210 0.2–0.3x Compiled into both sides No: field num‐
+bers only
+Thrift compact 215 0.2–0.3x Compiled into both sides No
+Avro binary 190 0.25x Writer schema fetched by
+ID from a registry
+No
+Two conclusions. First, binary formats buy roughly 2x on size and 3–5x on decode CPU, so they matter when
+you are either bandwidth-bound across zones — where inter-zone traffic is billed at roughly $0.01 per GB
+each way — or CPU-bound on parsing. At 50k QPS and 480 bytes, JSON costs about 24 MB/s and perhaps
+0.15 cores of parsing; nobody cares. At 500k QPS with 20 KB payloads, that is 10 GB/s and tens of cores, and
+the format choice is now a budget line. Second, human-readability is worth real money in debugging time,
+which is why JSON survives at edges and protobuf wins in meshes.
+Avro is the data-engineering answer: because the writer schema lives in a registry and the reader resolves
+against it, one binary file can be read years later by code that has never seen the original struct, which is
+exactly what a data lake needs. Protobuf is the RPC answer. Thrift is protobuf&#x27;s older sibling and appears
+mainly where there is existing Thrift; it is safe to say &quot;equivalent to protobuf for our purposes&quot; and move on.
+MessagePack is JSON&#x27;s shape with smaller bytes and no schema; pick it only when you want the size win
+without the build-time cost, and be aware you got no contract enforcement for it.
+</p><h3 id="schema-evolution-precisely-95">Schema evolution, precisely</h3><p>
+The rule interviewers probe is &quot;how do you add and remove a field without a coordinated deploy&quot;. Say the rule
+for the format you chose.
+•
+•
+•
+Protobuf and Thrift. Compatibility is by field number, never by name. Adding a field is always safe if it is
+optional in proto3 terms — old readers skip unknown field numbers. Removing a field is safe only if you
+also reserve its number and name so nobody reuses it: reserved 7; reserved &quot;coupon_code&quot;;. Reusing
+number 7 for a different type later is the classic corruption bug — an old writer&#x27;s bytes get decoded into
+the new field. Never change a field&#x27;s type or its number, never renumber, never change repeated to singu‐
+lar. Renaming a field is wire-safe and JSON-mapping-breaking.
+Avro. Compatibility is by field name, resolved between writer and reader schemas. To add a field readably
+by old readers, it needs a default; without a default, a reader using the new schema cannot read old data.
+To remove a field safely, the field must have had a default. Backward compatible means new readers read
+old data; forward compatible means old readers read new data; a registry can enforce either or both, and
+&quot;full transitive&quot; is what you want for a topic with many independent consumers.
+JSON and MessagePack. No enforcement at all. The rule is behavioural: consumers must ignore unknown
+fields, and producers must treat a missing field as &quot;absent&quot; rather than as a default value. Adding an
+optional field is safe. Removing a field or narrowing a type is a silent break that you discover in someone
+else&#x27;s error budget. If you rely on JSON for internal contracts at scale, put JSON Schema in a registry and
+validate in CI, otherwise you have no contract.
+88</p></section><section id="page-89"><small>Page 89</small><p>Chapter 3. Networking and Protocols
+Ordering rule that applies to all of them: deploy readers before writers. Roll out consumers that tolerate the
+new field first, then the producers that emit it. Removing a field is the mirror: stop writing it, wait longer than
+your longest retention or replay window, then remove it from the schema.
+Interview probe. A field was deleted from a protobuf message six months ago. A new engineer adds a field and
+reuses the old tag number. What happens? Strong answer. Anything still holding old bytes — a Kafka topic within
+retention, an S3 archive, an in-flight retry, a cached serialised blob — now decodes those old bytes into the new
+field. If the types happen to be compatible, for example both varint, you get silently wrong values rather than a
+parse error, which is the worst failure class. The prevention is mechanical: reserved on both the number and the
+name, plus a CI check that runs a protobuf breaking-change linter like buf against the previous released schema.
+Red flag. Candidate says protobuf compatibility works by field name, or that renumbering fields is fine as long as
+both sides deploy together.
+</p><h3 id="compression-96">Compression</h3><p>
+Compression trades CPU for bytes. It pays when bytes cost more than cycles, which is true across a WAN or to
+a mobile client and often false inside one availability zone on a 25 Gbps NIC.
+Codec Ratio on
+JSON
+Compress
+throughput
+Decompress
+throughput
+Use it for
+gzip
+level 6
+4–6x 50–100 MB/s
+per core
+300–500 MB/s The safe default; every client on earth accepts it
+zstd
+level 3
+5–7x 400–700 MB/s 1–2 GB/s Internal RPC and storage. Strictly better than gzip on both axes;
+the cost is that some old proxies and clients do not negotiate it
+brotli
+level 11
+6–8x 1–2 MB/s 400 MB/s Static assets compressed once at build time and served millions
+of times
+brotli
+level 4
+4–5x 100–200 MB/s 400 MB/s Dynamic HTTP responses to browsers, where it roughly matches
+gzip speed at a slightly better ratio
+Rules with numbers. Below roughly 1 KB, do not compress: our 480-byte JSON record shrinks to about 280
+bytes, saving 200 bytes while adding 10–30 microseconds and a dictionary&#x27;s worth of per-message overhead.
+Above roughly 10 KB of text, compression is close to free in relative terms. Already-compressed payloads —
+JPEG, MP4, Parquet with internal compression, anything encrypted — do not shrink; compressing them burns
+CPU for a 1–2% loss.
+Compression in the wrong place is a real interview trap. Three cases: compressing per-message inside a broker
+when the broker offers batch compression, which throws away the cross-message redundancy that makes
+Kafka batch compression give 5–10x instead of 2x; compressing at the application and then again at the TLS or
+CDN layer, paying twice; and compressing before encrypting user-influenced data on a shared channel, which
+is the CRIME and BREACH class of attack — the compressed length leaks whether an attacker-controlled
+string matched a secret. If a response mixes a secret token with attacker-supplied input, do not compress it.
+Rule of thumb. Compress at the edge for anything crossing the internet, use zstd level 3 for internal hops over 4
+KB, and never compress inside an availability zone to save money — the cross-AZ bill is real but 0.15 cores per
+Gbps of gzip is often more expensive than the bytes.
+89</p></section><section id="page-90"><small>Page 90</small><p>Chapter 3. Networking and Protocols
+</p><h3 id="timeouts-and-deadlines-97">Timeouts and deadlines</h3><p>
+A round-number timeout is a tell. timeout = 1000 ms on a call whose p50 is 8 ms means you hold a connec‐
+tion, a thread and a client&#x27;s patience for 125 times the normal cost before giving up.
+Derive the timeout from the latency distribution of the healthy dependency. Suppose measured: p50 8 ms, p95
+40 ms, p99 90 ms, p99.9 260 ms. Set the timeout just above p99.9, say 300 ms. You then abandon at most 1 in
+1000 requests that would eventually have succeeded, and you cap the resource cost of a hung dependency at
+300 ms. Going to 1000 ms rescues perhaps 0.05% more requests and triples the worst-case occupancy; going
+to 100 ms fails 1% of healthy traffic. State that arithmetic in the interview — the number matters less than
+showing you got it from a distribution.
+Two timeouts, not one: a connect timeout of 100–250 ms, because TCP plus TLS inside a region should take
+under 20 ms and a slow connect means the host is gone, and a request timeout as above. For streaming calls,
+use an idle timeout on bytes received rather than a total deadline, otherwise you kill healthy long streams.
+Deadlines beat timeouts. A timeout is per-hop and restarts at every hop; a deadline is an absolute instant
+carried in the request — gRPC&#x27;s grpc-timeout header, or your own X-Deadline-Unix-Millis — and every
+hop computes its own budget as deadline minus now. This is what stops work that nobody is waiting for.
+Client sets deadline 300
+ms
+Gateway 290 ms left
+Search 250 ms left
+Index shard 180 ms left Ranker 180 ms left
+Deadline exceeded so
+abort and shed
+Figure 3.3 — Timeouts and deadlines
+The bug to name: a downstream timeout longer than the remaining upstream budget. If the gateway gives up
+at 300 ms but the search service waits 2 s on the index, then between 300 ms and 2 s the index is doing work
+for a client that has already been sent an error, the search service is holding a thread and a connection, and
+the client has probably retried — so the index now serves two doomed copies of the same query. That is the
+mechanism that converts a brownout into a self-sustaining overload. The invariant is: each hop&#x27;s effective
+90</p></section><section id="page-91"><small>Page 91</small><p>Chapter 3. Networking and Protocols
+timeout must be strictly less than its remaining deadline, and a service whose remaining budget is below
+the dependency&#x27;s p50 should fail fast without making the call at all.
+Interview probe. Your p99 is 3 s but every service reports p99 under 100 ms. Where is the time? Strong answer.
+Almost always a retry storm or a queue, not compute. I would look for a hop where timeout times attempts
+exceeds the caller&#x27;s budget — three attempts at 1 s each behind a 900 ms client timeout produces exactly this
+signature — and for queue wait time, which per-service p99 of service time hides. The fix is deadline propagation
+so the second and third attempts are never issued, plus admission control that rejects a request whose remaining
+budget cannot cover the p50 of the remaining work. Red flag. Candidate reaches for &quot;add more replicas&quot; before
+establishing whether the latency is queueing, retries, or actual work.
+</p><h3 id="retries-98">Retries</h3><p>
+Retries are the highest-leverage and most dangerous client behaviour in the system.
+Precondition: idempotency. Retry a write only if the operation is idempotent or you carry an idempotency
+key that the server deduplicates. Without that, a retry after a timeout can double-charge, because a timeout
+tells you nothing about whether the server committed.
+Signal Retry? Why
+Connect refused, DNS failure, TCP reset before
+request bytes sent
+Yes, immediately on another host The request provably never executed
+HTTP 503, 502, gRPC UNAVAILABLE Yes, with backoff Transient by definition; honour Retry-
+After if present
+HTTP 429, gRPC RESOURCE_EXHAUSTED Yes, but slowly and only within
+budget
+The server is telling you it is overloaded;
+retrying fast is an attack
+HTTP 504 or client-side timeout Only if idempotent or keyed Outcome unknown, may have commit‐
+ted
+gRPC DEADLINE_EXCEEDED No, unless the deadline is being
+extended deliberately
+The budget is gone; a retry cannot fit
+HTTP 400, 401, 403, 404, 409, gRPC INVAL‐
+ID_ARGUMENT
+Never Deterministic; the same request fails
+identically
+HTTP 500 Usually no Often a deterministic bug; retrying
+multiplies load for nothing
+Cap attempts at 3 total, use exponential backoff with full jitter, and gate everything behind a retry budget.
+Naive exponential backoff without jitter synchronises clients into waves; full jitter — sleep uniformly in
+— spreads them. The budget is what prevents the doom loop: if a dependency&#x27;s success
+rate drops to 50%, unbudgeted 3-attempt retries take offered load from 1x to about 1.75x at exactly the
+moment the dependency has least headroom.
+import random
+import time
+from collections import deque
+from typing import Callable, Iterable, TypeVar
+T = TypeVar(&quot;T&quot;)
+class RetryBudget:
+&quot;&quot;&quot;Token bucket. Each attempt deposits 1 token; a retry withdraws 1/ratio.
+91</p></section><section id="page-92"><small>Page 92</small><p>Chapter 3. Networking and Protocols
+ratio=0.1 means retries may add at most ~10 percent to offered load.
+&quot;&quot;&quot;
+def __init__(self, ratio: float = 0.1, window_s: float = 10.0,
+min_retries_per_s: float = 3.0) -&gt; None:
+self.cost: float = 1.0 / ratio
+self.window_s= window_s
+self.min_retries_per_s= min_retries_per_s
+self._deposits: deque[float] = deque()
+self._tokens: float = 0.0
+def _expire(self, now: float) -&gt; None:
+while self._deposits and now- self._deposits[0] &gt; self.window_s:
+self._deposits.popleft()
+self._tokens= max(0.0, self._tokens- 1.0)
+def record_attempt(self) -&gt; None:
+now = time.monotonic()
+self._expire(now)
+self._deposits.append(now)
+self._tokens += 1.0
+def try_withdraw(self) -&gt; bool:
+# Always allow a small absolute floor so low-QPS callers can retry at all.
+if self.min_retries_per_s * self.window_s &gt;= 1.0 and self._tokens &lt; self.cost:
+self.min_retries_per_s-= 1.0 / self.window_s
+return self.min_retries_per_s &gt;= 0.0
+if self._tokens &gt;= self.cost:
+self._tokens-= self.cost
+return True
+return False
+def call_with_retries(op: Callable[[float], T], budget: RetryBudget,
+deadline_s: float, retryable: Iterable[type[Exception]],
+max_attempts: int = 3, base_s: float = 0.02,
+cap_s: float = 1.0) -&gt; T:
+retryable= tuple(retryable)
+for attempt in range(max_attempts):
+remaining= deadline_s- time.monotonic()
+if remaining &lt;= 0:
+raise TimeoutError(&quot;deadline exhausted before attempt&quot;)
+budget.record_attempt()
+try:
+return op(remaining) # pass the remaining budget down
+except retryable:
+if attempt== max_attempts- 1 or not budget.try_withdraw():
+raise
+sleep= random.uniform(0.0, min(cap_s, base_s * (2 ** attempt)))
+if time.monotonic() + sleep &gt;= deadline_s:
+raise
+time.sleep(sleep)
+raise AssertionError(&quot;unreachable&quot;)
+Three details that separate a senior answer. Retry only at one layer — if the client library, the sidecar and the
+gateway each retry twice, one user request can become eight backend calls. Retry on a different host, since the
+usual cause is one sick replica. And pair retries with a circuit breaker: past roughly a 50% error rate over a 10-
+second window, stop calling for 5 seconds and probe with one request, because at that point retrying is load
+shedding in reverse.
+92</p></section><section id="page-93"><small>Page 93</small><p>Chapter 3. Networking and Protocols
+</p><h3 id="hedged-requests-and-cancellation-99">Hedged requests and cancellation</h3><p>
+When a dependency has a long tail caused by unlucky replicas rather than by overload, send a second copy of
+the request to another replica after a delay set at the p95, and take the first response. With p50 8 ms and p95
+40 ms, hedging at 40 ms means only 5% of requests ever issue a second call, so extra load is about 5%, and
+p99 typically collapses from 90 ms toward the 40–50 ms range. This is the Dean and Barroso &quot;tail at scale&quot;
+technique and it is a strong thing to name.
+The cost, stated plainly: 5% more capacity everywhere, doubled write side-effects unless the operation is
+idempotent or keyed, and a hard failure mode — if the tail is caused by saturation rather than by bad luck,
+hedging adds load exactly where there is none to spare and accelerates the collapse. So hedge reads only,
+hedge behind the same retry budget, and disable hedging automatically when the error rate or queue depth
+crosses a threshold.
+Cancellation is the other half. When the first hedge wins, cancel the loser — gRPC cancellation propagates
+through the call tree, HTTP/2 sends RST_STREAM — and when a client disconnects, propagate that too.
+Without cancellation, hedging at 5% plus a client that gives up at 300 ms means your backends spend a
+measurable fraction of cycles on results nobody will read; teams routinely find 5–15% of CPU there. Servers
+should also check the deadline before expensive steps and abandon early.
+In practice. A team hedged an internal search read at p95 and cut user-visible p99 from 210 ms to 70 ms. Six
+weeks later a bad deploy made every replica slow; hedging doubled offered load and turned a 40% latency re‐
+gression into a full outage. The fix was not to remove hedging but to make it conditional on the dependency&#x27;s own
+error rate and to charge hedges against the retry budget.
+At mid level, interviewers expect you to mention timeouts and retries. At senior, they expect deadline
+propagation, idempotency as the precondition for retrying writes, jitter and a budget. At staff, they expect you
+to reason about the aggregate — what your client policy does to the dependency&#x27;s offered load during a
+brownout, and who owns that policy across dozens of teams.
+93</p></section><footer><a href="../chapter-2-back-of-the-envelope-estimation/">← Previous chapter</a><a href="../chapter-4-load-balancing-gateways-and-the-edge/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

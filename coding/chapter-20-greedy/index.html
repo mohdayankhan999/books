@@ -1,0 +1,843 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 20. Greedy</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Coding · All chapters</a><h1>Chapter 20. Greedy</h1><a href="../../The-Coding-Interview-Guide.pdf#page=568">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-definition-and-the-danger-892">The definition, and the danger</a><a href="#the-two-properties-that-must-hold-893">The two properties that must hold</a><a href="#the-exchange-argument-894">The exchange argument</a><a href="#worked-once-selecting-the-most-non-overlapping-intervals-895">Worked once: selecting the most non-overlapping intervals</a><a href="#worked-twice-coins-of-two-denominations-896">Worked twice: coins of two denominations</a><a href="#proof-by-staying-ahead-897">Proof by staying ahead</a><a href="#how-to-disprove-a-greedy-in-thirty-seconds-898">How to disprove a greedy in thirty seconds</a><a href="#choosing-between-greedy-and-dynamic-programming-899">Choosing between greedy and dynamic programming</a><a href="#the-recurring-greedy-shapes-900">The recurring greedy shapes</a><a href="#greedy-with-a-heap-901">Greedy with a heap</a><a href="#reach-and-extend-902">Reach and extend</a><a href="#two-templates-cover-most-greedy-interviews-903">Two templates cover most greedy interviews</a><a href="#p1-assign-cookies-to-children-easy-904">P1. Assign cookies to children — Easy</a><a href="#p2-maximum-units-on-a-truck-easy-905">P2. Maximum units on a truck — Easy</a><a href="#p3-boats-to-save-people-medium-906">P3. Boats to save people — Medium</a><a href="#p4-jump-game-feasibility-medium-907">P4. Jump game feasibility — Medium</a><a href="#p5-two-city-interview-scheduling-medium-908">P5. Two-city interview scheduling — Medium</a><a href="#p6-partition-labels-into-single-letter-blocks-medium-909">P6. Partition labels into single-letter blocks — Medium</a><a href="#p7-gas-station-circular-tour-medium-910">P7. Gas station circular tour — Medium</a><a href="#p8-non-overlapping-intervals-to-remove-medium-911">P8. Non-overlapping intervals to remove — Medium</a><a href="#p9-minimum-meeting-rooms-or-railway-platforms-medium-912">P9. Minimum meeting rooms or railway platforms — Medium</a><a href="#p10-minimum-number-of-jumps-medium-913">P10. Minimum number of jumps — Medium</a><a href="#p11-reconstruct-a-queue-by-height-medium-914">P11. Reconstruct a queue by height — Medium</a><a href="#p12-candy-distribution-with-rating-constraints-hard-915">P12. Candy distribution with rating constraints — Hard</a><a href="#p13-coin-change-with-a-canonical-system-then-without-medium-916">P13. Coin change with a canonical system, then without — Medium</a><a href="#the-thirteen-problems-at-a-glance-917">The thirteen problems at a glance</a><a href="#questions-interviewers-ask-918">Questions interviewers ask</a><a href="#chapter-20-checklist-919">Chapter 20 checklist</a></nav></details></aside><article><section id="page-568"><small>Page 568</small><p>Chapter 20. Greedy
+Chapter 20. Greedy
+This chapter teaches the part of greedy that candidates actually fail: deciding whether the greedy algorithm is
+correct, and saying why out loud. Greedy shows up in perhaps one interview in five, usually disguised as a
+sorting problem, an interval problem or a scheduling problem, and the code is almost always shorter than the
+explanation. What is excluded here is the theory that never gets asked — matroids, greedoids, exchange
+properties as an algebraic structure — because no interviewer has ever required them; the exchange argument
+is taught as a two-sentence verbal move instead. Part b works the problem set.
+</p><h3 id="the-definition-and-the-danger-892">The definition, and the danger</h3><p>
+A greedy algorithm builds a solution one step at a time, at each step taking the choice that looks best by some
+fixed local rule, and never revisiting that choice. That is the whole definition, and it is why greedy is attractive:
+no recursion tree, no memo table, usually a sort followed by one linear scan, so O(n log n) time and O(1)
+extra space. It is also why greedy is dangerous: a locally best choice can foreclose a globally better solution,
+and nothing in the algorithm ever notices. The failure mode in an interview is not writing a slow greedy, it is
+writing a confident wrong one, running it on the example in the prompt, seeing the right answer, and moving
+on. The interview skill being tested is not the loop. It is whether you can distinguish the problems where the
+local rule is provably safe from the ones where it merely looks safe on the sample input.
+Interview probe. You have a greedy solution. Why should I believe it is optimal? Strong answer. Take any optimal
+solution that differs from mine, look at the first choice where it differs, and swap its choice for my greedy choice.
+My sorting rule guarantees the swap keeps the solution feasible and does not increase the cost, so there is an
+optimal solution containing my first choice. Induct on the rest. Red flag. Candidate says &quot;it works on all the ex‐
+amples I tried&quot;. That is a statement about the examples, not the algorithm, and it is the exact reasoning that
+produces wrong coin-change solutions.
+</p><h3 id="the-two-properties-that-must-hold-893">The two properties that must hold</h3><p>
+There are exactly two, and you can test both in under a minute.
+Greedy-choice property. Some optimal solution contains the choice your rule makes first. Not &quot;every optimal
+solution&quot; — one is enough. This is the property that is specific to greedy, and it is the one that fails when
+greedy fails.
+Optimal substructure. After committing to that first choice, what remains is the same problem on a smaller
+input, and an optimal solution to the remainder combines with the greedy choice to give an optimal solution
+overall. This property is not special to greedy at all — dynamic programming needs it too, which is exactly
+why Chapter 19&#x27;s DP formulations exist as the fallback. If optimal substructure fails, neither technique applies
+and you are in search or backtracking territory.
+The practical consequence: when you sanity-check a greedy in an interview, spend all your effort on the
+greedy-choice property. Optimal substructure is usually obvious (&quot;after I take this interval, I have the same
+problem on the intervals that start after it ends&quot;) and is rarely where the bug is.
+568</p></section><section id="page-569"><small>Page 569</small><p>Chapter 20. Greedy
+</p><h3 id="the-exchange-argument-894">The exchange argument</h3><p>
+This is the proof technique interviewers want, and the one candidates cannot produce on demand. It is
+mechanical. Memorise the four steps.
+1.
+2.
+3.
+Let G be the greedy solution and OPT any optimal solution.
+If they are identical, done. Otherwise find the first position where they differ.
+Show that replacing OPT&#x27;s choice at that position with G&#x27;s choice yields a solution that is still feasible and
+no worse.
+4.
+Conclude that an optimal solution agreeing with greedy one step further exists. Repeat, or phrase it as
+induction: after at most n exchanges OPT has been transformed into G without ever getting worse, so G is
+optimal.
+569</p></section><section id="page-570"><small>Page 570</small><p>Chapter 20. Greedy
+Assume OPT is optimal
+and differs from greedy
+G
+Find first index k where
+OPT and G differ
+G chooses g at index k
+and OPT chooses x
+Greedy rule implies g is
+at least as good as x
+here
+Swap x for g inside OPT
+Result stays feasible
+and cost does not
+increase
+A new optimal solution
+agrees with G through
+index k
+Induct until OPT equals
+G so G is optimal
+Figure 20.1 — The exchange argument
+</p><h3 id="worked-once-selecting-the-most-non-overlapping-intervals-895">Worked once: selecting the most non-overlapping intervals</h3><p>
+Given n intervals, choose the largest subset with no two overlapping. The greedy rule is sort by end time,
+take the first interval that starts at or after the last taken end. Chapter 17 owns the interval family as prob‐
+lems; here the code exists only to have something to prove.
+def max_non_overlapping(intervals: list[tuple[int, int]]) -&gt; int:
+&quot;&quot;&quot;Maximum number of pairwise non-overlapping intervals, half-open [start, end).&quot;&quot;&quot;
+if not intervals:
+return 0
+ordered = sorted(intervals, key=lambda pair: pair[1])
+taken = 0
+570</p></section><section id="page-571"><small>Page 571</small><p>Chapter 20. Greedy
+current_end= float(&quot;-inf&quot;)
+for start, end in ordered:
+if start &gt;= current_end:
+taken += 1
+current_end= end
+return taken
+Time O(n log n), dominated by the sort; the scan is O(n) and space is O(n) for the sorted copy, or O(1) if
+you sort in place.
+Now the proof. Let greedy pick intervals g1, g2, ..., gk in order and let OPT pick x1, x2, ..., xm in or‐
+der, both sorted by end time. Suppose they agree on the first i - 1 picks and differ at position i. Because
+greedy always takes the compatible interval with the smallest end time, end(gi) &lt;= end(xi). Delete xi from
+OPT and insert gi. Feasibility: gi is compatible with x1..x(i-1) because those are exactly g1..g(i-1) and
+greedy chose gi to be compatible with them; gi is compatible with x(i+1)..xm because start(x(i+1)) &gt;=
+end(xi) &gt;= end(gi). Size: unchanged, we removed one interval and added one. So the modified OPT is still
+optimal and now agrees with greedy through position i. Repeat at most k times. Therefore greedy achieves
+the optimal size.
+Note precisely where the sort key entered the proof: at end(gi) &lt;= end(xi). Change the key to earliest start
+or shortest duration and that inequality evaporates, and so does the algorithm.
+</p><h3 id="worked-twice-coins-of-two-denominations-896">Worked twice: coins of two denominations</h3><p>
+Coins of value 1 and k with k &gt;= 2, unlimited supply, pay exactly n using the fewest coins. Greedy takes
+n // k big coins and n % k ones.
+Exchange argument. Let OPT be an optimal solution using b big coins and s ones, so bk + s = n. Claim s &lt;
+k. Suppose not: then OPT contains at least k ones, and replacing exactly k of them by one big coin keeps the
+total at n and reduces the coin count by k - 1 &gt;= 1, contradicting optimality. So s &lt; k, which forces b =
+n // k and s = n % k — exactly greedy&#x27;s answer. The first differing choice here is &quot;how many big coins&quot;, and
+the exchange is &quot;trade k small for 1 big&quot;.
+You have now seen the same skeleton twice: identify the greedy rule as an inequality, produce the swap that
+the inequality licenses, check feasibility, check the objective did not worsen. Say those four things out loud and
+interviewers stop asking.
+Interview probe. Your exchange swaps one element for another. What if the optimal solution has no element to
+swap at that position? Strong answer. Then greedy&#x27;s choice can be inserted rather than exchanged, and the
+solution gets strictly better, which contradicts optimality outright. Insertion is the degenerate case of exchange
+and it only helps the argument. Red flag. Candidate exchanges the last differing element instead of the first. The
+induction then has no anchor and the argument does not close.
+</p><h3 id="proof-by-staying-ahead-897">Proof by staying ahead</h3><p>
+The second technique, useful when the greedy builds a sequence rather than a set. You show that after every
+step i, greedy&#x27;s partial solution is at least as far along as any other strategy&#x27;s partial solution by some
+measurable quantity, then conclude that greedy finishes no later.
+Worked on minimum jumps across an array: nums[i] is the maximum step length from index i, and you
+want the fewest jumps from index 0 to the last index. Greedy processes the array in levels: the set of indices
+reachable in exactly j jumps is a contiguous window, and the next window extends to max(i + nums[i])
+over the current window.
+571</p></section><section id="page-572"><small>Page 572</small><p>Chapter 20. Greedy
+Define R(j) as the furthest index greedy can reach using j jumps, and R&#x27;(j) as the same for any other
+strategy. Claim: R(j) &gt;= R&#x27;(j) for all j, by induction. Base: R(0) = R&#x27;(0) = 0. Step: the other strategy&#x27;s
+(j+1)-th jump departs from some index i &lt;= R&#x27;(j) &lt;= R(j), landing at most at i + nums[i]; greedy&#x27;s
+(j+1)-th window maximises i + nums[i] over all i &lt;= R(j), a superset of the candidates, so R(j+1) &gt;=
+R&#x27;(j+1). Greedy is never behind, so the first j with R(j) &gt;= n - 1 is the minimum. That is staying ahead in
+four lines, and it is the right shape of answer for any &quot;fewest steps to cover a line&quot; question.
+</p><h3 id="how-to-disprove-a-greedy-in-thirty-seconds-898">How to disprove a greedy in thirty seconds</h3><p>
+More often than proving, you need to kill a candidate greedy fast. Do not reason abstractly. Build the smallest
+adversarial input: two or three elements, one value deliberately just below a threshold so the local rule is
+tempted into a trap, and check by hand.
+The canonical counterexample, and the one to have memorised, is coin change with a non-canonical system.
+Coins {1, 3, 4}, amount 6. Greedy takes 4, then 1, then 1: three coins. Optimal is 3 + 3: two coins. Noth‐
+ing about the input looks pathological, which is the point — a coin system where greedy is correct (like most
+real currencies) is a special case, not the rule, and checking canonicity is itself expensive. So coin change is a
+dynamic programming problem, always, and Chapter 19 owns the recurrence.
+def greedy_coins(coins: list[int], amount: int) -&gt; int:
+&quot;&quot;&quot;Coin count by the largest-first rule. Returns -1 if this rule cannot finish.&quot;&quot;&quot;
+remaining= amount
+used = 0
+for coin in sorted(coins, reverse=True):
+take = remaining // coin
+used += take
+remaining-= take * coin
+return used if remaining== 0 else -1
+assert greedy_coins([1, 3, 4], 6) == 3 # optimal is 2, using 3 + 3
+assert greedy_coins([1, 5, 10, 25], 30) == 2 # greedy happens to be right here
+Habits that generate counterexamples quickly:
+•
+•
+•
+Make one item hugely valuable but slightly too large to fit. Tests knapsack-style greedies.
+Make two items tie on the greedy key but differ on everything else. Tests whether the tie-break is load-
+bearing.
+Use three elements where taking the best first blocks the two second-bests. This kills most &quot;take the
+maximum&quot; greedies in one line.
+</p><h3 id="choosing-between-greedy-and-dynamic-programming-899">Choosing between greedy and dynamic programming</h3><p>
+Run this as a procedure, out loud, in the interview.
+1.
+2.
+3.
+4.
+5.
+State the greedy rule you would use, in one sentence, naming the sort key.
+Attempt the exchange argument in two lines. If it comes out clean, write the greedy.
+If it stalls, immediately spend thirty seconds hunting a counterexample with three elements.
+If the counterexample appears, say so, discard the greedy, and move to DP. Finding your own
+counterexample is a strong signal, not a failure.
+If neither the proof nor the counterexample comes within a minute, write the DP. A correct O(n^2) DP
+beats an unproven O(n log n) greedy in every interview.
+572</p></section><section id="page-573"><small>Page 573</small><p>Chapter 20. Greedy
+The practical signal is about the values in the problem. Arbitrary or adversarial value sets — coin denomina‐
+tions, item weights, arbitrary costs — usually mean DP, because the adversary chose the numbers to break
+local rules. A natural total order that the objective respects — times, deadlines, positions on a line, edge
+weights in a connectivity problem — usually means greedy, because the ordering itself is the proof.
+Signal in the problem Likely technique Why
+Arbitrary denominations, weights or values Dynamic programming Local rule has no ordering to lean on
+Items have a natural time or position order Greedy Sort key supplies the exchange inequality
+&quot;Fewest / maximum count&quot; over a line or timeline Greedy Staying ahead applies
+Capacity constraint with indivisible items Dynamic programming The 0/1 knapsack trap
+Capacity constraint with divisible items Greedy by ratio Fractional exchange always works
+Answer needs the count of ways, not the best value Dynamic programming Greedy cannot count
+</p><h3 id="the-recurring-greedy-shapes-900">The recurring greedy shapes</h3><p>
+Choosing the sort is the entire algorithm; the loop after it is boilerplate. These are the shapes worth
+recognising on sight.
+Shape Sort or structure Greedy choice Recognition signal Cost
+Maximum non-overlap‐
+ping selection
+By end time ascending Take if it starts after the last
+taken end
+&quot;Most activities / fewest
+removals&quot;
+O(n log
+n)
+Merging or resource
+counting
+By start time ascending Extend current group, or
+count concurrent
+&quot;Merge intervals / meet‐
+ing rooms&quot;
+O(n log
+n)
+Fractional selection under
+capacity
+By value-to-weight ratio
+descending
+Fill greedily, split the last item Items are divisible O(n log
+n)
+Deadline scheduling By deadline ascending Schedule, evict the worst job
+if infeasible
+Each job has a due time O(n log
+n)
+Minimum spanning tree By edge cost ascending Add the edge if it joins two
+components
+Connect all nodes at
+minimum cost
+O(E log
+E)
+Repeated extraction Heap, no static sort Pop the current extreme,
+push the result
+The key changes as you
+go
+O(n log
+n)
+Two of these deserve a note. Deadline scheduling with eviction is the one shape where the greedy adds a heap
+on top of the sort, and it is the standard &quot;maximise the number of jobs finished by their deadlines&quot; problem.
+Minimum spanning tree by ascending edge cost is Kruskal, whose correctness proof is an exchange argument
+on the cut it crosses, and whose implementation is union-find.
+</p><h3 id="greedy-with-a-heap-901">Greedy with a heap</h3><p>
+Sometimes the best local choice is not fixed by a static ordering because the choice changes the data. Then the
+sort becomes a heap and the greedy becomes &quot;pop the extreme, do the work, push the result back&quot;. Chapter 9
+covers the heap itself; here the point is that the pattern is still greedy and still needs an exchange argument.
+import heapq
+573</p></section><section id="page-574"><small>Page 574</small><p>Chapter 20. Greedy
+def min_cost_to_connect(sticks: list[int]) -&gt; int:
+&quot;&quot;&quot;Repeatedly join the two cheapest sticks; total cost is the sum of joins.&quot;&quot;&quot;
+if len(sticks) &lt;= 1:
+return 0
+heap= list(sticks)
+heapq.heapify(heap)
+total = 0
+while len(heap) &gt; 1:
+first = heapq.heappop(heap)
+second = heapq.heappop(heap)
+cost = first + second
+total += cost
+heapq.heappush(heap, cost)
+return total
+Time O(n log n), space O(n) for the heap. The exchange argument: in an optimal merge tree, the two smal‐
+lest sticks must be siblings at the deepest level, because swapping a deeper larger stick with a shallower
+smaller one never increases the weighted depth sum. That is the same argument that makes Huffman coding
+correct, and it is the reason interviewers accept this greedy without a DP.
+Interview probe. Why a heap here instead of sorting once? Strong answer. The merged stick is a new element
+whose value did not exist in the input, so a static sorted order goes stale after the first step. A heap keeps the
+&quot;two smallest&quot; query correct under insertion. Sorting once and scanning gives the wrong answer as soon as a
+merged value exceeds an untouched input value. Red flag. Candidate sorts, then merges adjacent pairs left to
+right, and does not notice the invariant break.
+</p><h3 id="reach-and-extend-902">Reach and extend</h3><p>
+The last shape is linear and has no sort at all. You scan left to right maintaining the furthest index reachable so
+far, extending it with each element, and failing the moment your position passes that frontier. Candidates
+routinely reach for DP here, and the interviewer is waiting for the greedy.
+Jump game: given nums, where nums[i] is the maximum forward step from index i, decide whether index n
+- 1 is reachable from index 0.
+def can_reach_end(nums: list[int]) -&gt; bool:
+&quot;&quot;&quot;True if the last index is reachable from index 0.&quot;&quot;&quot;
+if len(nums) &lt;= 1:
+return True
+furthest = 0
+for index, jump in enumerate(nums):
+if index &gt; furthest:
+return False
+furthest = max(furthest, index + jump)
+if furthest &gt;= len(nums) - 1:
+return True
+return True
+Time O(n), space O(1). The DP alternative fills reachable[i] by scanning every predecessor, which is
+O(n^2) time and O(n) space:
+def can_reach_end_dp(nums: list[int]) -&gt; bool:
+n = len(nums)
+if n &lt;= 1:
+return True
+reachable = [False] * n
+reachable[0] = True
+574</p></section><section id="page-575"><small>Page 575</small><p>Chapter 20. Greedy
+for i in range(n):
+if not reachable[i]:
+continue
+for step in range(1, nums[i] + 1):
+if i + step &lt; n:
+reachable[i + step] = True
+return reachable[n- 1]
+Approach Time Space What it stores
+DP over reachability O(n^2) O(n) One boolean per index
+Reach and extend O(n) O(1) A single frontier integer
+The insight that collapses the DP is that reachability is an interval, not an arbitrary set: if index j is reachable
+then so is every index below it, so the whole boolean array is compressible to its maximum. Say that sentence
+and the interviewer will take the greedy. The correctness argument is staying ahead again — the frontier after
+processing prefix i is the maximum over all strategies — which is why this section and the minimum-jumps
+proof share a skeleton.
+Interview probe. Your loop returns True at the end even though the final element was never checked against the
+frontier. Is that a bug? Strong answer. No. If any index exceeded the frontier the loop already returned False, so
+surviving the whole scan means every index including the last was reachable. The early True inside the loop is
+only an optimisation. Red flag. Candidate initialises furthest = nums[0] and then starts the loop at index 1,
+which breaks on a single-element array and on nums[0] == 0.
+</p><h3 id="two-templates-cover-most-greedy-interviews-903">Two templates cover most greedy interviews</h3><p>
+Before the problems, fix the two shapes in your head. Almost every greedy question asked at a large company
+is one of these, and recognising which one you are in is most of the work.
+Template A — sort by a key, then one scan with a running quantity.
+def greedy_scan(items: list[tuple[int, int]]) -&gt; int:
+items.sort(key=lambda item: item[1]) # the sort key IS the algorithm
+result = 0
+running= 0 # reach, end time, capacity, tank
+for item in items:
+if compatible(item, running): # the greedy choice
+result += 1
+running= update(running, item)
+return result
+Problems P2, P5, P6, P7, P8, P9, P10 and P12 are all Template A. What changes between them is one line: the
+sort key. When an interviewer says &quot;walk me through your approach&quot;, the sentence they are listening for is &quot;I
+sort by X, then scan maintaining Y&quot;.
+Template B — sort, then two pointers from both ends. Used when you are pairing a small thing with a large
+thing: P1 and P3 below share it exactly.
+def greedy_pair(values: list[int]) -&gt; int:
+values.sort()
+left, right= 0, len(values) - 1
+while left &lt;= right:
+... return 0
+# decide whether the small one joins the large one
+575</p></section><section id="page-576"><small>Page 576</small><p>Chapter 20. Greedy
+Optimisation problem
+Sorting by one key gives
+a natural order
+Local choice survives an
+exchange argument
+No such order exists
+Greedy scan in n log n Counterexample found
+Dynamic programming
+Figure 20.2 — Two templates cover most greedy interviews
+</p><h3 id="p1-assign-cookies-to-children-easy-904">P1. Assign cookies to children — Easy</h3><p>
+Pattern. Sorted two-pointer greedy
+Frequency. Common · phone screens at consumer internet and e-commerce companies
+Problem. Each child i has a greed factor greed[i]; each cookie j has size sizes[j]. A child is content if
+given one cookie of size at least their greed. Maximise the number of content children.
+Brute force. Try every assignment of cookies to children — factorial. A slightly better brute force tries all
+matchings via bipartite matching in O(n^3). Both are wrong answers here.
+Insight. The least greedy child should be satisfied by the smallest cookie that can satisfy them. Any cookie big
+enough for a hungrier child is also big enough for this one, so spending a bigger cookie here can be exchanged
+for the smaller one without loss.
+Solution.
+def assign_cookies(greed: list[int], sizes: list[int]) -&gt; int:
+greed.sort()
+sizes.sort()
+child = cookie = 0
+while child &lt; len(greed) and cookie &lt; len(sizes):
+if sizes[cookie] &gt;= greed[child]:
+child += 1
+cookie += 1
+return child
+Complexity. Time O(n log n + m log m), space O(1) beyond the sort. Sorting dominates.
+Edge cases. Empty children or empty cookies; every cookie too small; duplicates on both sides.
+576</p></section><section id="page-577"><small>Page 577</small><p>Chapter 20. Greedy
+Follow-ups.
+•
+•
+What if a child can be given two cookies that sum to their greed? The greedy breaks; that is a partition
+problem.
+Stream the cookies instead of holding them: use a heap of unsatisfied children.
+</p><h3 id="p2-maximum-units-on-a-truck-easy-905">P2. Maximum units on a truck — Easy</h3><p>
+Pattern. Sort by value density, fill
+Frequency. Common · logistics and cloud infrastructure teams
+Problem. box_types[i] = (count, units_per_box). The truck holds at most truck_size boxes. Maximise
+total units.
+Brute force. Enumerate how many boxes to take of each type — exponential in the number of types.
+Insight. Every box occupies exactly one slot, so slots are interchangeable and the only thing that differs is
+units per box. Fill slots with the densest boxes first. Exchange argument: if an optimal load contains a box of
+density d1 while a box of density d2 &gt; d1 is left behind, swap them; the total cannot decrease. This is the
+fractional-knapsack case where all item sizes are 1, so greedy is exactly optimal — unlike 0/1 knapsack, which
+is Chapter 19.
+Solution.
+def maximum_units(box_types: list[tuple[int, int]], truck_size: int) -&gt; int:
+box_types.sort(key=lambda box: -box[1])
+units = 0
+remaining= truck_size
+for count, units_per_box in box_types:
+if remaining== 0:
+break
+take = min(count, remaining)
+units += take * units_per_box
+remaining-= take
+return units
+Complexity. Time O(n log n), space O(1). The sort dominates; the scan is linear.
+Edge cases. truck_size of zero; truck larger than total boxes; a type with count zero.
+Follow-ups.
+•
+•
+Boxes with different sizes and a weight limit: now it is 0/1 knapsack, and greedy fails.
+Only the top k types matter: use a heap and stop early.
+</p><h3 id="p3-boats-to-save-people-medium-906">P3. Boats to save people — Medium</h3><p>
+Pattern. Sorted two-pointer greedy
+Frequency. Common · consumer internet, ride-hailing
+Problem. Each boat carries at most two people and at most limit total weight. Every person&#x27;s weight is at
+most limit. Minimise boats.
+Brute force. Search over pairings — exponential. Matching-based O(n^3) also works and is overkill.
+Insight. The heaviest person must ride. Pair them with the lightest person who fits; if even the lightest does
+not fit, they ride alone. Exchange argument: if an optimal solution pairs the heaviest with someone other than
+577</p></section><section id="page-578"><small>Page 578</small><p>Chapter 20. Greedy
+the lightest available, swapping in the lightest keeps that boat legal and frees a heavier person for elsewhere,
+so the boat count never rises. Same template as P1.
+Solution.
+def num_rescue_boats(people: list[int], limit: int) -&gt; int:
+people.sort()
+left, right= 0, len(people) - 1
+boats = 0
+while left &lt;= right:
+if people[left] + people[right] &lt;= limit:
+left += 1
+right-= 1
+boats += 1
+return boats
+Complexity. Time O(n log n), space O(1). If weights are bounded, counting sort gives O(n).
+Edge cases. One person; everyone at exactly limit; left == right on the last boat.
+Follow-ups.
+•
+•
+Three people per boat: greedy no longer holds, and the problem becomes bin packing, which is NP-hard.
+Minimise the number of boats over limit chosen by you: binary search on the answer over limit.
+</p><h3 id="p4-jump-game-feasibility-medium-907">P4. Jump game feasibility — Medium</h3><p>
+Pattern. Reach-and-extend greedy
+Frequency. Very common · everywhere
+Problem. nums[i] is the maximum forward jump from index i. Return whether index n - 1 is reachable
+from index 0.
+Brute force. DFS or DP over reachability: reach[i] true if some j &lt; i reaches it. That is O(n^2) time, O(n)
+space, and it is the answer a candidate gives before the insight lands.
+Insight. You never need to know how you got somewhere, only how far you can get. Track a single number,
+the furthest reachable index. Greedy choice: at every index within reach, extend the frontier maximally. If an
+index exceeds the frontier, no earlier index could reach it either, because the frontier is a maximum over all of
+them.
+Solution.
+def can_jump(nums: list[int]) -&gt; bool:
+reach = 0
+for i, step in enumerate(nums):
+if i &gt; reach:
+return False
+reach = max(reach, i + step)
+return True
+Complexity. Time O(n), space O(1). One pass, one scalar.
+Edge cases. Single element returns true; a zero at the last index is harmless; a zero anywhere else is only fatal
+if the frontier stops there.
+Follow-ups.
+•
+Jumping backwards as well: becomes BFS on a graph, not greedy.
+578</p></section><section id="page-579"><small>Page 579</small><p>Chapter 20. Greedy
+•
+Return the minimum number of jumps: P10.
+Interview probe. Your loop scans left to right. Why is one scalar enough — why do you not need the set of
+reachable indices? Strong answer. Reachability here is an interval. If index i is reachable then so is every index
+below it, because any jump can be shortened. So the reachable set is always [0, reach] and is fully described
+by its right endpoint. Red flag. Candidate says &quot;it just works&quot; or cannot explain why the reachable set is contigu‐
+ous.
+</p><h3 id="p5-two-city-interview-scheduling-medium-908">P5. Two-city interview scheduling — Medium</h3><p>
+Pattern. Sort by a difference
+Frequency. Common · large technology companies, especially in phone screens
+Problem. 2n candidates; flying candidate i to city A costs a_i, to city B costs b_i. Exactly n must go to
+each city. Minimise total cost.
+Brute force. Choose which n of 2n go to A: C(2n, n) subsets, astronomically many. A correct polynomial al‐
+ternative is min-cost flow, which is the wrong register for an interview.
+Insight. Send everyone to A for sum(a_i), then choose n people to refund-and-redirect to B at a delta of b_i
+- a_i. To minimise total cost, pick the n smallest deltas. Equivalently: sort by a_i - b_i ascending, first half
+to A, second half to B. Deriving the key is the whole problem — say the derivation out loud, because
+interviewers grade it.
+Solution.
+def two_city_scheduling(costs: list[tuple[int, int]]) -&gt; int:
+half = len(costs) // 2
+costs.sort(key=lambda pair: pair[0] - pair[1])
+to_a= sum(a for a, _
+in costs[:half])
+to_b= sum(b for
+_, b in costs[half:])
+return to_a + to_b
+Complexity. Time O(n log n), space O(1) if sorting in place. The sort dominates.
+Edge cases. Empty list; all deltas equal; negative costs are fine, the algebra is unchanged.
+Follow-ups.
+•
+•
+Three cities with fixed quotas: greedy on pairwise differences fails; this is an assignment problem.
+Unequal quotas k and 2n - k: same sort, different split point.
+</p><h3 id="p6-partition-labels-into-single-letter-blocks-medium-909">P6. Partition labels into single-letter blocks — Medium</h3><p>
+Pattern. Last-occurrence sweep
+Frequency. Very common · consumer internet, search, streaming
+Problem. Partition a string into as many parts as possible so that each letter appears in at most one part.
+Return the part sizes in order.
+Brute force. For each candidate cut point, verify no letter straddles it by scanning both sides: O(n^2).
+Insight. A part can close at index i only if i equals the maximum last-occurrence of every character seen so
+far. Precompute last occurrences in one pass, then sweep extending the current part&#x27;s mandatory end. Greedy
+choice: close the part at the earliest legal index, which maximises the number of parts.
+Solution.
+579</p></section><section id="page-580"><small>Page 580</small><p>Chapter 20. Greedy
+def partition_labels(s: str) -&gt; list[int]:
+last = {ch: i for i, ch in enumerate(s)}
+parts: list[int] = []
+start = end = 0
+for i, ch in enumerate(s):
+end = max(end, last[ch])
+if i == end:
+parts.append(end- start + 1)
+start = i + 1
+return parts
+Complexity. Time O(n), space O(k) for the alphabet, so O(1) for lowercase ASCII.
+Edge cases. Empty string returns an empty list; all-distinct characters give all parts of size 1; a single repeated
+character gives one part.
+Follow-ups.
+•
+•
+Return the parts themselves, not sizes: slice with the recorded starts.
+Minimum parts instead of maximum: trivially 1, which is a good sanity question to ask back.
+</p><h3 id="p7-gas-station-circular-tour-medium-910">P7. Gas station circular tour — Medium</h3><p>
+Pattern. Prefix-sum reset greedy
+Frequency. Very common · everywhere
+Problem. gas[i] is fuel at station i; cost[i] is fuel to travel from i to i + 1 circularly. Starting empty,
+return a starting index that lets you complete the circuit, or -1. The answer is unique when it exists.
+Brute force. Simulate from every start: O(n^2).
+Insight. Two facts. First, if sum(gas) &lt; sum(cost) no start works; otherwise one does. Second, if the tank
+goes negative somewhere between start and i, then no station in [start, i] can be the answer — every
+such station begins with a non-negative prefix and would run out no later. So discard the whole failing prefix
+and restart at i + 1. That discard argument is the answer the interviewer wants stated explicitly.
+Solution.
+def can_complete_circuit(gas: list[int], cost: list[int]) -&gt; int:
+if sum(gas) &lt; sum(cost):
+return -1
+start = 0
+tank = 0
+for i in range(len(gas)):
+tank += gas[i] - cost[i]
+if tank &lt; 0:
+start = i + 1
+tank = 0
+return start
+Complexity. Time O(n), space O(1). Two linear passes, one of them the sums.
+Edge cases. Single station where gas[0] &gt;= cost[0]; all deficits; totals exactly equal.
+Follow-ups.
+•
+•
+Return all valid starts: totals must be equal for more than one, and then only if every prefix ties.
+Prove uniqueness: any two valid starts would each need the other&#x27;s segment to be non-negative.
+580</p></section><section id="page-581"><small>Page 581</small><p>Chapter 20. Greedy
+Interview probe. You return start without re-simulating from it. How do you know the tour actually completes?
+Strong answer. The total is non-negative, so the suffix from start to the end has some surplus S &gt;= 0, and the
+discarded prefix has deficit -S. Running from start through the end never dips below zero by construction, and
+re-entering the prefix you carry surplus S, which exactly covers its deficit at every point because each discarded
+segment individually ends negative only at its final step. Red flag. Candidate adds a second verification loop &quot;to
+be safe&quot; without being able to say why it can never fail.
+</p><h3 id="p8-non-overlapping-intervals-to-remove-medium-911">P8. Non-overlapping intervals to remove — Medium</h3><p>
+Pattern. Earliest-finish-time greedy
+Frequency. Very common · everywhere
+Problem. Given intervals, remove the minimum number so the rest do not overlap. Touching endpoints do not
+count as overlap. Chapter 17 covers interval representation, sorting and merging mechanics; here the point is
+the greedy proof.
+Brute force. Try every subset and check pairwise disjointness: O(2^n · n).
+Insight. Minimising removals equals maximising kept intervals, which is activity selection. Greedy choice:
+always keep the compatible interval with the earliest finish time, because it leaves the most room. Exchange
+argument: take any optimal solution and let its first interval be X; the greedy&#x27;s first pick G finishes no later
+than X, so replacing X with G keeps the solution valid and the same size. Induct on the remainder.
+Solution.
+def erase_overlap_intervals(intervals: list[tuple[int, int]]) -&gt; int:
+if not intervals:
+return 0
+intervals.sort(key=lambda iv: iv[1])
+kept= 0
+current_end= float(&quot;-inf&quot;)
+for start, end in intervals:
+if start &gt;= current_end:
+kept += 1
+current_end= end
+return len(intervals) - kept
+Complexity. Time O(n log n), space O(1). Sorting dominates.
+Edge cases. Empty input; identical intervals; zero-length intervals; touching endpoints.
+Follow-ups.
+•
+•
+Weighted intervals: greedy fails outright, and it becomes DP with binary search.
+Minimum arrows to burst balloons: the same code with &gt; instead of &gt;= on the comparison.
+Interview probe. Why sort by end time rather than start time or by shortest interval? Strong answer. Earliest fin‐
+ish maximises the remaining free suffix, and the exchange argument closes because of that. Shortest-first has a
+two-line counterexample: a short interval in the middle can block two long disjoint ones. Start-time-first fails on
+one huge interval starting first. Red flag. Candidate sorts by length and cannot produce the counterexample when
+pushed.
+</p><h3 id="p9-minimum-meeting-rooms-or-railway-platforms-medium-912">P9. Minimum meeting rooms or railway platforms — Medium</h3><p>
+Pattern. Event sweep
+Frequency. Very common · everywhere, especially scheduling and infrastructure teams
+581</p></section><section id="page-582"><small>Page 582</small><p>Chapter 20. Greedy
+Problem. Given arrival and departure times, return the maximum number simultaneously present, which is
+the minimum number of platforms needed.
+Brute force. For each interval, count how many others overlap it: O(n^2).
+Insight. The answer is the maximum overlap count, and overlap only changes at endpoints. Split each interval
+into a +1 event and a -1 event, sort, and sweep. The greedy justification: at the instant of maximum overlap
+you provably need that many rooms, and the sweep never allocates more, so it is both a lower and an upper
+bound.
+Solution.
+def min_platforms(arrivals: list[int], departures: list[int]) -&gt; int:
+if not arrivals:
+return 0
+events: list[tuple[int, int]] = [(t, 1) for t in arrivals]
+events += [(t,
+-1) for t in departures]
+events.sort(key=lambda event: (event[0], -event[1]))
+current = best = 0
+for
+_, delta in events:
+current += delta
+best = max(best, current)
+return best
+Complexity. Time O(n log n), space O(n) for the event list.
+Edge cases. A departure at exactly another arrival&#x27;s time. The sort key (-delta) puts arrivals first, which is
+the railway-platform convention where a platform cannot be handed over instantly. For meeting rooms the
+usual convention is the opposite; ask which one applies.
+Follow-ups.
+•
+•
+Which meeting goes in which room: use a min-heap keyed on end time.
+Times are large but few distinct: bucket them, or use a difference array over the time axis.
+</p><h3 id="p10-minimum-number-of-jumps-medium-913">P10. Minimum number of jumps — Medium</h3><p>
+Pattern. Greedy window frontier
+Frequency. Very common · everywhere
+Problem. Same array as P4, guaranteed reachable. Return the minimum jumps to reach the last index.
+Brute force. DP: dp[i] = 1 + min(dp[j]) over all j that reach i. O(n^2) time, O(n) space. A BFS over in‐
+dices is the same cost. Interviewers accept this as a first answer and then ask for linear.
+Insight. This is BFS by levels where level k is a contiguous window of indices. Instead of a queue, track the
+current level&#x27;s right boundary current_end and the furthest index any element of this level reaches. When the
+scan hits current_end, one jump is consumed and the window advances.
+Solution.
+def min_jumps(nums: list[int]) -&gt; int:
+n = len(nums)
+if n &lt;= 1:
+return 0
+jumps= 0
+current_end= 0
+farthest = 0
+for i in range(n- 1):
+farthest = max(farthest, i + nums[i])
+582</p></section><section id="page-583"><small>Page 583</small><p>Chapter 20. Greedy
+if i == current_end:
+jumps += 1
+current_end= farthest
+if current_end &gt;= n- 1:
+break
+return jumps
+Complexity. Time O(n), space O(1), against the DP&#x27;s O(n^2) time and O(n) space.
+Edge cases. Length 0 or 1 returns 0; loop stops at n - 2 so arriving at the last index does not add a spurious
+jump.
+Follow-ups.
+•
+•
+Reconstruct the jump indices: record the argmax that set farthest.
+Costs per jump instead of unit cost: greedy dies, use Chapter 19&#x27;s DP with a monotonic deque.
+</p><h3 id="p11-reconstruct-a-queue-by-height-medium-914">P11. Reconstruct a queue by height — Medium</h3><p>
+Pattern. Sort descending, insert by index
+Frequency. Common · large technology companies, often as a follow-up round
+Problem. Each person is (height, k) where k is the number of people in front of them who are at least as
+tall. Rebuild any valid queue.
+Brute force. Permute and check: O(n! · n).
+Insight. Shorter people are invisible to taller people&#x27;s counts. So place the tallest first; once they are placed,
+inserting anyone shorter cannot disturb their k. Among equal heights, place the smaller k first. Then k is lit‐
+erally the insertion index. This is hard to derive cold in thirty minutes — memorise it.
+Solution.
+def reconstruct_queue(people: list[tuple[int, int]]) -&gt; list[tuple[int, int]]:
+people.sort(key=lambda person: (-person[0], person[1]))
+queue: list[tuple[int, int]] = []
+for person in people:
+queue.insert(person[1], person)
+return queue
+Complexity. Time O(n^2) because list insertion shifts elements; space O(n). A Fenwick tree over free slots
+gets O(n log n), but interviewers expect the insert version and accept it — say the O(n log n) variant exists
+rather than writing it.
+Edge cases. Empty input; all equal heights, which yields the identity order; a single person.
+Follow-ups.
+•
+Why does sorting ascending fail? Because a later taller insertion shifts earlier people and breaks their
+counts.
+•
+Verify a given queue in O(n log n) with a Fenwick tree.
+</p><h3 id="p12-candy-distribution-with-rating-constraints-hard-915">P12. Candy distribution with rating constraints — Hard</h3><p>
+Pattern. Two-pass local repair
+Frequency. Common · large technology companies
+583</p></section><section id="page-584"><small>Page 584</small><p>Chapter 20. Greedy
+Problem. Each child has a rating. Every child gets at least one candy, and a child with a strictly higher rating
+than an immediate neighbour gets more candies than that neighbour. Minimise the total.
+Brute force. Start everyone at 1 and repeatedly fix violations until stable: correct but O(n^2) in the worst
+case, on a strictly increasing ratings array.
+Insight. The constraint decomposes into two independent one-directional constraints. A left-to- right pass
+satisfies every &quot;greater than my left neighbour&quot; rule; a right-to-left pass satisfies the mirror rule; taking the
+maximum at each position satisfies both, and each value is the minimum that can satisfy the constraint that
+forced it, so the total is minimal.
+Solution.
+def candy(ratings: list[int]) -&gt; int:
+n = len(ratings)
+if n == 0:
+return 0
+candies = [1] * n
+for i in range(1, n):
+if ratings[i] &gt; ratings[i- 1]:
+candies[i] = candies[i- 1] + 1
+for i in range(n- 2,
+-1,
+-1):
+if ratings[i] &gt; ratings[i + 1]:
+candies[i] = max(candies[i], candies[i + 1] + 1)
+return sum(candies)
+Complexity. Time O(n), space O(n). There is an O(1)-space slope-counting version; it is error-prone under
+pressure and is not what most interviewers ask for.
+Edge cases. Empty and single arrays; all equal ratings gives n; strictly increasing gives the triangular number;
+the plateau case, where equal neighbours impose no constraint at all.
+Follow-ups.
+•
+•
+Circular row of children: the greedy breaks and you need a cycle argument.
+Prove the two passes are minimal: each candy value equals the longest monotone run ending at that index,
+which is a lower bound.
+</p><h3 id="p13-coin-change-with-a-canonical-system-then-without-medium-916">P13. Coin change with a canonical system, then without — Medium</h3><p>
+Pattern. Greedy that must be justified, else DP
+Frequency. Very common · everywhere
+Problem. Given coin denominations and an amount, return the fewest coins summing to the amount, or -1.
+Unlimited supply of each coin.
+Brute force. Recurse on every coin at every step: O(amount^n) without memoisation.
+Insight. For a canonical system — the coin sets of most real currencies, such as 1, 5, 10, 25 — taking the
+largest coin that fits at every step is optimal, because for those systems any optimal solution can be exchanged
+coin-by-coin into the greedy one. For an arbitrary set it is false, and the counterexample is small enough to
+produce at the whiteboard: coins 1, 3, 4 and amount 6. Greedy takes 4, then 1, then 1 — three coins. The
+optimum is 3 plus 3 — two coins. That single line is the reason the general problem is Chapter 19 DP.
+Solution.
+def greedy_coin_change(coins: list[int], amount: int) -&gt; int:
+&quot;&quot;&quot;Correct only for canonical systems such as 1, 5, 10, 25.&quot;&quot;&quot;
+584</p></section><section id="page-585"><small>Page 585</small><p>Chapter 20. Greedy
+remaining= amount
+used = 0
+for coin in sorted(coins, reverse=True):
+if remaining== 0:
+break
+used += remaining // coin
+remaining %= coin
+return used if remaining== 0 else -1
+def coin_change(coins: list[int], amount: int) -&gt; int:
+&quot;&quot;&quot;Always correct. Bottom-up tabulation.&quot;&quot;&quot;
+unreachable = amount + 1
+best = [0] + [unreachable] * amount
+for target in range(1, amount + 1):
+for coin in coins:
+if coin &lt;= target:
+best[target] = min(best[target], best[target- coin] + 1)
+return best[amount] if best[amount] &lt; unreachable else -1
+Complexity. Greedy: O(n log n). DP: time O(amount · n), space O(amount) — pseudo-polynomial, because
+it is linear in the numeric value of the amount, not in its bit length.
+Edge cases. Amount 0 returns 0; no coin of value 1 means -1 is genuinely reachable; a single huge coin.
+Follow-ups.
+•
+•
+How do you test whether a system is canonical? It is decidable by checking amounts up to the sum of the
+two largest coins. Name it in one sentence and move on; nobody asks you to implement it.
+Count the number of ways instead of the minimum: still DP, but with the loop order swapped.
+Interview probe. You wrote the greedy first. When is it safe to ship? Strong answer. Only when the denomina‐
+tions are fixed and known canonical, for example a vending machine with a hard-coded coin set. If denominations
+are input, greedy is a bug, and I would state the 1, 3, 4 counterexample in the code comment. Red flag. Can‐
+didate writes greedy for arbitrary coins and defends it with &quot;it works on the sample&quot;.
+585</p></section><section id="page-586"><small>Page 586</small><p>Chapter 20. Greedy
+</p><h3 id="the-thirteen-problems-at-a-glance-917">The thirteen problems at a glance</h3><p>
+Problem Greedy choice Sort key
+Assign cookies Smallest sufficient cookie to least greedy child Both arrays ascending
+Maximum units on a truck Fill slots with densest boxes Units per box, descending
+Boats to save people Pair heaviest with lightest that fits Weight ascending
+Jump game feasibility Extend the reach frontier maximally None
+Two-city scheduling Send the n cheapest deltas to city A a_i - b_i ascending
+Partition labels Close a part at the earliest legal index None, last-occurrence map
+Gas station tour Restart after any failing prefix None
+Non-overlapping intervals Keep the earliest finishing interval End time ascending
+Minimum platforms Count concurrent events at each instant Time, arrivals before departures
+Minimum jumps Advance to the furthest reach of the level None
+Queue reconstruction Place tallest first, insert at index k Height descending then k ascending
+Candy distribution Take the max of two directional passes None
+Coin change canonical Take the largest coin that fits Denomination descending
+</p><h3 id="questions-interviewers-ask-918">Questions interviewers ask</h3><p>
+Q. How do I decide between greedy and dynamic programming in the room?
+Try to break greedy first, with small adversarial inputs — three or four elements where the locally best choice
+is globally wrong. If you find a counterexample in two minutes, you have your answer and you have also
+earned credit for the rigour. If you cannot, look for the structural tell: greedy works when the remaining
+subproblem after a choice is the same problem on a strictly smaller input and no choice ever needs revisiting.
+DP is needed when a choice&#x27;s value depends on later choices, as in weighted intervals or arbitrary coin sets.
+When in doubt, state the DP, get it correct, then say &quot;if the denominations are canonical this collapses to a
+linear greedy&quot;.
+Q. How do I state an exchange argument in thirty seconds?
+Three sentences. &quot;Take any optimal solution OPT. If it differs from the greedy at the first position, swap in the
+greedy&#x27;s choice. The swap keeps the solution feasible and does not make it worse, so by induction the greedy is
+optimal.&quot; Then instantiate the middle sentence for the actual problem: for activity selection, &quot;the greedy
+interval finishes no later, so everything OPT kept afterwards is still compatible&quot;. That instantiation is the only
+part that varies.
+Q. Can I use a heap instead of sorting?
+Yes, and it is the same asymptotics. Prefer a heap when items arrive as a stream, when you only need the top
+k, or when the key changes as you go — assigning meeting rooms is the standard example. Prefer sorting
+when the whole input is available, because it reads more clearly and has better constants.
+Q. What if the greedy passes the examples but I cannot prove it?
+586</p></section><section id="page-587"><small>Page 587</small><p>Chapter 20. Greedy
+Say so out loud: &quot;I believe the exchange argument goes like this, but I have not closed it; I can also write the
+O(n^2) DP as a safety net&quot;. Interviewers reward calibration. What they penalise is confident hand-waving,
+which is why a candidate who says &quot;greedy always works for optimisation&quot; gets marked down even when the
+code passes.
+Q. Does the sort key ever have more than one component?
+Often. Queue reconstruction sorts by height descending then k ascending; the platform sweep sorts by time
+then event type. Tie-breaks are where these problems actually go wrong, so state your tie-break before you
+write the comparator and ask which convention the interviewer wants.
+Q. Which of these should I have memorised verbatim?
+Queue reconstruction, candy, and the minimum-jumps window. All three are short but hard to rederive under
+time pressure. The rest you can reconstruct from the sort key alone, provided you have internalised Template
+A.
+</p><h3 id="chapter-20-checklist-919">Chapter 20 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Say the sentence &quot;I sort by X, then scan maintaining Y&quot; — that is Template A and it covers eight of the
+thirteen problems here.
+Template B is sort plus two pointers from both ends: cookies and boats are the same code.
+Reach-and-extend with one scalar solves jump feasibility in O(n); the reachable set is an interval.
+The greedy window turns minimum jumps into level-order BFS without a queue, beating the O(n^2) DP.
+Discard a failing prefix whenever no element inside it could have been a better start: gas station.
+Earliest finish time is the interval greedy; Chapter 17 owns the mechanics, this chapter owns the proof.
+When a sort key is a difference like a_i - b_i, derive it from &quot;baseline plus swap delta&quot; out loud.
+Two directional passes plus a max repair any bidirectional local constraint, as in candy.
+Overlap questions are event sweeps; always ask the tie-break convention at a shared endpoint.
+Always attempt a small counterexample before committing to greedy; coins 1, 3, 4 and amount 6 is the
+reflex to keep loaded.
+Greedy that cannot be justified is a bug, not a shortcut — if the exchange argument does not close, write
+the DP from Chapter 19.
+587</p></section><footer><a href="../chapter-19-dynamic-programming/">← Previous chapter</a><a href="../chapter-21-bit-manipulation/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

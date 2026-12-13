@@ -1,0 +1,847 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 25. Governance, Security and Privacy</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 25. Governance, Security and Privacy</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=681">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#governance-is-an-engineering-problem-912">Governance is an engineering problem</a><a href="#metadata-and-ownership-as-the-foundation-913">Metadata and ownership as the foundation</a><a href="#classification-and-how-it-propagates-914">Classification and how it propagates</a><a href="#finding-sensitive-data-at-scale-915">Finding sensitive data at scale</a><a href="#access-control-models-and-why-roles-explode-916">Access control models and why roles explode</a><a href="#row-filters-column-masks-and-secure-views-917">Row filters, column masks and secure views</a><a href="#protecting-the-data-itself-918">Protecting the data itself</a><a href="#differential-privacy-and-k-anonymity-919">Differential privacy and k-anonymity</a><a href="#auditing-you-can-actually-answer-with-920">Auditing you can actually answer with</a><a href="#what-the-regulations-actually-force-you-to-build-921">What the regulations actually force you to build</a><a href="#erasure-against-an-immutable-append-only-lake-922">Erasure against an immutable append-only lake</a><a href="#the-parts-that-fail-an-interview-if-you-miss-them-923">The parts that fail an interview if you miss them</a><a href="#the-architecture-that-makes-a-30-day-sla-achievable-924">The architecture that makes a 30-day SLA achievable</a><a href="#retention-as-engineering-925">Retention as engineering</a><a href="#consent-and-purpose-limitation-inside-a-pipeline-926">Consent and purpose limitation inside a pipeline</a><a href="#cross-border-transfer-and-residency-927">Cross-border transfer and residency</a><a href="#sharing-without-copying-928">Sharing without copying</a><a href="#breach-response-from-the-platform-side-929">Breach response from the platform side</a><a href="#governance-operating-model-930">Governance operating model</a><a href="#governance-and-privacy-interview-questions-931">Governance and privacy interview questions</a><a href="#chapter-25-checklist-932">Chapter 25 checklist</a></nav></details></aside><article><section id="page-681"><small>Page 681</small><p>Chapter 25. Governance, Security and Privacy
+Chapter 25. Governance, Security and Privacy
+Governance questions appear late in a senior loop, usually from a hiring manager or a bar-raiser, and they
+separate engineers who have shipped a regulated platform from engineers who have only read about one. This
+part gives you the mechanics: ownership metadata, classification that propagates through a pipeline, tag-
+driven access control, row and column controls in a warehouse and a lakehouse catalogue, and the crypto‐
+graphic techniques that sit underneath. The graded skill is not reciting GDPR articles, it is designing controls
+that are enforced by the platform rather than by a wiki page, and being able to prove enforcement to an
+auditor. Every claim you make about a control should come with how it fails.
+</p><h3 id="governance-is-an-engineering-problem-912">Governance is an engineering problem</h3><p>
+A governance programme has exactly three testable properties. The right people can find and use the right
+data. The wrong people cannot. You can prove both, for any point in the past, without a manual investigation.
+Everything else — councils, charters, maturity models — is scaffolding around those three sentences.
+Framing it this way changes what you build. &quot;Prove both&quot; means access decisions must be derived from
+machine-readable state (tags, entitlements, group membership) and logged, not granted by ticket and re‐
+membered by a person. &quot;The right people can use the right data&quot; means over-restriction is a failure mode with
+a real cost: when the sanctioned path takes six weeks, engineers copy a CSV to a laptop and you have lost the
+control entirely. The most common governance failure in large companies is not a breach, it is a shadow copy
+created by someone routing around a slow approval.
+The design principle that follows: make the governed path the fastest path. Self-serve access request with
+automated approval for internal-tier data, sub-minute grant propagation, and pre-masked views that anyone
+can query without asking. Reserve human review for restricted data only.
+Interview probe. Your company blocks all access to a PII table by default and requires VP approval. Six months
+later, an audit finds nine unmanaged copies of that data in team-owned buckets. What went wrong and what do
+you build? Strong answer. The control was too coarse, so the cost of compliance exceeded the cost of evasion.
+Fix it by offering a masked or tokenised view of the same table with self-serve access, keeping VP approval only
+for raw identifiers, and adding continuous discovery scans plus lineage-based detection so a new copy of a
+restricted column is flagged within a day. Controls must be paired with a sanctioned alternative. Red flag. Can‐
+didate proposes stricter policy and mandatory training, with no change to the developer experience and no
+detection mechanism.
+</p><h3 id="metadata-and-ownership-as-the-foundation-913">Metadata and ownership as the foundation</h3><p>
+Three kinds of metadata do different jobs, and interviewers listen for whether you distinguish them.
+•
+•
+•
+Technical metadata: schema, types, partitioning, file layout, physical location, lineage edges. Emitted by
+the platform, never hand-maintained.
+Business metadata: what the dataset means, the definition of active_customer, the classification tag, the
+certified-versus-experimental status. Human-authored, reviewed.
+Operational metadata: freshness, row counts, last successful run, SLA, cost per query, who queried it in
+the last 90 days. Machine-generated and the input to lifecycle decisions.
+681</p></section><section id="page-682"><small>Page 682</small><p>Chapter 25. Governance, Security and Privacy
+Roles are similarly distinct, and conflating them is a common failure. The owner is the accountable person or
+team — usually the team that runs the producing pipeline — who approves access, signs off on schema change
+and answers when the data is wrong. The steward is accountable for meaning and quality rules: definitions,
+classification, acceptable values. The custodian operates the storage and controls: the platform team that runs
+the warehouse, keys and backups. One dataset, three named parties, and none of them may be a distribution
+list nobody reads.
+An unowned dataset is ungovernable in a precise sense: there is nobody who can legitimately approve an
+access request, nobody who can be asked whether a column is PII, and nobody to notify before a breaking
+change. So make ownership a hard gate. In practice: the table cannot be created in production unless the
+deployment carries an owner and steward in the resource definition, resolvable against the HR directory; an
+orphan check runs nightly against terminations and reassignments and pages the parent org when an owner
+leaves. Ownership decay is the real problem — the field is set once and rots.
+</p><h3 id="classification-and-how-it-propagates-914">Classification and how it propagates</h3><p>
+Use four tiers. More tiers sound thorough and produce inconsistent tagging.
+Tier Definition Typical handling
+Public Already disclosed externally No access control beyond authentication
+Internal Default for business data with no personal or secret
+content
+All employees, audit logged
+Confiden‐
+tial
+Personal data, contract terms, unreleased financials Named groups, purpose recorded, masked by default
+Restricted Direct identifiers, credentials, payment data, health
+Explicit grant, time-boxed, tokenised or key-protected at
+data
+rest
+Within confidential and restricted you need sub-categories, because law and contracts treat them differently.
+PII is anything that identifies a person directly or in combination — email, phone, device ID, precise location,
+IP address in most European interpretations. Sensitive personal data is the special category set: health, bio‐
+metrics, genetics, race, religion, political opinion, sexual orientation, trade union membership, and in several
+jurisdictions precise geolocation. PCI covers cardholder data, where the primary account number drives scope
+and the CVV must never be stored post-authorisation. PHI is health data tied to an identifier under HIPAA,
+with its own eighteen identifier list. Tag columns with the category, not just the tier, because the downstream
+rule differs: PCI drives network segmentation and scope reduction, PHI drives the business associate
+agreement, sensitive personal data drives explicit consent.
+The propagation rule is the point interviewers test. A derived table inherits the classification of its most
+sensitive input unless it is provably anonymised. &quot;Provably&quot; means an argued and reviewed transformation
+— aggregation above a k threshold, tokenisation with the key held elsewhere, coarsening a timestamp to a
+month — not &quot;we dropped the email column&quot;. If fct_sessions joins on user_id and you drop the column
+but keep device_id and postcode and birth_date, you have re-identifiable data with a lower tag, which is
+worse than the original because the controls came off.
+Implement inheritance in the pipeline, not by hand. Column-level lineage plus a propagation job that
+recomputes tags after every deploy, defaulting to inherit-maximum and requiring an explicit, expiring
+downgrade attestation signed by the steward to break the chain. Report the downgrade count as a metric; if it
+grows monthly, your anonymisation review is a rubber stamp.
+682</p></section><section id="page-683"><small>Page 683</small><p>Chapter 25. Governance, Security and Privacy
+</p><h3 id="finding-sensitive-data-at-scale-915">Finding sensitive data at scale</h3><p>
+Discovery has four techniques and you should describe them as a cascade, cheapest first.
+•
+•
+•
+•
+Column-name heuristics: regex on names and comments ( .*email.*, ssn, dob, card_num). Near-zero
+cost, high recall on well-named schemas, useless against attr_17 or a JSON blob.
+Pattern matching on values: regexes with validators — Luhn for card numbers, checksum for national
+IDs, RFC-ish email shape. Cheap, but raw regex for a nine-digit number matches order IDs, so always pair a
+pattern with a validator and a minimum match rate.
+Dictionary matching: known first names, cities, ISO country lists. Catches free-text name columns that no
+regex will.
+Sampled classifier: sample a few thousand rows per column, featurise (character class distribution,
+entropy, token length, dictionary hit rate) and score with a small trained model. Handles the messy cases
+and gives you a confidence to threshold on. Managed equivalents — AWS Macie, Google Cloud DLP / Sens‐
+itive Data Protection, Azure Purview, Snowflake and Databricks classification — are usually the right buy,
+but they price per gigabyte scanned, so scan samples and partitions, not the full lake.
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class ColumnVerdict:
+table: str
+column: str
+category: str confidence: float
+sampled_rows: int
+# &quot;email&quot; | &quot;card_pan&quot; | &quot;none&quot;
+def classify(table: str, column: str, sample: list[str | None]) -&gt; ColumnVerdict:
+values = [v for v in sample if v]
+if not values:
+return ColumnVerdict(table, column, &quot;none&quot;, 0.0, 0)
+email_hits= sum(1 for v in values if &quot;@&quot; in v and &quot;.&quot; in v.split(&quot;@&quot;)[-1])
+pan_hits= sum(1 for v in values if _luhn_ok(v))
+# Require a dominant match rate: a handful of hits in a free-text
+# column is noise, not a classification.
+for category, hits in ((&quot;email&quot;, email_hits), (&quot;card_pan&quot;, pan_hits)):
+rate = hits / len(values)
+if rate &gt;= 0.80:
+return ColumnVerdict(table, column, category, rate, len(values))
+return ColumnVerdict(table, column, &quot;none&quot;, 0.0, len(values))
+Discovery must be continuous. A one-time audit is stale the first time someone adds a column, lands a new
+JSON field, or a producer starts putting an email into a notes free-text field. Run the cheap scanners on every
+schema change event from the catalogue, run sampled classification weekly on changed partitions, and treat a
+new high-confidence finding on an untagged column as an incident with an SLA, not a backlog item.
+683</p></section><section id="page-684"><small>Page 684</small><p>Chapter 25. Governance, Security and Privacy
+</p><h3 id="access-control-models-and-why-roles-explode-916">Access control models and why roles explode</h3><p>
+Model Decision input Strength Where it breaks
+Discretionary
+(DAC)
+Object owner grants directly Trivial to start No central view, grants outlive people
+Role-based
+(RBAC)
+User&#x27;s role membership Auditable, maps to org Role explosion at region times depart‐
+ment times sensitivity
+Attribute-based
+(ABAC)
+User, resource and context
+attributes
+Scales without new roles Hard to reason about &quot;who can see X&quot;
+Policy-based
+(PBAC)
+Externalised policy engine
+over attributes
+Versioned, testable, uniform
+across engines
+New runtime dependency and latency in
+the query path
+The honest story: everybody starts with RBAC and it works until the cross-product bites. Three sensitivity
+levels times twelve markets times eight functions times read/write is over five hundred roles, each needing a
+lifecycle. Teams then move to tags plus attributes: stop granting on table names, grant on classification tag
+plus purpose plus user attributes. A single policy statement replaces hundreds of roles, and a newly created
+table with the right tags is governed the moment it exists, which is the property that matters most — default-
+deny that also default-works.
+# Policy grants by classification and purpose, never by table name.
+policy: analyst_read_confidential
+effect: allow
+action: [SELECT]
+resource:
+tag.classification: [internal, confidential]
+tag.data_domain: [sales, marketing]
+subject:
+attribute.department: [analytics, growth]
+attribute.training.privacy_2026: &quot;completed&quot;
+attribute.residency: [EU]
+condition:
+purpose: [&quot;marketing_analytics&quot;] resource.tag.residency: [EU] column_mask: mask_by_tag # asserted per session, logged
+# EU staff, EU data only
+# PII columns masked unless purpose is elevated
+expires: 2027-01-31
+Purpose is the piece candidates forget. GDPR purpose limitation and most internal policies bind access to a
+reason, so the session asserts a purpose, the policy checks it, and the audit log records it. Without purpose you
+cannot answer &quot;was this marketing team allowed to use payment data for churn modelling&quot;.
+684</p></section><section id="page-685"><small>Page 685</small><p>Chapter 25. Governance, Security and Privacy
+Analyst submits SQL
+Query engine intercepts
+Catalog lookup: table
+and column tags
+Identity provider:
+groups and attributes
+Session purpose
+assertion
+Policy decision point
+Allow with row filter
+and column mask Deny with reason code
+Rewritten plan executes Audit log: who what
+purpose masked columns
+Figure 25.1 — Access control models and why roles explode
+Interview probe. You have 400 roles in Snowflake and a new market launches every quarter. How do you stop the
+growth without a big-bang migration? Strong answer. Freeze new object-level roles. Tag every table and column
+with classification, domain and residency, attach masking and row access policies to the tags so new objects are
+covered on creation, and introduce a small set of attribute-driven functional roles whose entitlements are
+computed from directory attributes. Migrate the top twenty objects by query volume first, run old and new grants
+in parallel with a diff of effective access, and only then revoke legacy roles. Red flag. Candidate proposes one su‐
+per-role for analysts &quot;with masking on top&quot;, which makes the mask the only control and fails open the moment a
+column is untagged.
+</p><h3 id="row-filters-column-masks-and-secure-views-917">Row filters, column masks and secure views</h3><p>
+Three mechanisms, applied in this order of preference.
+Row-level security. Native row access policies in the warehouse, or a secure view whose predicate joins an
+entitlement table. Native policies are better because they cannot be bypassed by querying the base table, and
+they apply to every engine hitting that object.
+-- Snowflake: entitlement-driven row access, attached once, applies everywhere.
+CREATE OR REPLACE ROW ACCESS POLICY governance.policies.rap_market
+AS (row_market STRING) RETURNS BOOLEAN -&gt;
+EXISTS (
+SELECT 1
+685</p></section><section id="page-686"><small>Page 686</small><p>Chapter 25. Governance, Security and Privacy
+FROM governance.entitlements.role_market_grant g
+WHERE g.role_name= CURRENT_ROLE()
+AND g.market_code= row_market
+AND g.valid_to &gt; CURRENT_TIMESTAMP()
+);
+ALTER TABLE sales.public.fct_orders
+ADD ROW ACCESS POLICY governance.policies.rap_market ON (market_code);
+-- Column masking driven by the tag, not the column name.
+CREATE OR REPLACE MASKING POLICY governance.policies.mask_email
+AS (val STRING) RETURNS STRING -&gt;
+CASE
+WHEN IS_ROLE_IN_SESSION(&#x27;PII_READER&#x27;) THEN val
+WHEN IS_ROLE_IN_SESSION(&#x27;PII_PARTIAL&#x27;) THEN REGEXP_REPLACE(val, &#x27;^[^@]+&#x27;, &#x27;***&#x27;)
+ELSE SHA2(val || GETVARIABLE(&#x27;EMAIL_MASK_SALT&#x27;), 256) -- stable for joins, not readable
+END;
+-- Attach to the tag: every column tagged pii_email inherits the mask on creation.
+ALTER TAG governance.tags.pii_class
+SET MASKING POLICY governance.policies.mask_email;
+The lakehouse catalogue equivalent, where the filter and mask are UDFs registered in the metastore and
+enforced for every engine that respects it:
+-- Unity Catalog
+CREATE OR REPLACE FUNCTION governance.mask_phone(phone STRING)
+RETURN CASE
+WHEN is_account_group_member(&#x27;pii_reader&#x27;) THEN phone
+ELSE CONCAT(&#x27;+XX-XXX-&#x27;, RIGHT(phone, 3))
+END;
+CREATE OR REPLACE FUNCTION governance.orders_market_filter(market_code STRING)
+RETURN is_account_group_member(&#x27;global_analyst&#x27;)
+OR is_account_group_member(CONCAT(&#x27;market_&#x27;, LOWER(market_code)));
+ALTER TABLE main.sales.fct_orders
+SET ROW FILTER governance.orders_market_filter ON (market_code);
+ALTER TABLE main.crm.dim_customer
+ALTER COLUMN phone SET MASK governance.mask_phone;
+For open engines over Iceberg, the same shape lands as Apache Ranger or an Open Policy Agent plugin in
+Trino: the coordinator asks the policy engine per column and rewrites the plan. Note the operational cost — a
+policy decision per column per query needs caching, and a policy engine outage must fail closed, which is an
+availability decision you should say out loud.
+Masking at query time versus tokenising at write time is the distinction to nail. Masking leaves the real
+value in storage and relies on every access path honouring the policy: a backup restore, an external table over
+the raw files, or a stolen credential with the wrong role all see plaintext. Tokenisation replaces the value at
+ingest, so storage never holds the secret and the blast radius of a warehouse compromise is tokens. Masking is
+cheap and reversible in policy; tokenisation is a real system with a vault, latency and a failure mode where the
+vault is down and your pipeline stalls. Use tokenisation for restricted identifiers crossing into analytics,
+masking for confidential data inside an already-controlled perimeter.
+686</p></section><section id="page-687"><small>Page 687</small><p>Chapter 25. Governance, Security and Privacy
+Source event with raw
+PAN
+Tokenisation service
+Warehouse stores token
+only
+Analyst query
+Masking policy on token
+column
+Detokenise only for PCI
+role
+Token vault holds
+mapping
+Figure 25.2 — Row filters, column masks and secure views
+</p><h3 id="protecting-the-data-itself-918">Protecting the data itself</h3><p>
+Encryption in transit is TLS 1.3 everywhere, including internal hops that people skip: broker-to-broker
+replication, executor shuffle, JDBC from the BI tool, and cross-VPC traffic that &quot;never leaves our network&quot;.
+Mutual TLS or SPIFFE identities for service-to-service is the senior answer, because network position is not
+identity.
+Encryption at rest is table stakes and provider-managed keys give you very little beyond a compliance
+checkbox: the provider can decrypt, and any principal with read permission still reads plaintext. Customer-
+managed keys buy you a revocation lever and key-level audit; envelope encryption is how it actually works
+— a data encryption key encrypts the object, the key management service key encrypts the DEK, and the
+wrapped DEK travels with the data, so rotating the KMS key rewraps DEKs rather than rewriting petabytes.
+Rotation therefore has two meanings: cheap KMS key rotation, and expensive DEK rotation that requires re-
+encrypting data. Say which one you mean.
+687</p></section><section id="page-688"><small>Page 688</small><p>Chapter 25. Governance, Security and Privacy
+What encryption at rest protects against: stolen disks, decommissioned hardware, a bucket copied out by
+someone with storage-layer access, and crypto-shredding by destroying keys. What it does not protect against:
+a legitimate query, a compromised credential, an over-broad IAM policy, or an engineer with warehouse
+access. Almost every real breach is an authorisation failure, not a cryptographic one.
+Technique Revers‐
+ible
+Preserves joins Format
+kept
+Main cost Use when
+Encryption at rest
+with CMK
+Yes, with
+key
+Yes, transparent Yes Near zero Baseline for all storage
+Dynamic masking Policy-
+only
+Depends on mask Usually Cheap, per-query Confidential data, controlled
+perimeter
+Tokenisation with
+vault
+Yes, via
+vault
+Yes, deterministic
+tokens
+Configur‐
+able
+Vault availability and
+latency
+PCI, restricted identifiers in
+analytics
+Format-preserving
+encryption
+Yes, with
+key
+Yes, deterministic Yes Weaker on small do‐
+mains
+Legacy schemas that need a
+16-digit field
+Deterministic encryp‐
+tion
+Yes Yes No Leaks equality and
+frequency
+Join keys where correlation is
+acceptable
+Randomised encryp‐
+tion
+Yes No No Kills joins and filters Payload columns nobody
+filters on
+Salted hash with pep‐
+per
+No Only within one
+salt
+No Salt management Pseudonymous IDs across a
+domain
+Aggregation above k No No No Utility loss Published or widely shared
+metrics
+Two traps. First, deterministic anything — deterministic encryption, FPE, unsalted hashing — preserves
+equality, which is exactly why it is useful for joins and exactly why it leaks. Frequency analysis over a
+deterministic column recovers the distribution, and for a low-cardinality field like country or gender it recovers
+the values outright. Second, an unsalted SHA-256 of an email address is not anonymisation. The input
+space is enumerable; anyone with a marketing list can rainbow-table the whole thing in minutes. Regulators
+treat it as personal data. Salted-and-peppered with a secret held in a KMS, per-domain, is pseudonymisation:
+still personal data, still in scope for deletion, but a meaningful control.
+That is the distinction to state cleanly. Pseudonymisation replaces identifiers with surrogates while a re-iden‐
+tification key exists somewhere; the data remains personal data and remains subject to access requests and de‐
+letion. Anonymisation means re-identification is not reasonably possible by anyone, including via linkage with
+other datasets you or a third party hold, and only then does the data leave regulatory scope. Almost everything
+a data engineer builds is pseudonymisation, and claiming otherwise in an interview is a fast way to lose cred‐
+ibility.
+</p><h3 id="differential-privacy-and-k-anonymity-919">Differential privacy and k-anonymity</h3><p>
+k-anonymity guarantees that every combination of quasi-identifiers — postcode, birth date, gender — appears
+at least k times, achieved by generalising (year instead of date, region instead of postcode) or suppressing rare
+rows. It is intuitive and easy to enforce as a release check. Its weaknesses are named: homogeneity attacks
+when all k rows share the sensitive value, which l-diversity patches, and skew attacks, which t-closeness
+patches. All of them collapse under linkage with an external dataset.
+688</p></section><section id="page-689"><small>Page 689</small><p>Chapter 25. Governance, Security and Privacy
+Differential privacy makes a different promise: the output distribution changes by at most a factor of e^ε
+whether or not any single individual is in the input, so an attacker learns almost nothing about any individual
+regardless of side knowledge. You get it by adding calibrated Laplace or Gaussian noise to aggregates and
+tracking a privacy budget — every query spends ε, and the budget is finite because repeated noisy queries
+average out. That budget is the operational headache: an analytics surface where the tenth query returns
+&quot;budget exhausted&quot; is unusable for exploration.
+Practical guidance: use k-anonymity plus suppression for internal reporting on cohorts and for data shared
+under contract; use differential privacy for externally published statistics, telemetry collected at scale, and ML
+training where members are sensitive. With ε around 1 and small counts, the noise can exceed the signal, so it
+is inappropriate for operational reporting where an individual row matters — you cannot bill a customer from
+a differentially private ledger.
+Interview probe. Marketing wants a shareable cohort table with postcode, age and churn flag. What do you ship?
+Strong answer. Generalise postcode to district and age to five-year bands, enforce k of at least 20 with suppres‐
+sion of small cells, and check l-diversity on the churn flag so no cohort is 100 percent churned. Ship it as a view
+with a release check in CI that fails the build if any cell falls below k, and record the transformation as the
+anonymisation attestation that justifies the downgraded classification tag. Red flag. Candidate hashes the post‐
+code and calls the result anonymous.
+</p><h3 id="auditing-you-can-actually-answer-with-920">Auditing you can actually answer with</h3><p>
+Log four things, structured, at the point of enforcement: authentication events with source and method; every
+access decision including denials, with subject, resource, columns touched, purpose, policy version and
+decision reason; every grant, revoke, tag change and policy change with the actor and approval ticket; and
+every export, share or bulk download. Denials matter as much as allows — they are how you detect probing,
+and how you prove a control fired.
+Keep audit logs outside the account they describe, in append-only storage with object lock, so someone with
+warehouse admin cannot rewrite the evidence of what they did. Warehouse-native views such as SNOW‐
+FLAKE.ACCOUNT_USAGE.ACCESS_HISTORY or Unity Catalog system tables are the source, but they have short
+native retention and live in the audited system, so stream them out. Typical retention is one year hot and
+searchable, seven years cold for financial and payment scope; column-level access history plus lineage is what
+lets you answer &quot;which humans could have seen this customer&#x27;s data&quot; rather than &quot;which tables exist&quot;.
+The difference between an afternoon and a fortnight is whether those logs are queryable joined to identity and
+classification. Build three standing queries and keep them tested: every access to restricted data in a window
+with purpose; every effective grant path for a named person on a named table, expanded through group
+nesting; and every policy or tag change with its approver. If those three run in under a minute against a year of
+history, the audit is an afternoon.
+Interview probe. An auditor asks which employees could read customer bank account numbers on 14 March.
+How do you answer, and how do you prove nobody actually did? Strong answer. Two separate artefacts. Effect‐
+ive access is reconstructed from versioned policy, tag and group-membership snapshots as of that date, expan‐
+ded through nested groups — which requires that entitlement state is stored as history, not current state. Actual
+access comes from column-level access history filtered to columns tagged with the account-number class, in‐
+cluding denials, cross-checked against export and share events. If entitlements are only stored as current state,
+say so and fix it by snapshotting daily. Red flag. Candidate offers only the current grant list, or claims query logs
+alone prove who could have accessed the data.
+689</p></section><section id="page-690"><small>Page 690</small><p>Chapter 25. Governance, Security and Privacy
+</p><h3 id="what-the-regulations-actually-force-you-to-build-921">What the regulations actually force you to build</h3><p>
+Interviewers do not want legal recitation. They want you to translate a regulation into a platform capability
+and a line in a backlog. Learn the mapping, not the statute.
+Regula‐
+tion
+Core obligation you cannot dodge Platform capability it forces
+GDPR Lawful basis, purpose limitation, data minimisation,
+storage limitation, access, erasure, portability, 72-
+hour breach notification, transfer restrictions
+Subject-to-record index, purpose tags enforced at query
+time, per-dataset retention with automatic expiry, an export
+path, a deletion service, regional isolation
+CCPA /
+CPRA
+Opt-out of sale and sharing, right to know and delete,
+correction, limits on sensitive personal information,
+12-month lookback
+A consent/opt-out signal that travels with the row, a &quot;sensit‐
+ive PI&quot; class with narrower use, a delete pipeline that also
+covers ad partners
+HIPAA Protected health information, minimum necessary,
+business associate agreements, audit controls
+Attribute-level masking, per-role minimum-necessary views,
+immutable access logs kept 6 years, de-identification job
+that meets Safe Harbor or expert determination
+PCI DSS Cardholder data must not land where it is not
+needed; strong crypto; scope reduction
+Tokenisation at the edge so the lake never stores a PAN; a
+hard-partitioned cardholder environment; quarterly evidence
+of key rotation
+SOX Financial reporting figures must be reproducible and
+change-controlled
+Immutable pipeline versioning, four-eyes deploy on financial
+models, lineage from the 10-Q number back to source, no
+manual overwrites
+BCBS
+239
+Risk data must be accurate, complete, timely and
+aggregatable across the group
+Golden-source registry, reconciliation controls with signed-
+off tolerances, freshness SLOs on risk marts, documented
+aggregation logic
+Three GDPR articles cause almost all the engineering pain. Storage limitation kills &quot;keep everything forever&quot;
+and forces retention automation. Purpose limitation means the lawful basis you collected under constrains
+which pipeline may read the column, which is a policy engine problem, not a documentation problem. Eras‐
+ure collides head-on with immutable object storage, and is the question you will be asked.
+Two secondary ones matter operationally. Portability means you need a machine-readable export of a subject&#x27;s
+data in a common format, which is the same subject-to-record index the deletion service uses; build once, use
+twice. The 72-hour breach notification clock is a detection-and-scoping requirement: you cannot notify what
+you cannot scope, so access logs and lineage are compliance infrastructure, not nice-to-haves.
+</p><h3 id="erasure-against-an-immutable-append-only-lake-922">Erasure against an immutable append-only lake</h3><p>
+State the problem sharply before solving it: object storage is immutable, table formats are append-plus-
+metadata, and a single subject&#x27;s rows are smeared across thousands of Parquet files written over years.
+Deleting one person means rewriting files that contain 99.99 percent unrelated data.
+There are four techniques, and a good answer combines them rather than picking one.
+Physical deletion via the table format. DELETE FROM ... WHERE subject_key IN (...) on Iceberg v3 or
+Delta 3.x writes deletion vectors first — cheap, metadata-scale, and immediately correct for readers. But a
+deletion vector is a pointer to rows still present in the data file. Erasure is only real after compaction rewrites
+those files and the old snapshots are expired. So the job is two-phase: logical delete now, physical rewrite and
+snapshot expiry before the SLA closes.
+690</p></section><section id="page-691"><small>Page 691</small><p>Chapter 25. Governance, Security and Privacy
+Batching. Rewriting a 5 TB table for one request is absurd. Queue requests and flush on whichever comes
+first: a weekly cadence, or a threshold like 10,000 pending subjects. With batching, one rewrite pass amortises
+across the batch and the marginal cost per subject falls by three or four orders of magnitude. Choose the
+cadence so the worst-case queue wait plus rewrite time plus verification still fits inside 30 days; a 7-day
+cadence leaves comfortable slack against a 30-day statutory clock.
+Crypto-shredding. Encrypt each subject&#x27;s sensitive attributes with a per-subject data encryption key held in a
+KMS or a key vault table. To erase, destroy the key. The ciphertext stays in every file, snapshot and backup,
+and becomes unrecoverable. This is the only technique that reaches immutable backups and vendor archives
+without touching them. The costs are real: a KMS lookup per subject on the read path unless you cache
+decrypted keys per partition, and a hard dependency on key-store durability — lose the key store and you
+have shredded everyone. Most teams use envelope encryption with a per-subject DEK wrapped by a per-region
+KEK, and cache unwrapped DEKs in the executor for the life of a task.
+Pseudonymisation at ingestion. The cheapest erasure is the one you never have to perform. Replace the
+direct identifier with an opaque subject_key at the edge, keep the mapping in one small, heavily controlled
+identity vault, and let the lake hold only the pseudonym. Erasure then deletes one row from the vault plus the
+small set of tables that genuinely need re-identification. Be honest in the interview: under GDPR pseud‐
+onymised data is still personal data as long as the mapping exists, so this shrinks the blast radius, it does not
+remove the obligation.
+Technique Latency to compli‐
+ance
+Cost driver Reaches
+backups
+Main risk
+Table-format DELETE plus
+compaction
+Hours to days per
+batch
+Bytes rewritten No Snapshot and time-travel
+history
+Batched deletion campaign Cadence plus re‐
+write
+Amortised rewrite No Queue wait eats the SLA
+Crypto-shred per-subject key Seconds Read-path KMS
+calls
+Yes Key-store durability, cached
+plaintext
+Pseudonymisation at ingestion Minutes Identity vault
+throughput
+Partially Re-identification via quasi-
+identifiers
+</p><h3 id="the-parts-that-fail-an-interview-if-you-miss-them-923">The parts that fail an interview if you miss them</h3><p>
+Backups and snapshots. A nightly warehouse snapshot retained 90 days contains the rows you just deleted.
+The defensible position is documented: backups are write-once, restore-only, aged out on a fixed schedule, and
+any restore triggers automatic replay of the deletion ledger against the restored data. Crypto-shredding
+sidesteps this entirely.
+Time travel. Iceberg snapshot retention and Delta delta.deletedFileRetentionDuration keep old files alive
+so VERSION AS OF works. If your retention is 30 days and your erasure SLA is 30 days, you will miss. Set
+history retention on personal-data tables to something shorter than the SLA — 7 days is common — and
+expire snapshots as part of the deletion job.
+Downstream copies. Extracts to BI extracts, feature stores, ML training sets, Elasticsearch or OpenSearch
+indexes, Redis caches, CSVs a analyst dropped in a bucket. Lineage plus a catalog flag for &quot;contains personal
+data&quot; is what turns the deletion plan from guesswork into a generated task list. Untracked copies are the
+reason erasure programmes fail audits.
+Third-party processors. Every vendor with a copy needs a delete API call and a recorded response. Treat them
+as a node in the same plan with the same attestation.
+691</p></section><section id="page-692"><small>Page 692</small><p>Chapter 25. Governance, Security and Privacy
+Models. A model trained on a subject&#x27;s data is generally not considered personal data if it cannot regurgitate
+the individual, but memorising models and embedding stores keyed by subject are. Delete embeddings;
+schedule retraining rather than blocking on it.
+</p><h3 id="the-architecture-that-makes-a-30-day-sla-achievable-924">The architecture that makes a 30-day SLA achievable</h3><p>
+Erasure request from the
+subject portal
+Request ledger with SLA
+clock
+Identity resolution to a
+subject
+_
+key set
+Deletion plan generated
+from catalog and lineage
+Batch queue flushed
+weekly or at 10k
+subjects
+Iceberg MERGE or DELETE
+on tagged tables
+Operational stores
+search indexes and
+caches
+Compact rewrite and
+expire snapshots
+Crypto shred of per-
+subject DEK in KMS
+Third-party processor
+delete APIs
+Per-table attestation
+record
+Close request and emit
+audit evidence
+Figure 25.3 — The architecture that makes a 30-day SLA achievable
+The load-bearing pieces are the ledger with a per-request clock, the plan generated from the catalog rather
+than hand-maintained, and the attestation per table per request. Attestation is what you show an auditor;
+without it you have a script, not a control.
+692</p></section><section id="page-693"><small>Page 693</small><p>Chapter 25. Governance, Security and Privacy
+-- Batched erasure against an Iceberg table, driven by the pending request ledger.
+MERGE INTO analytics.order_events AS t
+USING governance.erasure_batch_20260901 AS d
+ON t.subject_key= d.subject_key
+WHEN MATCHED THEN DELETE;
+-- Physically rewrite only the files the delete touched, then drop history
+-- so time travel cannot resurrect the rows.
+CALL catalog.system.rewrite_data_files(
+table =&gt; &#x27;analytics.order_events&#x27;,
+options =&gt; map(&#x27;delete-file-threshold&#x27;, &#x27;1&#x27;, &#x27;target-file-size-bytes&#x27;, &#x27;536870912&#x27;)
+);
+CALL catalog.system.expire_snapshots(
+table =&gt; &#x27;analytics.order_events&#x27;,
+older_than =&gt; TIMESTAMP &#x27;2026-09-01 00:00:00&#x27;,
+retain_last =&gt; 1
+);
+CALL catalog.system.remove_orphan_files(table =&gt; &#x27;analytics.order_events&#x27;);
+Interview probe. You ran DELETE FROM and the query returned in four seconds on a 5 TB table. Is the subject
+erased? Strong answer. No. The engine wrote deletion vectors, so readers no longer see the rows, but the bytes
+remain in the Parquet files and in every retained snapshot. Erasure completes only after rewrite_data_files pro‐
+duces clean files, expire_snapshots drops the old metadata, and remove_orphan_files deletes the unreferenced
+objects — and only if downstream copies, indexes and the vendor list were in the same plan. Red flag. Candidate
+says the lake is immutable so erasure is impossible, or claims the DELETE was sufficient because the row is no
+longer queryable.
+</p><h3 id="retention-as-engineering-925">Retention as engineering</h3><p>
+A retention policy that lives in a wiki page is not a control. Retention is a property of a dataset, derived from
+the purpose the data was collected for, declared next to the table definition, and enforced by a scheduler that
+nobody has to remember.
+Three enforcement mechanisms, used together:
+•
+•
+•
+Object storage lifecycle rules for raw landing zones and logs. Cheap, but blind to table metadata, so never
+point them at a managed table&#x27;s data directory — they will delete files an Iceberg snapshot still references.
+Partition expiry for time-partitioned tables. BigQuery partition_expiration_days, or a scheduled DELETE
+WHERE event_date &lt; current_date - INTERVAL n DAY plus snapshot expiry on Iceberg and Delta.
+Column-level expiry for the case where you must keep the fact but not the identifier: null out or re-hash
+the personal columns at 90 days and keep the aggregate forever. This is usually the deal that ends the &quot;we
+need everything forever&quot; argument.
+# Committed next to the model. CI rejects a table with class &quot;personal&quot; and no retention.
+dataset: analytics.order_events
+owner: commerce-data
+purpose: [order_fulfilment, fraud_detection]
+lawful_basis: contract
+retention:
+personal_columns_days: 90 row_retention_days: 1825 history_retention_days: 7 # subject_key and device_id nulled after 90 days
+# de-identified rows kept 5 years for finance
+# Iceberg snapshot retention, shorter than the erasure SLA
+legal_hold: false
+residency: [eu, us]
+693</p></section><section id="page-694"><small>Page 694</small><p>Chapter 25. Governance, Security and Privacy
+Legal hold is the override: when litigation or a regulatory investigation is live, deletion for the affected scope
+must stop, including erasure requests, and the suspension must be logged. Implement it as a flag the deletion
+and retention jobs check per dataset and per subject, defaulting to fail-closed — if the hold service is
+unreachable, skip deletion and alert, rather than deleting data you may be obliged to preserve.
+The tension with &quot;keep everything forever&quot; is real and you should answer it commercially: storage is cheap but
+discovery, breach exposure and erasure cost scale with volume, and a five-year-old raw event nobody has
+queried in two years is a liability with a storage bill attached. Bring query-access telemetry from the catalog to
+the argument; a table with zero reads in 180 days is the easiest deletion you will ever negotiate.
+</p><h3 id="consent-and-purpose-limitation-inside-a-pipeline-926">Consent and purpose limitation inside a pipeline</h3><p>
+Consent is a slowly changing dimension. Model it as a versioned table keyed by subject and purpose, with
+valid_from and valid_to, sourced from the consent management platform via CDC. Then choose where to
+enforce.
+•
+Filter at ingestion. Simplest, irreversible. Good for purposes you will never revisit.
+•
+Filter at query time by joining the consent dimension, usually through a policy-enforced view so analysts
+cannot bypass it. This is the default: consent changes and the lake should reflect the current state, not the
+state at write time.
+•
+Materialise per-purpose marts. Fast reads, but each mart is another copy the deletion service must track.
+CREATE OR REPLACE VIEW analytics.order_events_marketing AS
+SELECT e.*
+FROM analytics.order_events e
+JOIN governance.consent c
+ON c.subject_key= e.subject_key
+AND c.purpose = &#x27;marketing&#x27;
+AND c.granted
+AND c.valid_to IS NULL; -- withdrawal closes the row, the view drops the subject next run
+Withdrawal is not erasure. Withdrawing consent stops future processing under that purpose; it does not by
+itself require deleting rows retained under a different lawful basis such as a contractual or tax obligation. Say
+that explicitly in an interview — it shows you understand that purposes are per-column and per-use, not glob‐
+al.
+Interview probe. A subject withdraws marketing consent at 09:00. Your marketing activation job ran at 08:00 and
+pushed a segment to an ad platform. What must happen? Strong answer. The consent row closes, the purpose-
+scoped view drops them on the next run, and you emit a suppression event to the downstream activation systems
+rather than waiting for the next full push — withdrawal has to propagate to processors, not just to your ware‐
+house. You also record the timestamp of withdrawal and of downstream acknowledgement, because that pair is
+the evidence. Red flag. Candidate treats consent as a boolean column on the customer dimension with no
+purpose axis and no history.
+</p><h3 id="cross-border-transfer-and-residency-927">Cross-border transfer and residency</h3><p>
+The engineering consequence of a strict residency requirement is that you do not have one platform, you have
+N platforms with a shared control plane. Regional isolation means storage buckets, compute, catalog, secrets
+and logs all live in-region; the only things that cross are code, configuration and aggregates that carry no
+personal data.
+694</p></section><section id="page-695"><small>Page 695</small><p>Chapter 25. Governance, Security and Privacy
+That breaks the things you take for granted. Global joins become impossible — you compute per region and
+union aggregates. Global dimensions must be replicated outward from a source of truth, and reference data
+must be classified as non-personal so it may cross. Streaming topics need regional clusters, and cross-region
+CDC becomes a compliance review rather than a config change. Your orchestration layer must be residency-
+aware: an Airflow deployment per region, driven by the same DAG code, is the pattern that survives audit.
+Metadata itself leaks — a global catalog that stores column names and sample values may be exporting
+personal data through the sample values, so sample and profile in region and ship only statistics.
+Where transfer is permitted, the mechanism matters less to you than the evidence: which pipeline moved
+which classified columns to which region, recorded automatically. Build a transfer log keyed by dataset, source
+region, destination region and classification, and make cross-region reads impossible without an entry in it.
+</p><h3 id="sharing-without-copying-928">Sharing without copying</h3><p>
+Every copy you hand a partner is a copy you can no longer delete, retain or audit. Modern sharing avoids the
+copy.
+Mechanism How it works Partner sees Use when
+Delta Sharing or Ice‐
+berg REST catalog
+sharing
+Recipient gets short-lived signed URLs to
+the underlying files through a share server
+Rows you granted, in
+their own engine
+Cross-platform sharing of large
+tables, partner runs their own
+compute
+Warehouse secure
+share
+Snowflake or BigQuery grant on a view
+inside the provider&#x27;s storage
+Query results only, no
+file access
+Both sides on the same ware‐
+house, you need view-level logic
+and row filters
+Clean room Both parties contribute data; only ap‐
+proved, aggregated queries run; neither
+sees the other&#x27;s rows
+Aggregates above a
+threshold
+Joint measurement across two
+parties who cannot share identifi‐
+ers
+Bulk export You produce a file Everything, forever Almost never; use only when
+contractually forced
+A clean room is the right answer specifically when two parties need to join on a common identifier that
+neither is allowed to disclose — advertiser and publisher measuring campaign overlap, a bank and a retailer
+measuring incremental spend, two hospitals pooling cohorts. It is the wrong answer when one party simply
+needs data the other is allowed to give them; then it is expensive theatre.
+Clean rooms are only safe because of query controls, not because of the marketing name. The controls that
+matter: an allowlist of query templates rather than arbitrary SQL, a minimum aggregation threshold so no
+output group is smaller than k subjects (k of 50 to 100 is typical in advertising), suppression of complements
+so an analyst cannot compute a small group by differencing two large ones, a per-partner query budget to stop
+repeated-query attacks, and increasingly differential privacy noise on counts. Without the threshold and the
+differencing defence, a clean room leaks individuals in a handful of queries.
+</p><h3 id="breach-response-from-the-platform-side-929">Breach response from the platform side</h3><p>
+Your job in a breach is scoping, and the clock is 72 hours from awareness to regulator notification under
+GDPR.
+Detection comes from anomalous access patterns in the audit log — a service principal reading a table it has
+never read, a query scanning 50x its historical bytes, an egress spike to an unfamiliar destination, credentials
+695</p></section><section id="page-696"><small>Page 696</small><p>Chapter 25. Governance, Security and Privacy
+used from a new region. These are detections you can build with the same audit tables you built for compli‐
+ance.
+Scoping answers three questions: which objects were touched, which subjects those objects contain, and where
+the data went afterwards. Access logs give you the first, the subject index gives you the second, lineage gives
+you the third — a compromised extract is a breach of everything upstream of it that flowed in. Practise this
+once as a game day; teams that have never rehearsed the query take two days to write it.
+The controls that shrink blast radius before anything happens: short-lived credentials, per-purpose service
+principals rather than one shared reader, tokenisation so the exposed table holds tokens instead of PANs,
+column masking so the default view is de-identified, egress restrictions on the storage account, and retention
+that means the stolen table is 90 days deep instead of 9 years.
+Interview probe. An engineer&#x27;s laptop is compromised and their warehouse credentials were used for six hours.
+How do you scope the breach by tomorrow morning? Strong answer. Pull the query history for that principal over
+the window, resolve every referenced table and column through the catalog, intersect with the personal-data clas‐
+sification to get the affected attribute set, and use the subject index to count and list affected subjects. Then walk
+lineage forward from any table they wrote or exported. If credentials were short-lived and scoped per purpose, the
+window and the surface are both small — which is the argument for those controls. Red flag. Candidate proposes
+to reconstruct scope from Spark logs or asks the engineer what they remember querying.
+</p><h3 id="governance-operating-model-930">Governance operating model</h3><p>
+Centralised governance produces one consistent policy and a queue nobody can clear. Fully federated gov‐
+ernance produces fast teams and forty definitions of &quot;active customer&quot;. The model that works at scale is
+federated ownership with a central platform: a small central team owns the classification taxonomy, the policy
+engine, the deletion service and the audit evidence; domain teams own classification of their own data,
+retention values, and access approvals for their datasets.
+The governance-council anti-pattern is a monthly meeting that approves data access requests and reviews a
+spreadsheet of datasets. It scales to nothing, it makes engineers wait weeks, and it converts governance into a
+thing done to teams rather than by them. Replace the approval queue with policy as code — classification and
+retention declared in the repo, enforced in CI, with the council reduced to setting the rules and reviewing ex‐
+ceptions.
+# CI gate: a table carrying personal data must declare retention, purpose and an owner.
+def validate(spec: DatasetSpec) -&gt; list[str]:
+errors: list[str] = []
+if spec.classification in {&quot;personal&quot;, &quot;sensitive_personal&quot;}:
+if spec.retention is None:
+errors.append(f&quot;{spec.name}: personal data requires a retention policy&quot;)
+if not spec.purposes:
+errors.append(f&quot;{spec.name}: personal data requires at least one declared purpose&quot;)
+if spec.retention and spec.retention.history_days &gt; ERASURE_SLA_DAYS- 7:
+errors.append(f&quot;{spec.name}: history retention leaves no slack in the erasure SLA&quot;)
+if spec.classification == &quot;sensitive_personal&quot; and not spec.owner_group:
+errors.append(f&quot;{spec.name}: sensitive data requires a named owning group&quot;)
+return errors
+The strategic point, and the one that separates senior candidates: engineers route around governance when
+the compliant path is slower than the non-compliant one. If declaring a dataset takes ten minutes and gets you
+a managed table with retention, deletion coverage and monitoring for free, people declare. If it takes a three-
+696</p></section><section id="page-697"><small>Page 697</small><p>Chapter 25. Governance, Security and Privacy
+week review, they write to a personal bucket. Make the paved road the fast road and enforcement becomes
+mostly unnecessary.
+</p><h3 id="governance-and-privacy-interview-questions-931">Governance and privacy interview questions</h3><p>
+Q. Why can&#x27;t you just delete a row from a data lake?
+Object storage objects are immutable and columnar files are large; a row lives inside a Parquet file with
+hundreds of thousands of unrelated rows, and table formats add snapshots that keep old files alive. Deleting
+means rewriting files and expiring history, which is why you batch requests and why crypto-shredding exists as
+an alternative.
+Q. How does crypto-shredding work and when would you not use it?
+Encrypt each subject&#x27;s sensitive fields with a per-subject key, and destroy the key to make the ciphertext
+permanently unreadable everywhere, including backups. Avoid it when the read path cannot absorb key
+lookups, when you need to join or aggregate on the encrypted attribute, or when your key store&#x27;s durability
+guarantees are weaker than your data&#x27;s.
+Q. What does GDPR&#x27;s storage limitation principle require of a platform?
+That data is kept only as long as necessary for the purpose it was collected for, which in engineering terms
+means every dataset carries a retention value derived from its purpose and an automated job enforces it. A
+wiki page listing retention periods is not compliance; a scheduled expiry with an audit record is.
+Q. What is the difference between anonymisation and pseudonymisation?
+Pseudonymised data can be re-identified with additional information that you still hold, so it remains personal
+data and remains in scope for erasure. Anonymised data cannot be re-identified by any reasonably likely
+means, which usually requires aggregation or generalisation plus a check against quasi-identifier linkage, and
+only then does it fall out of scope.
+Q. How do you handle erasure for data already in immutable backups?
+Document backups as restore-only with a fixed expiry, replay the deletion ledger automatically after any
+restore, and prefer crypto-shredding for the sensitive attributes so the backup contents become unreadable
+without touching them. Regulators generally accept this if it is documented and tested.
+Q. Consent is withdrawn. Do you delete the data?
+Not necessarily. Withdrawal stops processing under that purpose; data retained under another lawful basis
+such as a legal or contractual obligation may stay, though it must be excluded from the withdrawn purpose.
+Erasure is a separate right with its own exemptions.
+Q. A regulator asks who accessed a specific customer&#x27;s record last year. Can you answer?
+Only if audit logs are retained long enough, capture the query text and the tables and columns touched, and
+can be joined to the subject index. That means an immutable, queryable access log with retention of at least
+the regulatory lookback, which for HIPAA is six years.
+Q. When is a clean room the right architecture?
+When two parties must join on an identifier neither may disclose, and the output is aggregate. It is the wrong
+tool when one party is permitted to receive the data, when the analysis needs row-level output, or when the
+cost of the clean room exceeds the value of the measurement.
+Q. What makes clean room output safe?
+697</p></section><section id="page-698"><small>Page 698</small><p>Chapter 25. Governance, Security and Privacy
+Aggregation thresholds that suppress groups smaller than k, defences against differencing attacks by suppress‐
+ing complements, a query allowlist rather than arbitrary SQL, per-partner query budgets, and optionally
+calibrated noise. The threshold alone is not sufficient because repeated overlapping queries reconstruct indi‐
+viduals.
+Q. How would you enforce data residency for EU customers?
+Regional isolation of storage, compute, catalog, secrets and orchestration, with routing at ingestion based on a
+residency attribute resolved once and carried on the record. Cross-region movement is allowed only for
+classified-non-personal aggregates, logged in a transfer register, and blocked by default in the policy engine.
+Q. How do you scope a breach in 72 hours?
+Query history plus catalog classification gives you the exposed attributes; the subject index converts that into
+an affected-subject list; lineage extends the scope to anything derived from the exposed objects. Rehearse the
+query before you need it.
+Q. Governance keeps slowing teams down. What do you change?
+Move from approval queues to policy as code: declarative classification, retention and purpose in the repo,
+enforced in CI, with automatic provisioning of a compliant table. Keep human review for exceptions and for
+sensitive classes only, and measure the time from request to compliant dataset as the governance team&#x27;s own
+SLO.
+</p><h3 id="chapter-25-checklist-932">Chapter 25 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Map each regulation to one platform capability, not to legal text; that is what interviewers score.
+Erasure needs logical delete, file rewrite, snapshot expiry and orphan cleanup — the DELETE alone is not
+enough.
+Batch erasure requests weekly or at a volume threshold so the rewrite cost amortises.
+Crypto-shredding is the only technique that reaches immutable backups; its cost is key-store dependency.
+Keep table history retention shorter than your erasure SLA, or time travel resurrects deleted rows.
+Name the hard parts unprompted: backups, snapshots, downstream copies, caches, search indexes,
+processors, embeddings.
+Retention is a declared property per dataset with automated enforcement, plus a fail-closed legal hold
+override.
+Consent is versioned per subject and per purpose; enforce with purpose-scoped views and propagate
+withdrawal downstream.
+Strict residency means N isolated stacks with a shared control plane, and no global joins on personal data.
+Prefer sharing over copying: Delta Sharing or secure shares first, clean rooms when neither side may see
+raw rows.
+Clean room safety comes from k-thresholds, differencing defences, query allowlists and budgets.
+Breach scoping is access logs plus classification plus subject index plus lineage — rehearse it once.
+Federate ownership, centralise the policy engine, and make the compliant path the fastest path.
+698</p></section><footer><a href="../chapter-24-data-quality-observability-and-reliability/">← Previous chapter</a><a href="../chapter-26-the-data-system-design-interview/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

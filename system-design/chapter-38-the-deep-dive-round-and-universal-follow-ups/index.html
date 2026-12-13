@@ -1,0 +1,761 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 38. The Deep-Dive Round and Universal Follow-Ups</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 38. The Deep-Dive Round and Universal Follow-Ups</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=1091">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#scale-and-growth-1451">Scale and growth</a><a href="#data-1452">Data</a><a href="#consistency-1453">Consistency</a><a href="#failure-1454">Failure</a><a href="#operations-1455">Operations</a><a href="#cost-and-pragmatism-1456">Cost and pragmatism</a><a href="#answering-a-follow-up-you-have-not-prepared-1457">Answering a follow-up you have not prepared</a><a href="#the-deep-dive-or-domain-round-1458">The deep-dive or domain round</a><a href="#the-debugging-or-incident-round-1459">The debugging or incident round</a><a href="#worked-example-1-latency-regression-after-a-deploy-1460">Worked example 1: latency regression after a deploy</a><a href="#worked-example-2-partial-outage-from-a-hot-partition-1461">Worked example 2: partial outage from a hot partition</a><a href="#the-design-review-round-1462">The design-review round</a><a href="#the-scaling-round-1463">The scaling round</a><a href="#the-design-a-system-you-have-built-round-1464">The &quot;design a system you have built&quot; round</a><a href="#the-take-home-or-written-design-document-1465">The take-home or written design document</a></nav></details></aside><article><section id="page-1091"><small>Page 1091</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Chapter 38. The Deep-Dive Round and
+Universal Follow-Ups
+The boxes on the whiteboard get you to minute twenty. Everything after that is follow-ups, and the same
+twenty-five arrive no matter whether the prompt was a feed, a rate limiter, a payments ledger or a feature
+store. Prepare these once and you stop improvising the part of the round that actually decides your level.
+Throughout, assume the design under discussion is a mid-size service: 5,000 writes per second, 50,000 reads
+per second, 1 KB average row, one primary relational store, a Redis cache, a Kafka topic and a stateless API tier
+of 30 instances. Substitute your own numbers, but always have numbers.
+</p><h3 id="scale-and-growth-1451">Scale and growth</h3><p>
+Q. How would you scale this ten times?
+Go component by component in the order the traffic hits them, and say which ones are free. The API tier is
+stateless, so 30 instances becomes 300 behind the same load balancer — that is a config change plus a check
+that the connection pool maths still works, because 300 instances at 20 connections each is 6,000 connections
+into a Postgres that tolerates about 500, so a pooler such as PgBouncer in transaction mode becomes mandat‐
+ory. Reads go from 50,000 to 500,000 per second, which the cache absorbs if the hit rate holds at 95 percent,
+leaving 25,000 per second on the database: that needs read replicas, roughly one replica per 10,000 reads per
+second, so five to eight of them. Writes go from 5,000 to 50,000 per second, which no single primary handles,
+so this is where sharding stops being optional and I would split by the partition key I chose earlier. Say the
+words &quot;the stateless parts scale by multiplication, the stateful parts scale by partitioning&quot; — it tells the
+interviewer you know where the work is.
+Q. What breaks first, and at what number?
+Name one component, one number, one symptom. In this design the write primary breaks first at roughly
+8,000 to 10,000 writes per second, and the symptom is not an error but p99 write latency going from 15 ms to
+200 ms as WAL flush and checkpoint I/O saturate. Have a table ready.
+Component Breaks at First symptom Fix
+Write primary 8k-10k writes per second p99 write latency 15 ms to 200 ms Shard by tenant, or move the
+hottest table out
+Connection pool 500 open connections too many clients errors, then cas‐
+cading timeouts
+PgBouncer in transaction mode
+Redis single
+node
+100k ops per second, or 1 hot
+key at 20k
+One shard at 100 percent CPU while
+others idle
+Split hot key into 10 suffixed keys
+Kafka single par‐
+tition
+10-30 MB per second Consumer lag grows monotonically Repartition from 12 to 120
+Cross-AZ band‐
+width
+10 Gbps per instance class Retries and latency, no clean error Zone-local reads
+Q. Where is the bottleneck now?
+1091</p></section><section id="page-1092"><small>Page 1092</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Answer with a resource, not a box: CPU, memory, disk IOPS, network or lock contention. Here it is disk IOPS
+on the primary, because 5,000 writes per second at 1 KB with index amplification of about 4 is 20,000 write
+IOPS against a gp3 volume provisioned at 16,000. A strong candidate then says how they would confirm it in
+60 seconds — iostat queue depth over 1, or the cloud provider&#x27;s burst-balance metric falling — rather than
+asserting it. The weak version is &quot;the database is the bottleneck&quot;, which is true of almost every design and
+therefore worth nothing.
+Q. What would you change if traffic were a hundred times smaller?
+Delete most of the diagram, and say so cheerfully. At 50 writes per second and 500 reads per second, one
+application process and one managed Postgres instance with a 100 GB volume handles everything with two
+orders of magnitude of headroom; the cache, the queue, the search index and the CDC pipeline all come out.
+Keep exactly two of the extras: the outbox pattern, because retrofitting reliable event publishing later is
+painful, and structured request logging, because you will need it before you need scale. This question is a trap
+for candidates who only know how to add components — being able to subtract is a senior signal.
+Q. How do you know when to shard?
+Sharding is triggered by a metric crossing a threshold, not by a feeling. My three trip wires are: the working
+set no longer fits in the buffer pool, so the cache hit ratio inside the database falls below 99 percent and read
+latency becomes disk-bound; sustained write IOPS above 70 percent of provisioned; and any single table over
+roughly 1 TB, where schema changes, index rebuilds and vacuum or compaction start taking longer than the
+maintenance window. I would exhaust the cheaper moves first, in order: add read replicas, move large blobs to
+object storage with only the key in the row, archive rows older than 90 days to a cold table, then vertically
+split the busiest table into its own database. Sharding is the last step because it costs you cross-shard joins,
+distributed transactions and a resharding project every time you grow.
+Red flag. Candidate shards in minute five because the prompt said &quot;a billion users&quot;. A senior candidate computes
+1 billion users times 2 KB of profile equals 2 TB, notes that this fits on one machine with room to spare, and
+shards the write path only when the write rate demands it.
+</p><h3 id="data-1452">Data</h3><p>
+Q. What is your partition key and why?
+State the key, then justify it against three properties: cardinality, distribution and the dominant query. For a
+chat system I partition messages by conversation_id because every read is &quot;give me the last 50 messages of
+one conversation&quot;, which becomes a single-partition scan; cardinality is in the hundreds of millions, so
+distribution is even; and the clustering key is (conversation_id, message_id desc) so the newest rows are
+contiguous. Then name what it costs: &quot;show me all messages a user sent&quot; now fans out to every partition, so if
+that query matters I maintain a second table keyed by user_id. Never answer with just a column name — the
+reason is the whole answer.
+Q. What happens when one partition is hot?
+Distinguish a hot partition from a hot key, because the fixes differ. A hot partition — one celebrity tenant at
+100 times the median — is fixed by splitting the key space further, for example by making the key (ten‐
+ant_id, bucket) where bucket is hash(entity_id) mod 16, which turns one partition into 16 at the cost of a
+16-way scatter-gather on tenant-wide reads. A single hot key that cannot be split, such as a counter for a
+trending post, gets a different treatment: write-behind aggregation in the application with per-instance in-
+memory counters flushed every second, which turns 50,000 increments per second into 30 writes per second.
+1092</p></section><section id="page-1093"><small>Page 1093</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+If the hotness is read-only, a local in-process cache with a two-second TTL in front of Redis removes the fan-in
+entirely.
+Interview probe. Your partition key is user_id and one user is a bot generating 40 percent of all writes. What do
+you do today, without a migration? Strong answer. Detect it in the rate limiter and shed or delay that tenant first,
+because the immediate risk is that one noisy neighbour degrades everyone. Then add a salted sub-key for tenants
+above a threshold — a per-tenant override table that says &quot;this tenant uses 32 buckets&quot; — so only the hot tenants
+pay the scatter-gather cost, and existing data keeps working because the default is one bucket.
+Q. How do you change the schema without downtime?
+Always the expand-migrate-contract sequence, in four deploys. First deploy adds the new nullable column or
+new table and nothing reads it. Second deploy dual-writes old and new fields, and a backfill job walks the
+table in batches of 5,000 rows with a sleep between batches so replication lag stays under one second. Third
+deploy switches reads to the new field behind a flag, verified by a shadow comparison that logs mismatches.
+Fourth deploy stops writing the old field and drops it, usually two weeks later, so a rollback in between is
+always possible. Say explicitly that you never run a blocking ALTER TABLE on a 500 GB table, and name the
+tool if you know it — gh-ost or pt-online-schema-change for MySQL, ADD COLUMN with no default plus a
+separate backfill for Postgres.
+Q. How do you migrate to a new store?
+Same shape, and the honest answer includes a verification phase. Dual-write to old and new through a single
+repository interface, backfill history with a bounded-rate job, then run a comparison reader that serves from
+the old store but samples one percent of requests against the new store and reports diffs; only when the diff
+rate is under 0.01 percent for a week do you flip reads, and you keep dual-writes for a further two weeks so
+rollback is a config change. The failure mode to name is dual-write divergence when one write succeeds and
+the other fails — which is why I prefer change data capture from the old store&#x27;s log over application dual-
+writes when the old store supports it, since the log is already the source of truth and cannot silently disagree
+with itself.
+Q. Why this database and not another?
+Answer with the access pattern, not the brand. Make it a table you can recite.
+Chosen Because the access pattern is Rejected alternative and why
+Postgres Multi-row transactions, secondary indexes, under
+10k writes per second
+Cassandra, which gives up transactions and ad-
+hoc queries I need
+Cassandra or Dy‐
+namoDB
+Known key lookups, over 50k writes per second,
+linear scaling
+Postgres, which needs application-level sharding
+to get there
+Redis Sub-millisecond reads on a working set that fits in
+RAM
+Postgres with a covering index, still 1-5 ms and
+burns primary IOPS
+Elasticsearch Full-text, faceted, relevance-ranked search LIKE queries, which cannot use an index and
+cannot rank
+Object storage plus
+Parquet
+Analytical scans over months of history The transactional store, where a full scan blocks
+live traffic
+Red flag. Candidate says &quot;I would use MongoDB because it scales&quot;. Any answer that could be pasted into any
+other design is a non-answer; the interviewer is checking whether your choice is derived from your requirements.
+1093</p></section><section id="page-1094"><small>Page 1094</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+</p><h3 id="consistency-1453">Consistency</h3><p>
+Q. What is your consistency model for each operation?
+Refuse to give one answer for the whole system, because real systems are mixed. In a booking system, seat
+reservation is linearizable via a conditional write on a single partition; the user&#x27;s own booking list is read-your-
+own-writes, achieved by pinning that user&#x27;s reads to the primary for 5 seconds after a write; the public
+availability count is eventually consistent with a two-second staleness budget served from cache; and the
+analytics dashboard is minutes stale by design. Chapter 11 covers the models themselves — in the round, the
+skill being tested is assigning the cheapest model that each operation can tolerate.
+Q. What does a user see if they write then immediately read?
+Name the mechanism, because &quot;eventual consistency, it will be fine&quot; is the answer that loses the point. If reads
+are served from followers with 50 to 500 ms of replication lag, the default behaviour is that the user posts a
+comment and does not see it, which users report as a bug. The three fixes, in increasing cost: return the write&#x27;s
+own result and render it optimistically from the client&#x27;s local state; sticky routing to the primary for that user
+for 5 seconds after a write, keyed in a short-lived cookie or in Redis; or pass the write&#x27;s log sequence number
+back to the client and have the follower wait until it has applied at least that position, which is correct but
+adds up to the lag itself as latency.
+Q. How do you handle a duplicate request?
+Every mutating endpoint takes a client-generated idempotency key, a UUID the client keeps stable across
+retries. The server inserts the key into a dedupe table with a unique constraint before doing the work; a
+duplicate insert fails, and the server returns the stored response for that key rather than re-executing. Keys
+expire after 24 hours, which is comfortably longer than any client retry window, and the stored value must
+include the full response body so the retry gets the same payment_id rather than a new one. The subtlety
+worth mentioning: the key insert and the business write must be in the same transaction, or a crash between
+them turns your dedupe record into a lie.
+def charge(conn, idem_key: str, amount_cents: int) -&gt; dict:
+with conn.transaction():
+row = conn.execute(
+&quot;insert into idempotency (key, state) values (%s, &#x27;in_progress&#x27;) &quot;
+&quot;on conflict (key) do nothing returning key&quot;,
+(idem_key,),
+).fetchone()
+if row is None: # duplicate
+prior= conn.execute(
+&quot;select state, response from idempotency where key = %s&quot;
+, (idem_key,)
+).fetchone()
+if prior[&quot;state&quot;] == &quot;in_progress&quot;:
+raise Conflict(&quot;retry after 1s&quot;) # 409, original still running
+return prior[&quot;response&quot;]
+result = do_charge(conn, amount_cents)
+conn.execute(
+&quot;update idempotency set state = &#x27;done&#x27;, response = %s where key = %s&quot;
+,
+(result, idem_key),
+)
+return result
+Q. How do you make this idempotent?
+Idempotency is a property of the operation, so pick the technique that fits it. Prefer naturally idempotent
+operations — set status = shipped rather than increment shipped_count. Where that is impossible, use a
+deduplication key as above, or a conditional write with a version number so the second attempt fails the
+1094</p></section><section id="page-1095"><small>Page 1095</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+compare-and-set, or a deterministic identifier such as hash(user_id, day, action) as the primary key so the
+duplicate collides. For consumers of an at-least-once queue, all three combine: the message carries a producer-
+assigned event id, the consumer checks a processed-events table, and the effect is written with the same key so
+a lost ack costs a wasted round trip and nothing else.
+Q. What happens if two users act on the same item at once?
+Say which of the two strategies you are using and why. Optimistic concurrency is the default: read the row
+with its version, and write with update ... where id = ? and version = ?, so the loser gets zero rows af‐
+fected and a 409 that the client resolves or retries. That is right when conflicts are rare — under a few percent
+— because it costs nothing on the happy path. Pessimistic locking with select ... for update, or a distrib‐
+uted lock with a lease of a few seconds, is right when the conflict rate is high or the work between read and
+write is long, and the cost is that a stalled holder blocks others until the lease expires. For inventory
+specifically, the strongest answer is neither: make the decrement a conditional atomic write, update stock
+set n = n - 1 where sku = ? and n &gt; 0, so the database arbitrates and no lock is needed.
+Rule of thumb. If you can turn a read-modify-write into one conditional statement the database evaluates, do that
+instead of any locking scheme. It removes a whole class of follow-up questions.
+</p><h3 id="failure-1454">Failure</h3><p>
+Q. What if this component is down?
+For each dependency, state whether it is on the critical path and what the degraded mode is. The cache being
+down is survivable but dangerous: 50,000 reads per second land on a database sized for 2,500, so I need a
+request coalescer or single-flight so only one miss per key reaches the store, plus load shedding at the edge.
+The search index being down degrades to browsing by category rather than returning a 500. The primary
+database being down is a hard outage for writes, and reads continue from replicas in read-only mode with a
+banner. The pattern to name is a circuit breaker with a per-dependency budget, plus a fallback that is defined
+in advance rather than invented at 3 a.m.
+Q. What if the network partitions?
+Say which side of CAP you take, for which operation, and what the minority side does. My write path requires
+a quorum, so if a three-zone cluster loses one zone the remaining two still form a majority and writes
+continue; if the partition leaves no majority, the minority side rejects writes with a 503 rather than accepting
+them, because accepting them means a conflict I cannot resolve for money or inventory. Where the data is a
+counter or a set of likes, I would take the other side and accept writes on both sides with CRDT-style merge,
+since the merge is well defined. The red flag is a candidate who says &quot;I would use eventual consistency&quot;
+without saying what happens to the two divergent versions.
+Q. What if a whole region is lost?
+Have a target and a topology. Active-passive with asynchronous replication gives an RPO of the replication lag
+— typically 1 to 10 seconds of lost writes — and an RTO of 5 to 30 minutes dominated by DNS or global load
+balancer propagation, promotion of the follower and cache warming. Active-active with per-region write
+ownership gives near-zero RTO but requires partitioning users to a home region and a conflict story for the
+rare cross-region write. Say what you actually paid for: active-passive costs roughly 1.4 times single-region
+because the standby is smaller, and active-active costs 2.2 times plus the cross-region transfer bill. Then say the
+thing most candidates omit — a failover you have never rehearsed does not work, so this needs a quarterly
+game day.
+1095</p></section><section id="page-1096"><small>Page 1096</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Q. What do you lose on failover?
+Be specific and unembarrassed: with asynchronous replication you lose every write the primary acknowledged
+but had not shipped, which at 5,000 writes per second and 2 seconds of lag is about 10,000 writes. You also
+lose all in-flight requests, every entry in local in-process caches, and any state held in memory such as
+WebSocket sessions and un-flushed counters. If losing writes is unacceptable, the fix is synchronous replication
+to at least one replica, which costs the round-trip time — 1 to 2 ms in-zone, 10 to 60 ms cross-region — on
+every commit, and that trade is the answer the interviewer wants to hear you make explicitly.
+Q. What if the queue backs up for an hour?
+Compute the backlog before proposing a fix: 5,000 messages per second for 3,600 seconds is 18 million
+messages, at 1 KB each is 18 GB, which fits comfortably in a Kafka retention of 7 days but would have blown a
+memory-bound broker. Draining it is a throughput problem — consumers scale to the partition count, so 12
+partitions caps you at 12 consumers, and if each handles 500 per second you drain 18 million in about 50
+minutes at best. That is why the partition count is a capacity decision, not a default: I would provision
+partitions for 3 times peak so recovery is faster than the outage. Also name the two things that must hold
+during a backlog: consumers must be idempotent because you will replay, and any consumer with a time-
+sensitive side effect such as sending a notification must check the event timestamp and drop messages older
+than, say, 10 minutes rather than paging 18 million stale alerts at once.
+Q. How do you avoid a retry storm?
+Four mechanisms, and a strong answer names all four. Exponential backoff with full jitter, so retries spread
+instead of synchronising. A retry budget — retry at most 10 percent of requests, tracked as a ratio, so a total
+outage produces 1.1 times load rather than 4 times. A circuit breaker that opens after a failure threshold and
+lets one probe through per interval. And retries only at one layer, because three layers each retrying three
+times is 27 attempts. Add that servers should return Retry-After on 429 and 503, and that the client should
+honour it.
+Interview probe. Your dependency has a 30-second blip. Why does your service stay down for 10 minutes after‐
+wards? Strong answer. Metastable failure. The retry queue built up during the blip, so when the dependency
+recovers it is immediately hit with the backlog plus new traffic, fails again, and the loop sustains itself. Breaking it
+requires shedding load rather than adding capacity — drop the queued work, open the breaker, and admit traffic
+gradually. That is why load shedding at the front door is a correctness feature, not a nicety.
+</p><h3 id="operations-1455">Operations</h3><p>
+Q. How do you monitor this and what do you alert on?
+Alert on symptoms your users feel, page on very few of them, and dashboard the rest. I page on four things:
+availability below the SLO burn-rate threshold, p99 latency above the objective for 10 minutes, consumer lag
+above 5 minutes, and error-budget burn at 14 times the sustainable rate over one hour. Everything else —
+CPU, memory, cache hit rate, replication lag, queue depth — is a dashboard and a ticket, because paging on
+CPU trains the on-call to ignore pages. Instrument the four golden signals per endpoint plus per-dependency
+latency and error rates, and make sure every request carries a trace id so a single slow request can be
+explained rather than inferred.
+Q. What is your SLO and how did you pick it?
+Give the number and the derivation. 99.9 percent availability measured as the fraction of requests returning a
+non-5xx within 300 ms at p99, over a rolling 28-day window, which permits 43 minutes of full downtime per
+month as the error budget. I picked 99.9 rather than 99.99 because the dependency chain contains a third-
+1096</p></section><section id="page-1097"><small>Page 1097</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+party payment provider that publishes 99.95, so promising more than my weakest dependency is dishonest,
+and because moving from three nines to four typically means multi-region active-active and roughly doubles
+the infrastructure bill. The senior move is to tie the budget to a policy: when more than half the budget is
+spent, feature releases stop and reliability work takes priority.
+Q. How do you deploy a change safely?
+Progressive delivery with an automatic rollback gate. Deploy to one canary instance carrying one percent of
+traffic, compare error rate and p99 against the control for 15 minutes, then go 5, 25, 50 and 100 percent with
+the same check at each step; the whole rollout takes 60 to 90 minutes and aborts automatically if the canary&#x27;s
+error rate exceeds the control&#x27;s by a set margin. Decouple deploy from release with feature flags so a bad
+behaviour is turned off in seconds without a rebuild, and keep every schema change backward-compatible for
+one version so rollback is always possible. Mention database migrations explicitly, because that is where &quot;just
+roll back&quot; stops being true.
+Q. How would you debug a p99 latency regression?
+Work from the outside in, and say what you would look at in what order. First, is it real and where — break
+the p99 down by endpoint, region, instance and client version, because a global p99 rise is usually one
+endpoint or one bad host. Second, did anything change — correlate against the deploy timeline, config
+changes and dependency releases in the last 24 hours. Third, is it queueing or work — compare time-in-queue
+against time-on-CPU, since a rise in queueing with flat service time means capacity or a slow dependency,
+while a rise in service time means the code or the data got heavier. Then look at the usual suspects with
+numbers attached: a cache hit rate falling from 95 to 85 percent triples database load, a missing index after a
+data-volume threshold flips a plan from index scan to sequential scan, garbage-collection pauses show up as a
+bimodal histogram, and a single hot partition shows up as p99 concentrated on one shard. Finish with tracing:
+pull 20 traces above the 99th percentile and look at what they share.
+In practice. The most common real cause of a p99 regression is not a code change at all. It is a data change —
+one tenant&#x27;s row count crossing the point where the query planner abandons an index, or a retention job that
+stopped running. Saying that out loud is a strong signal that you have been on call.
+Q. What does the on-call runbook say?
+That it exists, per alert, and that it contains four sections: what this alert means in user terms, the three
+dashboards to open, the two or three mitigations with exact commands, and when to escalate. My mitigations
+for this design would be: shed non-essential traffic via a flag, fail over the primary with the documented
+promotion command, scale the consumer group, and disable the newest feature flag. Add the detail that
+separates seniors — the runbook lists the mitigation that is safe to run without understanding the cause,
+because the first job on-call is to stop the bleeding, not to find the bug.
+</p><h3 id="cost-and-pragmatism-1456">Cost and pragmatism</h3><p>
+Q. How much does this cost to run?
+Estimate it out loud; nobody expects a quote. For this design: 30 application instances at $0.25 per hour is
+about $5,500 per month; a primary plus two replicas at $1.30 per hour each is $2,850; a three-node Redis
+cluster is $880; three Kafka brokers are $1,650; 100 TB in object storage at $0.023 per GB is $2,300; and 130
+TB of cross-zone transfer at $0.02 per GB is $2,600. That totals roughly $15,800 per month, about $190,000
+per year, or $0.000012 per request at 13 billion requests per month. Then add the line most candidates forget:
+observability often costs 20 to 30 percent of the infrastructure bill, because 5 TB of logs per day at $0.10 per
+GB ingested is $15,000 per month all by itself.
+1097</p></section><section id="page-1098"><small>Page 1098</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Q. What would you remove to halve the cost?
+Attack the biggest lines and name the trade you accept. Sampling logs to 10 percent and cutting retention
+from 30 days to 7 saves most of the $15,000 telemetry bill and costs you the ability to investigate rare
+incidents older than a week. A one-year savings plan on compute and database instances is 35 to 40 percent
+off with no functional change, in exchange for commitment risk. Lifecycle rules moving objects older than 90
+days to infrequent-access or archive storage takes $2,300 to about $600. Dropping the third replica and
+running zone-local reads cuts both database cost and cross-zone transfer, at the price of a longer failover.
+Together that is roughly half, and the honest closing sentence is that the first thing to do is measure cost per
+feature, because in most systems one endpoint accounts for a surprising share.
+Q. What did you over-engineer?
+Answer it seriously; this question rewards self-awareness and punishes defensiveness. In this design, the Kafka
+cluster is over-engineered at 5,000 events per second — a Postgres-backed outbox with a polling worker
+handles that volume and removes an operational dependency, and I would only introduce Kafka when there
+are three or more independent consumers or when replay of days of history becomes a requirement. The
+second is the search index, which for under a million rows can be a Postgres full-text index. Saying &quot;nothing, I
+think it is all necessary&quot; reads as inability to prioritise.
+Q. What would you build first and ship in a month?
+Name a vertical slice that a real user can use, with the numbers it supports. One service, one Postgres, the
+three core endpoints, synchronous processing, structured logs and one dashboard — deployed behind a
+feature flag to internal users, supporting 500 requests per second, which is 10 percent of the target and buys
+six months of runway. Add the outbox table on day one because retrofitting it is expensive, and skip the cache
+until the p99 justifies it. Then state the trip wires for what comes next: cache when database CPU passes 50
+percent, queue when a request needs more than 200 ms of work that the user does not wait for, shard when
+the write rate passes 8,000 per second.
+</p><h3 id="answering-a-follow-up-you-have-not-prepared-1457">Answering a follow-up you have not prepared</h3><p>
+You will get at least one question you have no stored answer for. The recovery is a fixed four-move sequence,
+and it works because interviewers score reasoning, not recall.
+1098</p></section><section id="page-1099"><small>Page 1099</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Follow-up you did not
+prepare
+Name the binding
+constraint
+If you truly do not know
+say so and reason from a
+system you do know
+State two credible
+options
+Choose one and give the
+reason
+Name what you gave up
+State the trip wire that
+would change your mind
+Figure 38.1 — Answering a follow-up you have not prepared
+Name the constraint first: &quot;the thing that binds here is that a user must never see two different balances, so I
+am optimising for correctness over availability on this path.&quot; That single sentence converts an unknown into a
+known problem class. Then name two options, and make them genuinely different rather than two flavours of
+the same thing — one simpler and cheaper, one stronger and more expensive. Choose one, with the reason
+tied to the constraint you just named, and say what you gave up in the same breath. Finally, give the trip wire:
+the metric or requirement change that would flip your choice. Four sentences, roughly 30 seconds, and it is
+indistinguishable from a prepared answer.
+Two guardrails. If you genuinely do not know a mechanism, say &quot;I have not worked with that directly; here is
+how I would reason about it from the queueing behaviour&quot; and continue — that scores far better than a
+confident invention, which interviewers detect immediately and which costs you credibility on everything you
+said before it. And if you are asked the same question twice in slightly different words, that is a signal your
+first answer missed the point, so change altitude rather than repeating yourself: if you answered abstractly,
+give a number; if you gave a number, give the mechanism.
+1099</p></section><section id="page-1100"><small>Page 1100</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Red flag. Candidate answers a follow-up by adding a component. &quot;I would put Kafka in front of it&quot; is not an
+answer to &quot;what breaks first&quot;. Every follow-up in this chapter is answerable with a constraint, a number and a
+trade-off, and reaching for a new box instead is the clearest sign of a candidate who has memorised architectures
+rather than reasoning.
+</p><h3 id="the-deep-dive-or-domain-round-1458">The deep-dive or domain round</h3><p>
+In this round nobody asks you to design a system. The interviewer takes one layer — storage, the request path,
+the consistency model, the deployment story — and drills until you run out of answers. The prompt is usually
+one of two sentences: &quot;design the storage layer for this&quot; or &quot;walk me through a request end to end&quot;.
+Both sentences are the same test in different clothes. They are checking whether the boxes you draw in a
+normal round are real to you or are just words you have learned to place near each other. &quot;Design the storage
+layer&quot; asks: do you know what happens on disk, what the index looks like, how a write is made durable, what
+compaction costs, and what the replication protocol promises when a node dies mid-write. &quot;Walk me through a
+request&quot; asks: do you know that there is a DNS lookup, a TLS handshake, an L7 load balancer with a connec‐
+tion pool, a serialization step, a thread or coroutine that blocks, two or three database round trips, and a
+timeout budget that must sum to less than the client&#x27;s patience.
+The preparation strategy is narrow on purpose. You cannot be three levels deep on every layer. Pick two layers
+and be genuinely deep on those, and be honest and precise at level two everywhere else. Level one names the
+component. Level two describes its internal mechanism. Level three gives the numbers, the failure mode, and
+the knob you would turn.
+Layer Level 2 mechanism Level 3 numbers and knobs
+LSM-
+tree
+store
+Memtable flushed to an
+SSTable, levelled compac‐
+tion with a 10x size ratio
+Write amplification roughly 10 per level, so 30–40x over four levels; compaction
+causes p99 spikes, so rate-limit compaction to 100 MB per second and put the write-
+ahead log on a separate device; space amplification about 1.1 levelled against about 2
+size-tiered
+B-tree
+store
+8 KB pages, one random
+write per page, full-page
+writes to the log
+4 KB row update dirties an 8 KB page plus a log record; a 200 GB working set on a 64
+GB buffer pool means most reads are random IO at about 0.2 ms on NVMe against 5
+ms on spinning disk
+Request
+path
+Keep-alive connection pool,
+per-hop timeout, bounded
+retries
+Budget 250 ms end to end as 30 ms LB plus 120 ms service plus 80 ms database
+plus 20 ms slack; retry once with jitter only on idempotent calls; pool of 200
+connections saturates at 5k QPS once latency reaches 40 ms
+Replica‐
+tion
+Leader and follower with a
+quorum acknowledgement
+Three replicas, write quorum 2, read quorum 2 gives linearizable reads with one node
+down; cross-region quorum adds one round trip of 70 ms between two US coasts
+Deploy‐
+ment
+Rolling update with readi‐
+ness gates and a canary
+5 percent canary for 20 minutes, automatic rollback on a 2x p99 increase; a 40-node
+fleet at 4 nodes per batch takes 10 batches and about 30 minutes to roll
+Interview probe. You said the storage engine is an LSM tree. What does a read cost when the key is not present?
+Strong answer. Worst case it touches the memtable and one SSTable per level, so five or six file lookups. That is
+why every SSTable has a Bloom filter — at 10 bits per key the false positive rate is about 1 percent, so a negative
+lookup usually costs one filter check per level in memory and zero disk reads. The filters for a 500 GB dataset with
+100-byte rows come to roughly 6 GB of memory, which I have to budget for. If negative lookups dominate, I would
+raise the bits per key to 16 and accept the extra memory. Red flag. Candidate answers &quot;the read goes to the in‐
+dex&quot; and cannot say how many files are touched or why Bloom filters exist. That is level one dressed as level two.
+1100</p></section><section id="page-1101"><small>Page 1101</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Calibration: mid-level is expected to be solid at level two on the layers they use daily. Senior is expected to be
+at level three on two layers and to know the shape of the answer everywhere else. Staff is expected to say
+which layer should be the deep dive for the problem at hand and why the other layers are boring here.
+</p><h3 id="the-debugging-or-incident-round-1459">The debugging or incident round</h3><p>
+You are handed a symptom — &quot;p99 on checkout went from 120 ms to 900 ms this morning&quot; — and asked to
+find the cause. The interviewer plays the observability stack: you ask for a metric, they tell you what it shows.
+What is being scored is not whether you guess the answer. It is whether you have a method that would find
+any cause, and whether you refuse to touch production before you can say what you expect to see.
+Use this order every time.
+1.
+2.
+3.
+4.
+5.
+Establish the blast radius. What fraction of requests, which endpoints, which tenants, regions, shards,
+client versions, and since exactly when. Get a start timestamp to the minute.
+Correlate with the last change. Deploys, config or feature-flag flips, schema migrations, certificate
+rotation, a dependency&#x27;s deploy, a marketing campaign, a cron job. Most incidents are caused by a change,
+and the change is usually less than an hour old.
+Check the four resource classes. CPU, memory, disk and IO, network — plus the logical resources that
+behave like hardware: thread pools, connection pools, file descriptors.
+Follow the request path. Find the hop where latency or errors appear and confirm the hop upstream of it
+is healthy. One span, one queue, one dependency.
+Form a falsifiable hypothesis before acting. State it as &quot;if X is the cause, then metric M will show Y; if M
+does not show Y, X is dead.&quot;
+1101</p></section><section id="page-1102"><small>Page 1102</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Symptom arrives
+Step 1 establish blast
+radius
+Step 2 correlate with
+last change
+Step 3 four resource
+classes
+Step 4 follow the
+request path
+Step 5 falsifiable
+hypothesis
+Cheap test that can
+disprove it
+Mitigate first then fix
+the cause Hypothesis dead
+Figure 38.2 — The debugging or incident round
+The questions you ask about metrics are the visible part of the method. Each answer must eliminate some‐
+thing.
+1102</p></section><section id="page-1103"><small>Page 1103</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Question If the answer is
+yes
+What that rules out
+Is p50 up, or only p99? Only p99 A global slowdown. A subset of requests is on a new slow path — a cache
+miss class, a large payload, one shard
+Is the error rate up, or only
+latency?
+Latency only, er‐
+rors flat
+Hard failures and bad deploys that throw. Points at saturation or a slow de‐
+pendency
+Did throughput drop or hold? Held Load shedding and client backoff. If throughput dropped while latency
+rose, you have a saturated queue
+Is it all endpoints or one? One Shared infrastructure such as the load balancer, host network, or DNS
+Is it all replicas or one? One Code and query changes. Points at a bad host or a hot partition
+Is it all tenants or one? One Almost everything global. Points at a hot key, a tenant-specific data shape,
+or a quota
+Does it correlate with a deploy
+timestamp?
+Yes, within 15
+minutes
+Slow-burn causes such as data growth, certificate expiry, disk fill
+</p><h3 id="worked-example-1-latency-regression-after-a-deploy-1460">Worked example 1: latency regression after a deploy</h3><p>
+Symptom: checkout p99 900 ms against a 120 ms baseline, started at 09:12. Blast radius: one endpoint, all
+regions, all tenants, 100 percent of requests to that endpoint. p50 unchanged at 25 ms. Error rate flat at 0.02
+percent. Throughput flat at 5,000 QPS. A deploy landed at 09:07.
+p50 flat with p99 up nine-fold means most requests are fine and a minority took a new path. Flat throughput
+means clients are not backing off. A deploy five minutes before the symptom is not a coincidence.
+Hypothesis: the new code added per-item database calls on a list endpoint, so requests with many items
+became slow. Falsifiable prediction: database QPS from that service should have jumped roughly in proportion
+to average items per cart, and queries-per-request should be a step function at 09:07.
+The metric shows database QPS moved from 4,000 to 41,000 at 09:07 — a 10x step, matching an average of
+ten items per cart. Confirmed: an N plus 1 query. Action order matters: roll back first, which restores service in
+two minutes, then fix by batching the ten lookups into one WHERE id IN query and add a test that asserts
+queries per request is bounded.
+Interview probe. Would you roll back or push a fix forward? Strong answer. Roll back. The rollback is one
+already-tested artefact and takes minutes; the forward fix is untested code written under pressure. I would only
+push forward if the deploy included a schema migration that is not backwards compatible, or if rolling back would
+replay a non-idempotent side effect. That is exactly why migrations should be expand-then-contract, so that
+rollback stays available. Red flag. Candidate starts restarting instances or scaling up the fleet before knowing the
+blast radius. Restarting destroys the evidence and hides a bug that will return at peak.
+</p><h3 id="worked-example-2-partial-outage-from-a-hot-partition-1461">Worked example 2: partial outage from a hot partition</h3><p>
+Symptom: 2.1 percent of requests returning 504 since 14:00, no deploy in 36 hours. Blast radius: the errors
+are not uniform — grouped by shard, 96 percent of them come from shard 7 of 24. One shard is 1/24 of the
+keyspace, which is 4.2 percent, so nearly all traffic to one shard is failing while the other 23 are healthy.
+Resource classes on shard 7: CPU 96 percent against 30 percent elsewhere, network egress 8x the fleet
+median, connection pool at its 200 limit with a 40-deep wait queue. Memory and disk normal. That combina‐
+tion — one node saturated, siblings idle, no change — is a distribution problem, not a capacity problem.
+1103</p></section><section id="page-1104"><small>Page 1104</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Following the request path, latency appears at the storage proxy, and the service upstream is healthy but
+blocked on connections. Hypothesis: a single partition key on shard 7 is taking a disproportionate share of
+reads. Falsifiable prediction: sample keys at the proxy for 60 seconds and one key will exceed 30 percent of
+that shard&#x27;s requests.
+The sample shows one tenant&#x27;s feed key at 61 percent of shard 7 traffic — a hot key created when that account
+was featured on a partner homepage. Mitigations, cheapest first: put that key behind a local in-process cache
+with a 5-second TTL and jitter, which turns 12,000 QPS into 24 origin reads per minute; add a per-key token
+bucket so it cannot starve neighbours; then fix the shape by splitting the key into 16 suffixed sub-keys read in
+parallel, at the cost of 16 reads for the fan-out. Chapter 9 covers the quorum mechanics if the interviewer
+pushes into replication.
+Interview probe. How would you have caught this before customers did? Strong answer. A per-shard utilisation
+alert with a skew condition — alert when the max shard&#x27;s CPU exceeds 2x the median rather than when any shard
+exceeds 90 percent. Absolute thresholds fire too late because a single hot shard barely moves fleet averages. I
+would also emit top-k key sampling continuously at 1-in-1000 so the answer is already in a dashboard. Rule of
+thumb. Uniform symptoms point at a change; non-uniform symptoms point at data distribution. Get the grouping
+right in step one and you have halved the search space.
+</p><h3 id="the-design-review-round-1462">The design-review round</h3><p>
+You are handed a diagram and a page of description, usually with the author absent, and asked what you
+think. Junior candidates list everything they would have done differently. Strong candidates review in a fixed
+order, rank findings by blast radius, and are explicit about what they cannot see.
+Start by restating the requirements the design seems to assume and ask which are real: &quot;this looks like it
+assumes writes are 100x rarer than reads and that a 5-second staleness is acceptable — is that right?&quot; Then
+trace one write and one read through the diagram out loud. Half of all real defects fall out of that trace before
+you have criticised anything. Only then work the categories.
+Category The one question to ask Common defect
+Single point of
+failure
+Which box, if it stops, stops everything,
+including the control plane
+One leader database, one coordinator, or a config service that
+every pod polls at startup
+The consistency
+claim
+The doc says strongly consistent —
+which mechanism provides it
+Read replicas behind an async log labelled as consistent reads;
+no read-your-own-writes path for the author&#x27;s own user
+The failure path What happens when the downstream
+call times out
+Unbounded retries with no jitter, no circuit breaker, no idem‐
+potency key, so a blip becomes a retry storm
+Backpressure and
+shedding
+When the queue is 10x normal depth,
+who slows down
+Unbounded in-memory queues that convert an overload into an
+out-of-memory kill and data loss
+Operational story How do you deploy this, migrate the
+data, and debug it at 03:00
+No migration plan, no per-tenant metrics, no way to roll back a
+schema change
+Cost What is the monthly bill and which line
+dominates
+Cross-availability-zone traffic and per-request logging often
+exceed compute
+Multi-tenancy and
+security
+What stops one tenant consuming the
+fleet
+No per-tenant quota, no authorization at the storage layer
+Evolvability What is the one-way door here A partition key that cannot change without a full rewrite
+1104</p></section><section id="page-1105"><small>Page 1105</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Disagreeing with an absent author is a social skill the round is deliberately testing. Four habits carry it. First,
+assume there is a constraint you cannot see and ask for it rather than assert it does not exist: &quot;was the single
+region a compliance requirement?&quot; Second, separate &quot;this is wrong&quot; from &quot;this is a different trade-off than I
+would pick&quot; and say which one you mean. Third, pair every finding with a cheap fix and an estimated cost,
+because a critique without a remedy is not a review. Fourth, name one thing that is genuinely good, and mean
+it — reviewers who only attack read as insecure, and interviewers notice.
+Interview probe. The design has no caching layer anywhere. Is that a bug? Strong answer. Not necessarily. At
+400 QPS against a database doing 8,000 QPS comfortably, a cache adds an invalidation bug surface for no bene‐
+fit, and the author may have chosen that deliberately. I would ask what the projected read QPS is at 12 months. If
+it crosses roughly 5,000, the absence becomes a gap, and I would add cache-aside with a 60-second TTL rather
+than write-through, because the read path tolerates staleness. Red flag. Candidate opens with &quot;I would have
+used Kafka here&quot; without stating what problem the current design has. Preference stated as defect is the single
+most common failure in this round.
+A staff-level review is distinguished by noticing the missing section, not the wrong box. No migration plan, no
+capacity model, no stated SLO, no answer for what happens during a region failover — those are the findings
+that change a project.
+</p><h3 id="the-scaling-round-1463">The scaling round</h3><p>
+The prompt: &quot;this service handles 8,000 QPS today and marketing has committed to 10x next quarter.&quot; This is
+not a greenfield design with bigger numbers, and treating it as one is the main way candidates fail it.
+Dimension Greenfield round Scaling round
+Starting information Assumptions you invent Real metrics you must ask for
+Constraint None beyond requirements No downtime, existing data volume, a deadline, a budget
+Correct opening Requirements and estimates Measure — which endpoint, which resource, which query
+Correct output One coherent architecture An ordered sequence of stages with a stop condition each
+Failure mode Over-engineering Rewriting instead of finding the 10x already available in the current system
+&quot;Measure first&quot; is the right opening because 10x traffic almost never means 10x on everything. Ask for QPS per
+endpoint, p50 and p99 per endpoint, peak-to-average ratio, CPU and memory at peak, cache hit ratio, the top
+ten slow queries, and where the data volume is growing. Typically three endpoints carry 80 percent of load
+and one query carries half the database time.
+1105</p></section><section id="page-1106"><small>Page 1106</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Stage 0 measure and set
+the target
+Stage 1 remove waste
+Stage 2 vertical plus
+read replicas
+Stage 3 shard the write
+path
+Stage 4 change the
+architecture
+Stage 5 multi region
+Figure 38.3 — The scaling round
+Stage Levers Typical headroom won Cost and risk
+1 Remove
+waste
+Fix the N plus 1, add the missing index,
+raise cache hit ratio from 85 to 98 percent,
+compress payloads
+Cache change alone cuts origin
+reads 7.5x, from 15 percent
+misses to 2 percent
+Days of work, fully reversible
+2 Vertical
+and replicas
+Double instance size, add three read rep‐
+licas, raise the connection pool, add a
+proxy such as PgBouncer
+3–5x on reads Cheap, but replica lag be‐
+comes visible to users
+3 Shard the
+write path
+Choose a partition key, dual-write and
+backfill, cut over
+10x plus on writes Weeks to months, and the
+partition key is a one-way
+door
+4 Architec‐
+ture change
+Make writes asynchronous through a
+queue, split read and write models,
+precompute the hot view
+Removes the write bottleneck en‐
+tirely
+Introduces eventual consist‐
+ency, which changes the
+product contract
+5 Multi-re‐
+gion
+Active-passive first, active-active only if
+latency demands it
+Latency and availability, not
+throughput
+Doubles cost and every con‐
+sistency question gets harder
+Do the stages in order and say the stop condition out loud: &quot;stage 1 and 2 get me to 40,000 QPS, which covers
+the 10x with 50 percent headroom, so I would not shard this quarter.&quot; Keep peak utilisation at or below 50
+percent so a single region or availability-zone loss does not tip you over.
+1106</p></section><section id="page-1107"><small>Page 1107</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+In practice. A team facing a 10x commitment found that 62 percent of database time came from one unindexed
+ORDER BY created_at on an admin endpoint used by nine people. One index took the service from 8,000 to
+30,000 QPS of headroom and the sharding project was cancelled. Interviewers ask this round because that story
+is extremely common and candidates skip straight to sharding.
+</p><h3 id="the-design-a-system-you-have-built-round-1464">The &quot;design a system you have built&quot; round</h3><p>
+Prepare exactly one story properly rather than four stories vaguely. It must be a system where you owned at
+least one architectural decision, that ran in production for six months or more, and that broke at least once in
+an interesting way. A greenfield prototype that never took traffic has no material in it.
+Present it in this order, roughly to these times in a 45-minute slot: context and constraints, 3 minutes;
+requirements and scale numbers, 3; the architecture, drawn from memory, 6; the two decisions that actually
+mattered with the alternatives you rejected, 8; what broke in production and what you learned, 8; what you
+would change now, 4; outcome, 2. Leave the rest for their questions.
+Number you must know cold Why they ask
+Peak and average QPS, and the ratio Tests whether you owned capacity or inherited it
+Data volume today and monthly growth Distinguishes a real system from a demo
+p50 and p99, and the SLO you committed to Tests whether you had a target or just a dashboard
+Availability achieved and the error budget spent Senior signal — reasoning in budgets, not in nines
+Monthly cost and the dominant line item Staff signal, and very few candidates have it
+Team size, timeline, your specific scope Prevents the &quot;we&quot; problem
+Incident count and mean time to recovery Shows the operational reality
+For the parts you did not build, name the boundary explicitly and describe the contract rather than the
+internals: &quot;I did not build the ingest pipeline. I consumed its Kafka topic with an at-least-once contract, 200 ms
+p99 lag, and no ordering guarantee across partitions, so I made my consumer idempotent on an event id.&quot;
+That answer is stronger than a vague claim of ownership, because it shows you understood the interface pre‐
+cisely.
+The most valuable five minutes in this round is a decision you now believe was wrong. Structure it in six
+beats: what you chose, why it was defensible with the information you had, the specific evidence that changed
+your mind, the cost you paid, what you would do instead now, and the general rule you extracted. For
+example: chose a single Postgres table with a JSONB column for flexibility; it was right for the first 20 event
+types; at 400 GB the GIN index no longer fit in the buffer pool and p99 on the analytics query went from 90
+ms to 4 seconds; you paid three weeks of migration; you would now put typed columns for the ten fields that
+are always queried and keep JSONB for the tail; the rule is that schema flexibility is cheap in the write path
+and expensive in the read path.
+1107</p></section><section id="page-1108"><small>Page 1108</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Interview probe. What was the hardest bug in that system? Strong answer. A duplicate-charge bug from at-
+least-once delivery. Retries on a 30-second timeout occasionally re-delivered a payment event whose first attempt
+had actually succeeded, and our idempotency key included a client-generated timestamp, so the retry produced a
+different key. Rate was about 1 in 40,000, which is invisible in aggregate and very visible to the customer. Fix was
+a deterministic idempotency key from the order id plus attempt-independent fields, with a uniqueness constraint
+in the database as the real enforcement point rather than an application check. Red flag. Candidate says &quot;we&quot; for
+every decision and cannot answer what the QPS was. If you cannot separate your work from the team&#x27;s, the
+interviewer cannot credit you for any of it.
+</p><h3 id="the-take-home-or-written-design-document-1465">The take-home or written design document</h3><p>
+Some companies replace or supplement a live round with a document, typically 4 to 8 pages produced in a few
+hours to a few days. Include these sections, in this order.
+Section Length What reviewers check
+Summary 5 sentences Can they learn the proposal without reading further
+Goals and non-goals Half a page Non-goals are the strongest scope signal in the whole document
+Requirements and assump‐
+tions
+Half a page Every ambiguity resolved explicitly rather than silently
+Capacity model Half a page, mostly a table Whether the arithmetic is consistent with the design that follows
+Proposed design 1.5–2 pages with one dia‐
+gram
+One write path and one read path traced end to end
+Data model and API 1 page Partition key stated with its reason
+Alternatives considered 1 page, 2–3 options Whether the rejected options are real and the reasons are quan‐
+tified
+Failure modes and rollout 1 page Migration plan, rollback, and what breaks first
+Observability and SLOs Half a page Named metrics and alert conditions, not &quot;we will monitor it&quot;
+Open questions A short list Honesty; this section raises your score, it does not lower it
+Dimension Spoken round Written document
+Ambiguity Ask the interviewer State the assumption and move on
+Partial credit High — &quot;I would also consider X&quot; counts None — unwritten is unconsidered
+Numbers Rounding is forgiven Reviewers check the arithmetic and inconsistency is the top killer
+Structure Recoverable mid-answer Fixed once submitted, so outline first
+Length Filling time is a risk Padding is punished; 6 tight pages beat 20
+Communication Voice and interaction Prose quality is itself graded
+Budget a four-hour take-home as 45 minutes on requirements and capacity, 90 on the design and diagrams, 45
+on alternatives and failure modes, 30 on editing down, and the rest on a final arithmetic pass. If the document
+runs past 10 pages, reviewers read the summary, the diagram and the alternatives table — so make sure those
+three carry the argument.
+1108</p></section><section id="page-1109"><small>Page 1109</small><p>Chapter 38. The Deep-Dive Round and Universal Follow-Ups
+Rule of thumb. In a written design, every number must appear at most once as a source of truth and be derived
+everywhere else. Two pages that say 50 MB per second and 5 TB per day — which are inconsistent by a factor of
+1.2 — cost more credibility than a missing section.
+1109</p></section><footer><a href="../chapter-37-the-long-tail-and-unseen-problems/">← Previous chapter</a><a href="../chapter-39-company-playbooks-and-level-calibration/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

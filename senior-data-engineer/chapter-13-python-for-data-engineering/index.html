@@ -1,0 +1,1419 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 13. Python for Data Engineering</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 13. Python for Data Engineering</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=357">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#what-the-python-round-is-grading-478">What the Python round is grading</a><a href="#the-object-model-behind-most-python-surprises-479">The object model behind most Python surprises</a><a href="#built-in-data-structures-and-what-they-actually-cost-480">Built-in data structures and what they actually cost</a><a href="#choosing-a-record-type-481">Choosing a record type</a><a href="#iteration-protocols-482">Iteration protocols</a><a href="#itertools-and-functools-483">itertools and functools</a><a href="#syntax-that-earns-its-place-484">Syntax that earns its place</a><a href="#context-managers-485">Context managers</a><a href="#decorators-worth-writing-486">Decorators worth writing</a><a href="#typing-that-earns-its-keep-487">Typing that earns its keep</a><a href="#the-gil-stated-accurately-488">The GIL, stated accurately</a><a href="#threads-489">Threads</a><a href="#processes-490">Processes</a><a href="#asyncio-491">asyncio</a><a href="#choosing-a-concurrency-model-492">Choosing a concurrency model</a><a href="#memory-493">Memory</a><a href="#streaming-and-chunking-494">Streaming and chunking</a><a href="#profiling-and-the-optimisation-ladder-495">Profiling and the optimisation ladder</a><a href="#project-structure-that-survives-review-496">Project structure that survives review</a><a href="#dependencies-and-environments-in-2026-497">Dependencies and environments in 2026</a><a href="#configuration-498">Configuration</a><a href="#errors-that-a-reviewer-respects-499">Errors that a reviewer respects</a><a href="#logging-and-observability-500">Logging and observability</a><a href="#testing-data-pipelines-501">Testing data pipelines</a><a href="#code-quality-tooling-502">Code quality tooling</a><a href="#numpy-is-the-substrate-503">NumPy is the substrate</a><a href="#pandas-internals-a-senior-candidate-should-know-504">pandas internals a senior candidate should know</a><a href="#the-traps-interviewers-probe-505">The traps interviewers probe</a><a href="#polars-expressions-and-lazy-execution-506">Polars: expressions and lazy execution</a><a href="#duckdb-analytical-sql-in-your-process-507">DuckDB: analytical SQL in your process</a><a href="#pyarrow-as-the-connective-tissue-508">PyArrow as the connective tissue</a><a href="#choosing-the-tool-509">Choosing the tool</a><a href="#chapter-13-checklist-510">Chapter 13 checklist</a></nav></details></aside><article><section id="page-357"><small>Page 357</small><p>Chapter 13. Python for Data Engineering
+Chapter 13. Python for Data Engineering
+Python is the glue of every data platform: orchestration DAGs, Spark drivers, Kafka consumers, schema
+validators, backfill scripts. A senior loop assumes you can write it and instead grades whether you understand
+what the runtime is doing underneath — where memory goes, when an object is shared, why a pipeline that
+worked on a 100 MB sample dies on a 50 GB file. This part covers the object model, the built-in data
+structures with their real costs, the iteration protocols, the standard-library idioms that separate a fluent
+engineer from a competent one, and the typing that actually pays for itself. Later parts of this chapter cover
+concurrency and memory, packaging and testing, and the dataframe stack.
+</p><h3 id="what-the-python-round-is-grading-478">What the Python round is grading</h3><p>
+A data engineering Python interview is rarely an algorithms interview in disguise. It is usually a 45-minute
+problem such as &quot;parse this log stream and emit per-user session aggregates&quot; plus follow-ups. Four things are
+being scored, and only one of them is &quot;did it run&quot;.
+•
+•
+•
+•
+Correctness under edge cases. Empty input, a single record, a malformed line, a duplicate key, a
+timestamp that goes backwards, a file with no trailing newline. Interviewers seed these deliberately.
+Memory awareness. Did you call f.readlines() or list(cursor)? Did you build a dict keyed on every
+distinct user when a streaming aggregate would do? The follow-up is always &quot;now the input is 50 GB&quot;.
+Readable structure. Small pure functions, a clear boundary between I/O and transformation, names that
+describe domain concepts. A single 60-line main() reads as junior even when it is right.
+Knowing when a feature is the wrong tool. A nested comprehension with two if clauses, a metaclass, a
+reduce over dicts — using them is not the signal; declining to use them is.
+Interview probe. Your parser works on the sample file. The real file is 50 GB of gzipped JSON lines on object
+storage. What changes? Strong answer. Nothing structural, if the code was written as a generator pipeline:
+stream bytes, decode lines lazily, yield parsed rows, aggregate incrementally, and write output in bounded
+batches. Memory stays flat at the size of one batch plus the aggregation state. The things that change are check‐
+pointing so a failure at 40 GB does not restart from zero, and parallelism across objects rather than within one
+gzip member, since gzip is not splittable. Red flag. Candidate reaches for multiprocessing or a bigger box before
+making the single-threaded path constant-memory.
+</p><h3 id="the-object-model-behind-most-python-surprises-479">The object model behind most Python surprises</h3><p>
+Everything in Python is an object with an identity, a type and a value. A name is a binding in a namespace
+pointing at an object; it is not a box holding a value. Assignment rebinds the name, it never copies the object.
+Almost every &quot;why did that happen&quot; in a data pipeline follows from this one fact.
+Mutable default arguments are the classic. Default values are evaluated once, when the def statement ex‐
+ecutes, and stored on the function object in __defaults__. A mutable default is therefore shared state across
+every call.
+def collect_partitions(day: str, seen: list[str] = []) -&gt; list[str]:
+seen.append(day) # BUG: `seen` is the same list on every call
+return seen
+collect_partitions(&quot;2026-01-01&quot;) # [&quot;2026-01-01&quot;]
+357</p></section><section id="page-358"><small>Page 358</small><p>Chapter 13. Python for Data Engineering
+collect_partitions(&quot;2026-01-02&quot;) # [&quot;2026-01-01&quot;, &quot;2026-01-02&quot;]
+def collect_partitions_fixed(day: str, seen: list[str] | None = None) -&gt; list[str]:
+seen = [] if seen is None else seen
+seen.append(day)
+return seen
+The same trap appears as def __init__(self, config: dict = {}) and as @dataclass fields, which is why
+dataclasses reject mutable defaults and force field(default_factory=list).
+Aliasing in nested containers is the second. Sequence repetition copies references, not objects.
+grid= [[0] * 3] * 4 grid[0][0] = 1 # four names for ONE inner list
+# -&gt; [[1,0,0], [1,0,0], [1,0,0], [1,0,0]]
+grid= [[0] * 3 for
+_
+in range(4)] # four distinct inner lists
+copy.copy gives a shallow copy: a new outer container whose elements are the same objects. copy.deepcopy
+recursively copies and tracks already-visited objects via a memo dict, so it handles cycles but is slow and will
+happily traverse into a database connection if one is reachable. The practical rule for pipeline config: deep-
+copy the config dict once at the boundary, then treat it as immutable, rather than deep-copying inside a hot
+loop.
+Identity versus equality.== calls __eq__; is compares id(), which in CPython is the object address. CPy‐
+thon caches small integers in the range -5 to 256 and interns string literals that look like identifiers, and it
+constant-folds within a single code object. So a = 256; b = 256; a is b is True while the same with 257 is
+False, and two identical strings built at runtime by concatenation are usually not identical. None of this is
+guaranteed by the language. Use is only for None, True, False and sentinels; use == for values. The one
+place this bites in real pipelines is comparing values that arrived from different deserializers, where is silently
+works in tests on small IDs and fails in production on large ones.
+Interview probe. A colleague caches parsed records in a dict keyed by a mutable dataclass instance and the
+lookups start missing. Why? Strong answer. Hashability requires the hash to be stable for the object&#x27;s lifetime. A
+@dataclass(eq=True) is unhashable by default for exactly this reason; if someone forced it with eq=False or un‐
+safe_hash=True and then mutated a field used in the hash, the object lands in the wrong bucket and lookups miss
+even though the object is still in the dict. Fix with @dataclass(frozen=True) or key on a tuple of the immutable
+identifying fields. Red flag. Candidate says dict lookups are &quot;sometimes flaky&quot; or blames hash randomisation,
+which only varies per process and only affects str and bytes ordering, not correctness.
+358</p></section><section id="page-359"><small>Page 359</small><p>Chapter 13. Python for Data Engineering
+</p><h3 id="built-in-data-structures-and-what-they-actually-cost-480">Built-in data structures and what they actually cost</h3><p>
+Operation list deque dict set tuple
+Index / key lookup O(1) O(n) O(1) avg n/a O(1)
+Append at end O(1) amortised O(1) n/a n/a immutable
+Insert or pop at front O(n) O(1) n/a n/a immutable
+Membership x in c O(n) O(n) O(1) avg O(1) avg O(n)
+Delete by key or value O(n) O(n) O(1) avg O(1) avg immutable
+Iterate all O(n) O(n) O(n) insertion or‐
+der
+O(n) arbitrary O(n)
+Memory per element, order of mag‐
+nitude
+8 B pointer + ob‐
+ject
+8 B + block over‐
+head
+~100 B per entry ~60 B per
+entry
+8 B + ob‐
+ject
+A list is a dynamic array of pointers; growth over-allocates by roughly 12 percent, so appends are amortised
+O(1) but the array is copied on resize. A dict since 3.6 uses a compact two-array layout: a sparse index array
+of small ints plus a dense array of (hash, key, value) entries, which is what makes insertion order an imple‐
+mentation guarantee since 3.7 and cuts memory by about a third versus the old layout. It resizes when it is
+two-thirds full, which means a dict built to one million keys has been rehashed about twenty times.
+The memory numbers matter more than the complexities. A CPython int is roughly 28 bytes; a list of one
+million small ints costs about 8 MB of pointers plus about 28 MB of objects, call it 36 MB, versus 8 MB for a
+NumPy int64 array of the same length — and the NumPy version is contiguous, so it is also far friendlier to
+cache and to vectorised operations. This is the whole argument for pushing element-wise work into NumPy,
+Arrow or a query engine instead of Python containers, and it is the number to quote when an interviewer asks
+why a dict of ten million rows blew a 16 GB executor.
+From collections: deque for bounded sliding windows and BFS-style queues ( deque(maxlen=1000) gives a
+free ring buffer for late-arriving-event windows); defaultdict for grouping without setdefault noise, with
+the caveat that a read of a missing key silently creates it, which corrupts &quot;did we see this key&quot; checks; Counter
+for frequency and most_common(k), which is a heap-based partial sort. OrderedDict is now needed only for
+move_to_end and for order-sensitive equality — plain dict covers the rest. frozenset is the hashable set,
+useful as a dict key for a set of tags.
+359</p></section><section id="page-360"><small>Page 360</small><p>Chapter 13. Python for Data Engineering
+</p><h3 id="choosing-a-record-type-481">Choosing a record type</h3><p>
+Type Mut‐
+able
+Memory Validation Use it when
+tuple no lowest none short-lived positional return values
+NamedTuple no low, tuple-backed none rows you also want to unpack or
+use as dict keys
+@dataclass yes dict-backed, mod‐
+erate
+none, unless you write
+__post_init__
+internal domain objects
+@dataclass(slots=True,
+frozen=True)
+no ~40 percent less
+than plain
+none millions of in-memory records
+TypedDict yes plain dict static only, zero runtime
+cost
+JSON row shapes that stay dicts
+attrs either slots by default converters and validat‐
+ors
+rich internal models without a
+Pydantic dependency
+Pydantic v2 either highest runtime coercion and
+validation
+untrusted boundaries such as API
+payloads and config files
+The judgment an interviewer wants: validate once at the trust boundary with Pydantic, then convert to a
+slotted dataclass or an Arrow batch for the hot path. Running Pydantic validation per row inside a 100-million-
+row loop is the mistake.
+</p><h3 id="iteration-protocols-482">Iteration protocols</h3><p>
+An iterable implements __iter__ and returns a fresh iterator. An iterator implements __iter__ returning it‐
+self and __next__ raising StopIteration when exhausted. Lists are iterable and not iterators; files and
+generators are iterators. That distinction is the source of the single most common generator bug: a generator is
+one-shot, so a second pass over it yields nothing.
+rows = (parse(line) for line in handle)
+total = sum(r.bytes_sent for r in rows)
+count = sum(1 for
+_
+in rows) # 0 — `rows` is already exhausted
+Fix by computing both in one pass, by materialising deliberately with list() when the data is small, or by
+taking a callable that produces a fresh iterator. Functions that accept an iterable and iterate it twice are a
+design smell; either document that they consume the iterator or call iter() on the argument and be explicit.
+yield turns a function into a generator factory; calling it runs no body code, it builds a generator object
+whose frame is suspended at each yield. yield from delegates to a sub-iterable and also forwards send and
+exceptions, which is what makes nested pipeline stages composable. A generator expression is the same
+machinery with comprehension syntax and is preferable to a list comprehension whenever the result is
+consumed once.
+360</p></section><section id="page-361"><small>Page 361</small><p>Chapter 13. Python for Data Engineering
+gzip byte stream from
+object storage
+decode to text lines
+parse JSON to dict rows
+drop rows failing the
+contract
+batched into chunks of
+50000
+write one Parquet row
+group
+emit manifest entry
+Figure 13.1 — Iteration protocols
+Each arrow is a suspended frame, not a materialised collection. Memory is one row per stage plus one batch,
+regardless of input size.
+from collections.abc import Iterator
+import gzip, json, itertools
+type Row = dict[str, object]
+def read_lines(path: str) -&gt; Iterator[str]:
+with gzip.open(path, mode=&quot;rt&quot;, encoding=&quot;utf-8&quot;) as handle:
+yield from handle # file objects are iterators
+def parse_rows(lines: Iterator[str], *, on_error: str = &quot;skip&quot;) -&gt; Iterator[Row]:
+for lineno, line in enumerate(lines, start=1):
+try:
+yield json.loads(line)
+except json.JSONDecodeError:
+if on_error == &quot;raise&quot;:
+raise ValueError(f&quot;malformed json at line {lineno}&quot;) from None
+361</p></section><section id="page-362"><small>Page 362</small><p>Chapter 13. Python for Data Engineering
+def valid(rows: Iterator[Row]) -&gt; Iterator[Row]:
+return (r for r in rows if r.get(&quot;user_id&quot;) and r.get(&quot;event_ts&quot;))
+def load(path: str, batch_size: int = 50_000) -&gt; Iterator[list[Row]]:
+yield from itertools.batched(valid(parse_rows(read_lines(path))), batch_size)
+Two details a reviewer checks. The with block lives inside the generator, so the file stays open across suspen‐
+sions and closes when the generator is exhausted or garbage-collected — if a caller abandons the generator
+early, close() raises GeneratorExit at the yield and the with still runs. And itertools.batched returns
+tuples; wrap in list only if the consumer mutates them.
+Interview probe. You wrap a generator pipeline in a try/except at the top level and errors from a middle stage
+are not caught until much later. Why? Strong answer. Nothing in a generator pipeline executes at construction
+time. The exception is raised when the consumer pulls, so the traceback surfaces at the for loop or the sum(),
+not at the line that built the pipeline. Handle errors inside the stage that can produce them, attach context such as
+file offset and line number, and route bad records to a dead-letter sink rather than letting one malformed line kill a
+50 GB job. Red flag. Candidate adds a broad except Exception: pass around the consumer, silently dropping
+an unknown number of rows.
+</p><h3 id="itertools-and-functools-483">itertools and functools</h3><p>
+These two modules are where interviewers separate fluent from adequate.
+•
+islice(it, n) takes a bounded prefix of an infinite or huge iterator — the right way to peek at a stream
+•
+without loading it.
+chain.from_iterable(parts) flattens a sequence of per-file iterators into one logical stream so
+downstream code never learns about file boundaries.
+•
+•
+groupby(rows, key=...) groups consecutive equal keys only. On unsorted input it produces multiple
+groups per key, which is a data-correctness bug that passes small tests. Sort first, or accept that on data
+already sorted by the group key — output of a sorted scan, a merge, or a Kafka partition ordered by key —
+groupby is the constant-memory grouping tool that a dict-based groupby is not. Also note the group
+iterator is invalidated when you advance to the next group.
+tee(it, 2) duplicates an iterator, but it buffers everything one branch has seen and the other has not. If
+the branches drift far apart it becomes an unbounded memory leak. Prefer two passes over a re-openable
+source.
+•
+•
+accumulate(values, func) gives running totals and running maxima in one pass; useful for cumulative
+session bytes or watermark progression.
+product, permutations for grid search over partition keys, pairwise for gap detection between consecut‐
+ive event timestamps.
+From functools: cache and lru_cache(maxsize=...) for expensive idempotent lookups such as a dimen‐
+sion-table probe, remembering that the cache holds strong references and keys on arguments, so caching on
+self leaks instances. cached_property for a per-instance lazily built object such as a compiled schema. par‐
+tial for pre-binding a connection or config into a callback passed to a thread pool or an Airflow operator. re‐
+duce mainly for folding a list of predicates or DataFrame filters into one expression. singledispatch for a
+serializer that dispatches on record type without an if-else ladder.
+362</p></section><section id="page-363"><small>Page 363</small><p>Chapter 13. Python for Data Engineering
+</p><h3 id="syntax-that-earns-its-place-484">Syntax that earns its place</h3><p>
+Comprehensions are faster than the equivalent append loop because the list build is specialised, and they carry
+their own scope, so the loop variable does not leak. Dict and set comprehensions matter more than people use
+them: {r[&quot;user_id&quot;]: r for r in rows} is a last-write-wins dedupe in one line.
+Unpacking is the readable alternative to indexing: first, *rest = parts, head, *_, tail =
+path.split(&quot;/&quot;), merged = base_config | overrides for dicts, and ** splat for building keyword argu‐
+ments from a config dict. Keyword-only parameters after a bare * prevent the &quot;someone passed the flags in
+the wrong order&quot; class of bug in wide function signatures.
+The walrus operator earns its keep in read loops and in comprehensions that would otherwise compute a value
+twice:
+while chunk := stream.read(1 &lt;&lt; 20):
+digest.update(chunk)
+late = [d for r in events if (d := r.event_ts- r.ingest_ts) &gt; threshold]
+Structural pattern matching is the clean way to handle polymorphic event payloads, because it destructures
+and tests shape in one construct:
+match event:
+case {&quot;type&quot;: &quot;order_placed&quot;, &quot;order_id&quot;: str(oid), &quot;items&quot;: [_, *
+_]}:
+handle_order(oid, event[&quot;items&quot;])
+case {&quot;type&quot;: &quot;order_placed&quot;}:
+raise ValueError(&quot;order_placed without items&quot;)
+case {&quot;type&quot;: other}:
+route_to_dlq(event, reason=f&quot;unknown type {other}&quot;)
+Mapping patterns match on a subset of keys, so extra keys are tolerated — exactly the right semantics for a
+forward-compatible event schema. F-string format specs are worth knowing cold for log and report output:
+f&quot;{rows:_}&quot;, f&quot;{ratio:.2%}&quot;, f&quot;{ts:%Y-%m-%d}&quot;, and f&quot;{path=}&quot; for debugging. Slices create copies for
+lists and views for memoryview; s[::-1] reverses, s[a:b] = [...] splices in place, and slicing beyond the
+end clamps rather than raising, which quietly hides off-by-one errors.
+</p><h3 id="context-managers-485">Context managers</h3><p>
+The protocol is __enter__ returning the resource and __exit__(exc_type, exc, tb) running on both the
+happy and the failing path, where returning a truthy value suppresses the exception — something you should
+almost never do. contextlib.contextmanager turns a generator into one, with setup before the yield and
+teardown in a finally.
+The pattern worth having memorised is the atomic write, because half-written output files are the most
+common cause of a corrupted partition:
+import os, tempfile
+from contextlib import contextmanager, ExitStack
+from collections.abc import Iterator
+from typing import IO
+@contextmanager
+def atomic_write(path: str, mode: str = &quot;wb&quot;) -&gt; Iterator[IO[bytes]]:
+directory= os.path.dirname(path) or &quot;.&quot;
+fd, tmp= tempfile.mkstemp(dir=directory, suffix=&quot;.tmp&quot;)
+363</p></section><section id="page-364"><small>Page 364</small><p>Chapter 13. Python for Data Engineering
+try:
+with os.fdopen(fd, mode) as handle:
+yield handle
+handle.flush()
+os.fsync(handle.fileno())
+os.replace(tmp, path) except BaseException:
+os.unlink(tmp)
+raise
+# atomic within a POSIX filesystem
+os.replace is atomic on a local filesystem; on object storage the equivalent is write-then-commit through a
+manifest, which is precisely what Iceberg and Delta Lake do. ExitStack handles a dynamic number of re‐
+sources — opening one output handle per partition where the partition set is only known at runtime — and
+stack.callback(fn) registers arbitrary cleanup. It also supports pop_all() to transfer ownership when a
+factory function must return a still-open resource.
+</p><h3 id="decorators-worth-writing-486">Decorators worth writing</h3><p>
+A decorator is a callable taking a function and returning a replacement, applied at definition time. func‐
+tools.wraps copies __name__, __doc__, __module__ and __wrapped__ so tracebacks, logging and in‐
+spect.signature stay truthful; omitting it is an instant review comment. A decorator that takes arguments is
+three levels deep: arguments to factory, function to decorator, call to wrapper.
+import functools, logging, random, time
+from collections.abc import Callable
+log= logging.getLogger(__name__)
+def retry[T](*, attempts: int = 3, base_delay: float = 0.5,
+retry_on: tuple[type[BaseException], ...] = (TimeoutError, ConnectionError)
+) -&gt; Callable[[Callable[..., T]], Callable[..., T]]:
+def decorate(fn: Callable[..., T]) -&gt; Callable[..., T]:
+@functools.wraps(fn)
+def wrapper(*args: object, **kwargs: object) -&gt; T:
+for attempt in range(1, attempts + 1):
+try:
+return fn(*args, **kwargs)
+except retry_on as exc:
+if attempt== attempts:
+raise
+sleep= base_delay * 2 ** (attempt- 1) * (1 + random.random())
+log.warning(&quot;retry&quot;, extra={&quot;fn&quot;: fn.__qualname__,
+&quot;attempt&quot;: attempt,
+&quot;error&quot;: repr(exc),
+&quot;sleep_s&quot;: round(sleep, 2)})
+time.sleep(sleep)
+raise AssertionError(&quot;unreachable&quot;)
+return wrapper
+return decorate
+The three a data engineer actually ships are this retry with exponential backoff and jitter on a narrow
+exception tuple, a timing decorator that emits duration and row count to the metrics sink, and a structured-
+logging decorator that binds a correlation ID and task instance into every record so a failed run can be traced
+across services. The retry above is the one interviewers dig into: retrying a non-idempotent write, retrying on
+ValueError, or retrying without jitter across a thousand tasks are all real incidents.
+364</p></section><section id="page-365"><small>Page 365</small><p>Chapter 13. Python for Data Engineering
+</p><h3 id="typing-that-earns-its-keep-487">Typing that earns its keep</h3><p>
+Use built-in generics ( list[str], dict[str, int], Iterator[Row]) and the pipe union ( str | None); typ‐
+ing.List and Optional are legacy spellings. Beyond that, four constructs pay for themselves in pipeline code.
+•
+•
+•
+•
+Protocol for structural typing: declare what a sink must do ( def write(self, batch: list[Row]) -&gt;
+None) rather than forcing every implementation to inherit a base class. This is how you keep an S3 writer, a
+local writer and a test spy interchangeable without an ABC hierarchy.
+TypeVar / PEP 695 generics ( def first[T](it: Iterable[T]) -&gt; T | None) so helper functions pre‐
+serve element types instead of collapsing to Any.
+Literal for closed string domains — Literal[&quot;append&quot;, &quot;overwrite&quot;, &quot;error&quot;] on a write mode
+catches the typo that would otherwise surface as a silent no-op at 3 a.m.
+TypedDict for row shapes that must stay plain dicts because they cross a JSON or Spark boundary, with
+total=False or NotRequired for optional fields.
+The practical stance on mypy: run it in strict mode on the core library modules and the public interfaces, and
+leave scripts and notebooks untyped rather than scattering # type: ignore. Type third-party dataframe code
+loosely — Spark and pandas stubs fight you — and put the effort where the types encode a contract: function
+signatures at module boundaries, the row shapes, and the config objects. Types in Python are not enforced at
+runtime; they are a machine-checked comment, and their value in a pipeline codebase is that a refactor of a
+column name fails in CI instead of in a backfill.
+</p><h3 id="the-gil-stated-accurately-488">The GIL, stated accurately</h3><p>
+The global interpreter lock is a single mutex in CPython that a thread must hold to execute bytecode or touch
+any PyObject. It exists because CPython&#x27;s memory model is non-atomic reference counting: every Py_INCREF/
+Py_DECREF is a plain increment on a shared field, and making all of them atomic would cost far more in the
+single-threaded case than the lock costs in the multi-threaded case. The GIL is therefore a performance
+decision about refcounting, not a design statement about concurrency.
+What it protects: interpreter internals — refcounts, the small-object allocator, dict and list internal state during
+a single bytecode op. What it prevents: two threads running Python bytecode at the same instant, so pure-
+Python CPU work does not scale past one core no matter how many threads you start.
+The lock is dropped constantly. CPython releases it every sys.getswitchinterval() (default 5 ms) to let an‐
+other thread run, and any C extension may release it around a long call. socket.recv, file reads, hashlib
+over a large buffer, zlib/ zstandard compression, most of NumPy&#x27;s elementwise and BLAS kernels, and the
+Arrow and Parquet C++ readers all release the GIL while they work. That is why threads are the right
+primitive for network fan-out and why a NumPy-heavy pipeline sometimes does scale on threads.
+Two things candidates get wrong, in both directions:
+•
+•
+&quot;The GIL makes my code thread-safe.&quot; It does not. It guarantees that a single bytecode instruction
+completes, not that a statement does. counter += 1 is LOAD, ADD, STORE; a switch between load and
+store loses an update. list.append happens to be atomic today because it is one C call, but
+if key not in d: d[key] = compute() is a race, and relying on which operations are accidentally atomic
+is unmaintainable. Use a lock or a queue.
+&quot;The GIL means threads are pointless, always use multiprocessing.&quot; Wrong for the workload data engineers
+actually have. A thread blocked in read() holds no GIL, so 64 threads issuing object-storage GETs give
+365</p></section><section id="page-366"><small>Page 366</small><p>Chapter 13. Python for Data Engineering
+roughly 64x the throughput of a serial loop, while 64 processes would give the same throughput at 64x the
+memory.
+Free-threaded Python (PEP 703) removes the GIL entirely: biased/deferred reference counting, per-object
+locks, and a thread-safe allocator. It shipped as an experimental build in 3.13 ( python3.13t) and became an
+officially supported build configuration in 3.14, with single-threaded overhead down to roughly the high
+single digits in percent. It is still not the default interpreter, and C extensions must declare Py_mod_gil sup‐
+port or the runtime re-enables the GIL for you. Treat it as production-viable for pure-Python and Rust-
+extension workloads, and verify per-dependency for anything else. The other direction is subinterpreters (PEP
+684/734, concurrent.interpreters): each interpreter gets its own GIL inside one process, so you get
+process-like isolation with thread-like startup cost, but objects still cannot be shared — you pass bytes or use
+channels.
+Interview probe. Your ETL step spends 90 seconds hashing 4 GB of records and 90 seconds fetching them from
+object storage. Where do threads help? Strong answer. Both, but for different reasons. The fetch is blocking IO,
+so threads overlap wait time. The hashing helps only because hashlib releases the GIL for buffers over a size
+threshold, so it genuinely runs in parallel in C. If the hash were implemented as a Python loop over bytes, threads
+would give zero speedup and slightly negative throughput from switch overhead. Red flag. Candidate says the
+GIL means &quot;Python can only use one core&quot;, full stop, and cannot name a single GIL-releasing call.
+</p><h3 id="threads-489">Threads</h3><p>
+Use concurrent.futures.ThreadPoolExecutor rather than raw threading.Thread unless you need a long-
+lived daemon. Size the pool by target concurrency, not by core count: for S3 GETs, 32–128 workers per process
+is normal, bounded by the HTTP connection pool. A classic failure is 100 threads against a botocore client
+whose default max_pool_connections is 10 — you get serialised requests plus urllib3 connection-pool-full
+warnings.
+Thread safety in practice means: share nothing mutable, or protect it. queue.Queue is the pattern that survives
+review because it bundles the lock, the condition variable, and backpressure via maxsize.
+from __future__ import annotations
+import concurrent.futures as cf
+import threading
+from collections.abc import Iterable, Iterator
+import boto3
+from botocore.config import Config
+_local= threading.local()
+def _client():
+# boto3 clients are not thread-safe to create concurrently but are safe to
+# call once built; one client per thread is the cheap, correct compromise.
+if not hasattr(_local, &quot;s3&quot;):
+_local.s3 = boto3.client(
+&quot;s3&quot;,
+config=Config(max_pool_connections=64, retries={&quot;max_attempts&quot;: 5, &quot;mode&quot;: &quot;adaptive&quot;}),
+)
+return _local.s3
+def fetch_many(bucket: str, keys: Iterable[str], concurrency: int = 64) -&gt; Iterator[tuple[str, bytes]]:
+with cf.ThreadPoolExecutor(max_workers=concurrency) as pool:
+futures = {pool.submit(lambda k: _client().get_object(Bucket=bucket, Key=k)[&quot;Body&quot;].read(),
+k): k
+366</p></section><section id="page-367"><small>Page 367</small><p>Chapter 13. Python for Data Engineering
+for k in keys}
+for fut in cf.as_completed(futures):
+key= futures[fut]
+try:
+yield key, fut.result()
+except Exception as exc: # log and continue; one bad key must not kill the batch
+print(f&quot;failed key={key} error={exc!r}&quot;)
+Two details reviewers look for. First, as_completed yields in completion order, so downstream code must not
+assume input order; use executor.map if order matters and you can tolerate head-of-line blocking. Second,
+this version materialises all futures before consuming any — for a thousand keys that is fine, for ten million it
+is not, and you need a bounded submission window (submit 2 * concurrency, and submit one more each
+time one completes).
+</p><h3 id="processes-490">Processes</h3><p>
+ProcessPoolExecutor gives real parallelism for pure-Python CPU work at the cost of a process boundary.
+Everything crossing that boundary is pickled: the function must be importable at module level (no lambdas, no
+closures, no locally defined classes), and arguments and results are serialised, copied through a pipe, and
+deserialised.
+Start methods matter. fork copies the parent&#x27;s address space lazily; it is fast and lets children inherit
+already-loaded data, but it is unsafe in a process holding locks or threads — the classic symptom is a hang
+inside a logging handler or a boto3 session. spawn starts a fresh interpreter and re-imports your module,
+which is safe but costs ~50–200 ms per worker and re-pays every import. macOS defaults to spawn, and Py‐
+thon 3.14 made spawn the default on Linux too, so code that &quot;works on the cluster&quot; and hangs on a laptop is
+usually a fork-inheritance assumption. Any process using CUDA must use spawn or forkserver; forking after
+CUDA initialisation corrupts the context.
+The cost of moving data dominates. Pickling a 1 GB pandas DataFrame to a worker and back means roughly 2
+GB of copying plus serialisation CPU, which can easily exceed the compute you parallelised. Options in order
+of preference: send the file path and let the worker read it; use Arrow IPC with multipro‐
+cessing.shared_memory so the payload is mapped, not copied; or use a memoryview over a shared_memory
+buffer for numeric arrays.
+from multiprocessing import shared_memory
+import numpy as np
+def publish(arr: np.ndarray) -&gt; tuple[str, tuple[int, ...], str]:
+shm = shared_memory.SharedMemory(create=True, size=arr.nbytes)
+np.ndarray(arr.shape, dtype=arr.dtype, buffer=shm.buf)[:] = arr
+return shm.name, arr.shape, arr.dtype.str # cheap to pickle
+def consume(name: str, shape: tuple[int, ...], dtype: str) -&gt; float:
+shm = shared_memory.SharedMemory(name=name)
+view = np.ndarray(shape, dtype=np.dtype(dtype), buffer=shm.buf) # zero copy
+try:
+return float(view.mean())
+finally:
+shm.close()
+367</p></section><section id="page-368"><small>Page 368</small><p>Chapter 13. Python for Data Engineering
+Interview probe. A ProcessPoolExecutor job that runs in 40 s single-threaded takes 55 s with 8 workers. Why?
+Strong answer. Serialisation and start-up dominate. Under spawn each worker re-imports pandas and the project
+package, and each task ships a large DataFrame chunk both ways. Measure by timing a no-op task with the same
+payload; if the empty round trip is most of the wall time, restructure to pass file paths or byte ranges, batch tasks
+with a larger chunksize, or drop to threads if the inner work releases the GIL. Red flag. Candidate blames &quot;GIL
+contention&quot; in a multi-process program, or proposes more workers.
+</p><h3 id="asyncio-491">asyncio</h3><p>
+The event loop is a single-threaded scheduler over non-blocking sockets. A coroutine runs until it hits an
+await on something not yet ready, yields control, and the loop resumes it when the selector reports readiness.
+There is no preemption: the loop can only switch at an await point. Hence the rule that governs everything —
+one blocking call poisons the loop. requests.get, time.sleep, psycopg2 (the sync driver), a 200 ms pan‐
+das operation: each stalls every other task in the process. Offload with await asyncio.to_thread(fn, ...),
+and set loop.slow_callback_duration under PYTHONASYNCIODEBUG=1 to find offenders.
+asyncio.gather fans out and waits for all, returning results in argument order; it is the wrong tool when you
+want to stream results or when a failure should cancel siblings. asyncio.as_completed streams.
+asyncio.TaskGroup (3.11+) is the modern default: structured concurrency, so leaving the async with block
+waits for every child, and any child exception cancels the rest and raises an ExceptionGroup. Bound concur‐
+rency with a Semaphore — an unbounded gather over a million URLs will exhaust file descriptors before it
+exhausts patience.
+import asyncio
+import random
+from dataclasses import dataclass
+import httpx
+@dataclass(frozen=True, slots=True)
+class Page:
+cursor: str
+body: bytes
+class IngestClient:
+def __init__(self, base_url: str, *, concurrency: int = 20, rps: float = 50.0) -&gt; None:
+self._sem = asyncio.Semaphore(concurrency)
+self._interval= 1.0 / rps
+self._next_slot= 0.0
+self._rate_lock= asyncio.Lock()
+self._client= httpx.AsyncClient(base_url=base_url, timeout=httpx.Timeout(10.0, connect=3.0))
+async def __aenter__(self) -&gt; &quot;IngestClient&quot;:
+return self
+async def __aexit__(self, *exc_info: object) -&gt; None:
+await self._client.aclose()
+async def _throttle(self) -&gt; None:
+# Single-threaded loop, so a simple monotonic slot allocator is a correct token bucket.
+async with self._rate_lock:
+now = asyncio.get_running_loop().time()
+self._next_slot= max(now, self._next_slot) + self._interval
+delay= self._next_slot- now- self._interval
+if delay &gt; 0:
+await asyncio.sleep(delay)
+async def fetch(self, cursor: str, *, attempts: int = 5) -&gt; Page:
+368</p></section><section id="page-369"><small>Page 369</small><p>Chapter 13. Python for Data Engineering
+for attempt in range(attempts):
+await self._throttle()
+async with self._sem:
+try:
+resp = await self._client.get(&quot;/events&quot;, params={&quot;cursor&quot;: cursor})
+if resp.status_code in (429, 500, 502, 503, 504):
+raise httpx.HTTPStatusError(&quot;retryable&quot;, request=resp.request, response=resp)
+resp.raise_for_status()
+return Page(cursor=cursor, body=resp.content)
+except (httpx.TransportError, httpx.HTTPStatusError):
+if attempt== attempts- 1:
+raise
+await asyncio.sleep((2 ** attempt) * 0.2 + random.uniform(0, 0.2))
+raise AssertionError(&quot;unreachable&quot;)
+async def ingest(cursors: list[str]) -&gt; list[Page]:
+pages: list[Page] = []
+async with IngestClient(&quot;https://api.internal.example&quot;) as client:
+async with asyncio.timeout(300): # cancels the whole group on overrun
+async with asyncio.TaskGroup() as tg:
+tasks = [tg.create_task(client.fetch(c)) for c in cursors]
+pages = [t.result() for t in tasks]
+return pages
+Note the sleep is outside the semaphore: holding a concurrency slot while backing off wastes it. Cancellation
+propagates as asyncio.CancelledError, which is a BaseException — never swallow it in a bare except Ex‐
+ception, and do cleanup in finally or an async context manager so a cancelled task still closes its connec‐
+tion.
+Interview probe. An async ingester achieves 8 requests per second even though the semaphore allows 100. How
+do you diagnose it? Strong answer. Suspect a blocking call on the loop first. Run with PYTHONASYNCIODEBUG=1, or
+attach py-spy dump and look for a stack sitting in ssl, json.loads, or a sync DB driver. Second suspect is
+accidental serialisation — an await inside the loop that builds the tasks, or one shared lock held across the
+request. Third is the server: check whether it is returning 429s that your retry hides. Red flag. Candidate adds
+more async def keywords, or raises the semaphore limit, without measuring where the time goes.
+369</p></section><section id="page-370"><small>Page 370</small><p>Chapter 13. Python for Data Engineering
+</p><h3 id="choosing-a-concurrency-model-492">Choosing a concurrency model</h3><p>
+Yes so use asyncio with
+a bounded semaphore
+Does the client library
+expose a native async
+API
+No so use
+ThreadPoolExecutor sized
+to target concurrency
+Mostly waiting on IO
+Yes so use NumPy or
+Polars or DuckDB or
+Spark
+Where does the hot path
+spend time
+Mostly burning CPU in
+Python
+Can the work be
+vectorised or pushed to
+an engine
+No and payload is small
+so use
+ProcessPoolExecutor
+Mixed IO and CPU
+Async or thread front
+end plus to
+thread or a
+_
+process pool for the CPU
+stage
+No and payload is large
+so shard by file and run
+separate processes
+Figure 13.2 — Choosing a concurrency model
+Workload Payload
+per task
+Library sup‐
+port
+Recommended model Why
+10k object-storage
+GETs
+KB to MB sync SDK only ThreadPoolExecutor, 32–128
+workers
+GIL released in socket IO; no
+serialisation cost
+REST API pagination,
+rate limited
+small JSON httpx/
+aiohttp async
+asyncio + Semaphore tens of thousands of in-flight
+requests on one thread
+JDBC/ODBC extracts large result
+sets
+blocking driver threads, or one process per
+table
+driver holds the GIL only in C
+wait
+Pure-Python parsing or
+scoring
+small none ProcessPoolExecutor, chunks‐
+ize tuned
+only way to use multiple cores
+pre-3.14t
+NumPy or Arrow com‐
+pute
+large arrays releases GIL threads over shared memory zero-copy, real parallelism
+Joins, aggregations,
+sorts on GB+
+very large Polars, Duck‐
+DB, Spark
+push into the engine engine parallelises and spills;
+Python does not
+Per-partition trans‐
+forms over 5k files
+one file
+each
+any separate OS processes or tasks
+in the orchestrator
+isolation and restartability beat
+in-process pools
+The honest note: for CPU-bound data work the right answer is almost never Python threads or processes. It is
+to stop writing the loop. A ProcessPoolExecutor over 8 cores buys 6x; replacing a per-row Python loop with
+a vectorised Polars expression or a DuckDB query buys 50–500x and gets you spilling, parallelism and a query
+optimiser for free. Reach for process pools when the work is genuinely irregular per item — parsing weird
+XML, calling a C library per file, running a model that is not batchable.
+370</p></section><section id="page-371"><small>Page 371</small><p>Chapter 13. Python for Data Engineering
+</p><h3 id="memory-493">Memory</h3><p>
+CPython allocates small objects (under 512 bytes) from pymalloc: 4 KB pools carved out of 1 MB arenas,
+backed by mmap. Larger objects go straight to malloc. Objects die by reference counting — deterministic and
+immediate — with a generational cyclic collector as a backstop for reference cycles, which gc.collect()
+forces and gc.freeze() helps in fork-heavy servers.
+del x removes a name binding and decrements one refcount. It frees memory only if that was the last refer‐
+ence. Common culprits keeping the count above zero: a traceback captured in an exception object, a closure,
+an entry in a module-level cache or functools.lru_cache, a live pandas view, or an interactive _ binding.
+And even when the object is freed, the arena returns to the OS only when every pool inside it is empty, so a
+long-running worker that allocated a peak of 12 GB will typically keep showing 12 GB RSS. That is fragment‐
+ation, not a leak, and it is why RSS and heap disagree.
+Concrete numbers, Python 3.12 on 64-bit:
+Structure holding 1,000,000 integers Approximate memory Composition
+list[int] of values above 256 ~36 MB 8 MB of pointers plus 28 bytes per int object
+list[int] of values 0–256 ~8.5 MB pointers only; small ints are cached singletons
+array.array(&quot;q&quot;, ...) ~8 MB unboxed C int64
+numpy.ndarray dtype int64 ~8 MB plus ~100 bytes header one contiguous buffer
+A plain instance with three attributes costs roughly 48 bytes of object header plus a key-sharing dict;
+__slots__ = (&quot;event_id&quot;, &quot;ts&quot;, &quot;payload&quot;) drops it to about 64 bytes total and removes __dict__ en‐
+tirely, which matters at 10M objects and is free at 10K. @dataclass(slots=True) gives you both. Interning
+( sys.intern) collapses duplicate strings — worth it for high-cardinality-but-repeated column values parsed
+from JSON, though categorical dtypes or Arrow dictionary encoding solve the same problem better.
+Measure with tracemalloc for Python-level allocation and memory_profiler for RSS over time:
+import tracemalloc
+tracemalloc.start(25)
+snap_before= tracemalloc.take_snapshot()
+frame = load_daily_events(&quot;2026-08-31&quot;)
+snap_after= tracemalloc.take_snapshot()
+for stat in snap_after.compare_to(snap_before, &quot;lineno&quot;)[:10]:
+print(stat) # allocation site, size delta, count delta
+tracemalloc sees only Python allocations, so it will not explain memory held by a NumPy buffer or an Arrow
+pool. For those, use pyarrow.total_allocated_bytes(), mprof run/ mprof plot, or read /proc/self/
+status for VmRSS directly.
+Interview probe. A worker&#x27;s RSS climbs to 30 GB over six hours and never drops, but tracemalloc shows a flat
+400 MB of live objects. What is happening? Strong answer. Live Python objects are flat, so it is not a classic leak.
+Candidates: arena fragmentation from a large transient peak, memory held by a C extension outside
+tracemalloc&#x27;s view, or an unbounded native cache. Confirm by comparing VmRSS with tracemal‐
+loc.get_traced_memory() and the Arrow/NumPy pool counters, then either cap peak allocation by chunking or
+recycle the worker after N tasks — maxtasksperchild exists for exactly this. Red flag. Candidate suggests calling
+gc.collect() in a loop, or claims del returns memory to the OS.
+371</p></section><section id="page-372"><small>Page 372</small><p>Chapter 13. Python for Data Engineering
+</p><h3 id="streaming-and-chunking-494">Streaming and chunking</h3><p>
+The primary memory strategy is not tuning the allocator, it is never holding the dataset. Prefer generators to
+lists, itertools.islice to manual index arithmetic, and row-group iteration to whole-file reads.
+from collections.abc import Iterator
+from itertools import islice
+import pyarrow.parquet as pq
+def batched_rows(rows: Iterator[dict], size: int = 10_000) -&gt; Iterator[list[dict]]:
+it = iter(rows)
+while chunk := list(islice(it, size)):
+yield chunk
+def scan_row_groups(path: str, columns: list[str]) -&gt; Iterator[pq.pa.Table]:
+pf= pq.ParquetFile(path)
+for i in range(pf.num_row_groups):
+# Peak memory is one row group of the projected columns, not the file.
+yield pf.read_row_group(i, columns=columns)
+Python 3.12+ has itertools.batched, which is the same thing in C. For CSV, pandas.read_csv(...,
+chunksize=...) returns an iterator; for Parquet, pq.ParquetFile.iter_batches(batch_size=...) is finer-
+grained than row groups. Column projection is usually the bigger win: reading 6 of 80 columns cuts both IO
+and memory by an order of magnitude before any chunking helps.
+</p><h3 id="profiling-and-the-optimisation-ladder-495">Profiling and the optimisation ladder</h3><p>
+Measure first, and measure the thing users wait for. Four tools, four jobs:
+•
+cProfile for a whole run, deterministic, ~30% overhead: python -m cProfile -o run.prof -m
+pipeline.daily then snakeviz run.prof for the icicle view. Sort by tottime to find the function itself,
+cumtime to find the caller to blame.
+•
+•
+•
+line_profiler ( @profile plus kernprof -lv) once you know the function and need the line.
+py-spy for anything already running, including production: py-spy dump --pid 4711 for an instant stack
+of every thread, py-spy top --pid 4711 live,
+py-spy record -o flame.svg --pid 4711 --subprocesses. It is a sampling profiler in a separate process,
+so it needs no code change and adds no measurable overhead — the only way to diagnose a stuck Airflow
+task or a slow Spark driver.
+timeit for microbenchmarks, with the caveat that a 200 ns win in a function called twice is noise.
+Then climb the ladder in order, stopping as soon as the number is good enough:
+1.
+2.
+3.
+4.
+Better algorithm or less data. A dict lookup instead of a linear scan, a semi-join instead of a cross product,
+predicate pushdown so the file is never read. This is where the 100x lives.
+Vectorise. Move the loop into NumPy, Arrow or Polars expressions so it runs in C over contiguous memory.
+Cheap Python hygiene inside loops that must stay: hoist attribute lookups ( append = out.append), avoid
+re-compiling regexes, use str.join over +=, and prefer built-ins implemented in C ( sum, map, any, col‐
+lections.Counter, bisect) over hand-rolled equivalents.
+Change engine: Polars for in-process DataFrames, DuckDB for SQL over Parquet, both of which are multi-
+threaded and out-of-core.
+372</p></section><section id="page-373"><small>Page 373</small><p>5.
+Chapter 13. Python for Data Engineering
+Only then, Cython, a Rust extension via PyO3, or distribute across a cluster. These are weeks of work and
+permanent maintenance cost; earn them with a profile.
+</p><h3 id="project-structure-that-survives-review-496">Project structure that survives review</h3><p>
+Interview loops rarely ask &quot;show me your repo layout&quot;, but every system-design-in-code round exposes it. The
+shape you want is src layout with a pure core.
+pipelines-orders/
+pyproject.toml
+uv.lock
+src/orders/
+__init__.py # version only, no imports with side effects
+config.py # Settings class, loaded once at the edge
+errors.py # exception hierarchy
+logging_setup.py # dictConfig, run_id contextvar
+ports.py # Protocols: SourceReader, SinkWriter, Clock
+transform.py # PURE functions: data in, data out, no IO
+adapters/
+s3_reader.py
+iceberg_writer.py
+orders_api.py
+cli.py # composition root: build adapters, call core
+tests/
+unit/ integration/ conftest.py
+src/ exists for one reason: it makes it impossible to import your package from the repo root by accident.
+Without it, import orders picks up the working-directory copy, your tests never exercise the installed artifact,
+and a missing py.typed or a file you forgot to add to the wheel only fails in production. With src/, pytest
+runs against the installed package ( uv pip install -e .) and packaging bugs surface locally.
+A module is one .py file; a package is a directory with __init__.py. Keep __init__.py nearly empty. The
+common failure is a package whose __init__.py imports every submodule &quot;for convenience&quot;: now importing
+orders.transform in a unit test drags in boto3, a Spark session and a Snowflake driver, the test suite takes 40
+seconds to collect, and a circular import appears the first time an adapter imports a type from the core. Re-
+export deliberately, at most a handful of names, and never do IO at import time — no boto3.client() at
+module scope, no os.environ[&quot;DB_URL&quot;] at module scope. Import-time work runs on every Airflow DAG
+parse, which is every 30 seconds per file.
+The central discipline is separating IO from transformation. A function that reads S3, parses JSON, drops
+duplicates and writes Iceberg is untestable without cloud credentials. Split it: adapters do IO and nothing else;
+the core takes in-memory data (dicts, dataclasses, a DataFrame) and returns data. This is ports and adapters
+— the core depends on Protocol types, and cli.py is the only place that knows an S3 bucket exists.
+from collections.abc import Iterable, Iterator
+from typing import Protocol
+class SourceReader(Protocol):
+def read(self, partition_date: str) -&gt; Iterator[dict[str, object]]: ...
+class SinkWriter(Protocol):
+def write(self, rows: Iterable[NormalisedOrder], *, run_id: str) -&gt; int: ...
+Protocol gives structural typing: a FakeReader in tests satisfies it with no inheritance and no registration,
+and mypy still checks it.
+373</p></section><section id="page-374"><small>Page 374</small><p>Chapter 13. Python for Data Engineering
+Settings object
+Composition root: cli
+main
+Adapter: S3 JSON reader
+Port: SourceReader
+protocol
+Pure core: parse and
+validate
+Pure core: dedupe and
+aggregate
+Port: SinkWriter
+protocol
+Unit tests attach here
+with zero IO
+Adapter: Iceberg writer
+Integration tests use
+testcontainers
+Figure 13.3 — Project structure that survives review
+Configuration lives in config.py and is passed down as an argument. Secrets never live in the repo, never in
+pyproject.toml, and ideally never in a plain environment variable that gets echoed into a log on crash —
+they come from the platform&#x27;s secret manager (Vault, AWS Secrets Manager, a mounted Kubernetes secret)
+and are fetched in the composition root.
+374</p></section><section id="page-375"><small>Page 375</small><p>Chapter 13. Python for Data Engineering
+Interview probe. Your batch job reads from Kafka, enriches from a REST API and writes to Iceberg. How do you
+unit test the enrichment logic without any of those three? Strong answer. The enrichment is a pure function en‐
+rich(orders, customer_lookup) where customer_lookup is a Mapping or a Protocol with one method. The
+Kafka consumer, the HTTP client and the Iceberg writer are adapters injected at the composition root. Unit tests
+pass a dict; integration tests pass the real client against testcontainers. I would show the Protocol and the fake.
+Red flag. Candidate reaches straight for unittest.mock.patch(&quot;orders.pipeline.requests.get&quot;). Patching by
+string path tests the implementation, not the behaviour, and breaks on every refactor.
+</p><h3 id="dependencies-and-environments-in-2026-497">Dependencies and environments in 2026</h3><p>
+Tool Resolution speed Lockfile Best when
+uv Rust resolver, typically
+seconds for a large tree
+uv.lock, cross-platform,
+hash-pinned
+Default for new work; also manages Python
+versions and replaces pip, venv, pipx
+Poetry Slower resolution on wide
+trees
+poetry.lock Existing repos, teams invested in its plugin and
+publishing flow
+PDM Fast, PEP 582 heritage pdm.lock Teams wanting standards-first pyproject with flex‐
+ible backends
+pip + pip-
+compile
+Slow but universal requirements.txt with --
+generate-hashes
+Locked-down build images where only pip is al‐
+lowed
+pip + con‐
+straints
+No resolution guarantees constraints.txt Pinning transitive versions inside an environment
+you do not own, such as a vendor Spark image
+Use uv unless the repo already has something. The practical wins are that uv sync --frozen in CI is fast
+enough that nobody caches wheels by hand, and uv lock produces a resolution valid across platforms so a
+Mac laptop and a Linux executor install the same versions.
+Pinning strategy: applications pin exactly, libraries constrain loosely. A pipeline is an application. Declare
+ranges in pyproject.toml ( pyarrow&gt;=17,&lt;20) so upgrades are possible, and commit the lockfile with hashes
+so installs are byte-reproducible. Hashes matter more than versions — a version can be yanked and re-
+uploaded on a private mirror; a hash cannot.
+Reproducibility in a year is not achieved by the lockfile alone. The lockfile pins Python packages; it does not
+pin the Python interpreter, the C libraries that pyarrow and psycopg bind to, the JVM under PySpark, or the
+timezone database that changes your America/Santiago timestamps. That is the honest argument for contain‐
+ers: a venv gives you Python-level reproducibility, an image gives you OS-level reproducibility. Build one
+image, digest-pin it ( @sha256:..., never :latest), and run the same digest in dev and prod. Inside the
+image, still use a venv — it keeps your dependencies off the system Python that the base image&#x27;s own tooling
+needs.
+For Spark specifically, the driver and every executor must have identical dependencies. Ship a zipped venv or a
+wheel via --archives/ spark.archives rather than pip install on each node, and never assume the
+cluster&#x27;s ambient pandas matches yours.
+</p><h3 id="configuration-498">Configuration</h3><p>
+Three sources, in increasing order of ceremony: environment variables, config files, a config service.
+Environment variables are the right default for anything that varies per environment and is short; they are
+what schedulers and Kubernetes natively inject. Files (YAML/TOML) win when config is structured or long —
+375</p></section><section id="page-376"><small>Page 376</small><p>Chapter 13. Python for Data Engineering
+a list of 40 source tables belongs in a file, versioned with the code. A config service (Consul, AppConfig,
+LaunchDarkly) is for values that must change without a deploy, which is rare in batch and occasionally real in
+streaming.
+Layer them with a defined precedence: defaults in code, then a file for the environment, then environment
+variables, then explicit CLI flags. Validate once, at startup, with Pydantic Settings.
+from pydantic import Field, PostgresDsn, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+class Settings(BaseSettings):
+model_config= SettingsConfigDict(
+env_prefix=&quot;ORDERS_&quot;, env_file=&quot;.env&quot;, frozen=True, extra=&quot;forbid&quot;
+)
+environment: str = &quot;dev&quot;
+source_bucket: str
+warehouse_dsn: PostgresDsn
+warehouse_password: SecretStr
+batch_size: int = Field(default=10_000, ge=1, le=1_000_000)
+max_late_days: int = Field(default=3, ge=0)
+settings= Settings() # called once, in cli.py, not at import of transform.py
+extra=&quot;forbid&quot; turns a typo&#x27;d ORDERS_BATCH_SIZE_ into an immediate startup failure instead of a silent de‐
+fault. SecretStr keeps the password out of repr() and out of the traceback that your error tracker uploads.
+frozen=True stops a helper mutating config mid-run. Fail fast: a job that dies in 200 ms because
+max_late_days is &quot;three&quot; costs nothing; one that dies 40 minutes in after writing half a partition costs a
+backfill.
+Never call os.environ inside a transform. It makes the function&#x27;s behaviour invisible in its signature,
+unmockable without monkeypatch, and non-deterministic across executors, where the environment may
+genuinely differ. Pass the value in.
+</p><h3 id="errors-that-a-reviewer-respects-499">Errors that a reviewer respects</h3><p>
+Define one base exception per package and derive from it. Callers can then write except OrdersError to
+catch everything you raise and nothing you did not.
+class OrdersError(Exception):
+&quot;&quot;&quot;Base for all errors raised by this package.&quot;&quot;&quot;
+class ConfigError(OrdersError): ...
+class SchemaViolation(OrdersError):
+def __init__(self, *, table: str, column: str, expected: str, got: str) -&gt; None:
+super().__init__(f&quot;{table}.{column}: expected {expected}, got {got}&quot;)
+self.table, self.column, self.expected, self.got= table, column, expected, got
+class TransientUpstreamError(OrdersError): ... # retryable
+class PermanentUpstreamError(OrdersError): ... # not retryable
+Carrying structured attributes, not just a message string, is what lets the caller decide: quarantine the row,
+page someone, or skip the partition. The retryable/permanent split at the type level is what makes the retry
+decorator below honest.
+Catch narrowly. except Exception at a boundary where you log and re-raise is fine; except Exception:
+pass is not. A bare except: is worse, because it also catches KeyboardInterrupt and SystemExit, which de‐
+376</p></section><section id="page-377"><small>Page 377</small><p>Chapter 13. Python for Data Engineering
+rive from BaseException, not Exception — your Ctrl-C or the SIGTERM handler that Kubernetes uses to
+drain the pod gets swallowed and the job hangs until the hard kill.
+Always chain: raise SchemaViolation(...) from exc. Without from, Python still shows &quot;During handling of
+the above exception, another occurred&quot;, but with from you get &quot;The above exception was the direct cause&quot;,
+and __cause__ is set so structured error reporting can walk it. Use raise ... from None only when the inner
+exception is genuinely noise, such as an ImportError you are converting into a feature-flag message.
+Retry versus fail fast. Retry when the failure is transient and the operation is idempotent: a 503, a connection
+reset, a throttled S3 GET, a deadlock detected from Postgres. Fail fast on 400s, auth failures, schema viola‐
+tions and anything that will fail identically on the next attempt — retrying those just multiplies your bill and
+delays the alert.
+import random, time
+from collections.abc import Callable
+from functools import wraps
+from typing import ParamSpec, TypeVar
+P, R = ParamSpec(&quot;P&quot;), TypeVar(&quot;R&quot;)
+class RetryExhausted(OrdersError): ...
+def retry(
+*,
+retry_on: tuple[type[Exception], ...],
+attempts: int = 5,
+base_delay: float = 0.5,
+max_delay: float = 30.0,
+budget_seconds: float = 120.0,
+) -&gt; Callable[[Callable[P, R]], Callable[P, R]]:
+&quot;&quot;&quot;Exponential backoff with full jitter, an allowlist and a wall-clock budget.&quot;&quot;&quot;
+def decorate(fn: Callable[P, R]) -&gt; Callable[P, R]:
+@wraps(fn)
+def wrapper(*args: P.args, **kwargs: P.kwargs) -&gt; R:
+deadline = time.monotonic() + budget_seconds
+last: Exception | None = None
+for attempt in range(1, attempts + 1):
+try:
+return fn(*args, **kwargs)
+except retry_on as exc:
+last = exc
+backoff = min(max_delay, base_delay * 2 ** (attempt- 1))
+sleep= random.uniform(0.0, backoff)
+if attempt== attempts or time.monotonic() + sleep &gt; deadline:
+break
+log.warning(
+&quot;retrying_call&quot;,
+extra={&quot;fn&quot;: fn.__qualname__, &quot;attempt&quot;: attempt,
+&quot;sleep_s&quot;: round(sleep, 3), &quot;error&quot;: type(exc).__name__},
+)
+time.sleep(sleep)
+raise RetryExhausted(f&quot;{fn.__qualname__} failed after {attempt} attempts&quot;) from last
+return wrapper
+return decorate
+Three details a reviewer looks for. Full jitter ( uniform(0, backoff), not backoff + uniform(0, 1)) is what
+actually decorrelates 500 executors that all failed at the same instant; without it you rebuild the thundering
+herd on every retry wave. The wall-clock budget bounds the worst case independently of attempts, so a task
+with a 15-minute SLA cannot spend 20 minutes sleeping. The allowlist means an unexpected TypeError in
+your own code surfaces immediately instead of being retried five times.
+377</p></section><section id="page-378"><small>Page 378</small><p>Chapter 13. Python for Data Engineering
+Retrying a non-idempotent write is a bug because the retry may be a duplicate, not a repeat. A POST /pay‐
+ments that times out at the client may well have succeeded server-side; retrying charges twice. Same for IN‐
+SERT without a key, or an append to a Delta table where the first commit landed but the ack was lost. Make
+the write idempotent first — a deterministic idempotency key on the API, MERGE on a natural key, INSERT
+OVERWRITE of a whole partition, or Iceberg&#x27;s atomic commit — then retry is safe by construction.
+Interview probe. Your loader retries on failure and yesterday&#x27;s partition has 1.4x the expected rows. Walk me
+through it. Strong answer. Almost certainly a retried non-idempotent append: the first write committed, the
+response was lost or the task was killed after commit but before the scheduler recorded success, and the retry
+appended again. Detect by counting rows per run_id or per commit snapshot in the table history. Fix by making
+the write partition-atomic — overwrite the partition or MERGE on the business key — and stamp every row with
+run_id so duplicates are attributable, not just visible. Red flag. &quot;I would add a DISTINCT downstream.&quot; That
+hides the bug, and fails the moment two legitimate rows are identical.
+</p><h3 id="logging-and-observability-500">Logging and observability</h3><p>
+Configure logging once, at the entry point, with dictConfig. Libraries and modules call logger = log‐
+ging.getLogger(__name__) and never touch handlers. print writes to stdout with no level, no timestamp, no
+logger name and no structure; in a distributed executor that stdout is captured per-container, interleaved
+across tasks and often truncated, so a print in a Spark UDF lands on a worker node&#x27;s log file that nobody will
+read, while a logger record goes through the same handler chain that ships to your aggregator with the
+executor ID attached.
+import json, logging, uuid
+from contextvars import ContextVar
+run_id_var: ContextVar[str] = ContextVar(&quot;run_id&quot;, default=&quot;unset&quot;)
+class ContextFilter(logging.Filter):
+def filter(self, record: logging.LogRecord) -&gt; bool:
+record.run_id= run_id_var.get()
+return True
+class JsonFormatter(logging.Formatter):
+RESERVED = frozenset(logging.LogRecord(&quot;&quot;
+, 0,
+&quot;&quot;
+, 0,
+&quot;&quot;
+, None, None).__dict__)
+def format(self, record: logging.LogRecord) -&gt; str:
+payload= {
+&quot;ts&quot;: self.formatTime(record, &quot;%Y-%m-%dT%H:%M:%S%z&quot;),
+&quot;level&quot;: record.levelname, &quot;logger&quot;: record.name,
+&quot;msg&quot;: record.getMessage(), &quot;run_id&quot;: getattr(record, &quot;run_id&quot;, &quot;unset&quot;),
+}
+payload |= {k: v for k, v in record.__dict__.items()
+if k not in self.RESERVED and k != &quot;run_id&quot;}
+if record.exc_info:
+payload[&quot;exc&quot;] = self.formatException(record.exc_info)
+return json.dumps(payload, default=str)
+Thread a run_id (and, for streaming, a batch_id or trace ID from the upstream message header) through
+every record via ContextVar, so a single grep pulls the whole run across driver and executors. Levels with
+meaning: DEBUG is off in production; INFO marks phase transitions and counts, so roughly one line per stage
+plus one per 10k rows, not one per row; WARNING means degraded but continuing, such as a quarantined
+record; ERROR means this unit of work failed; CRITICAL means the process is dying.
+Log spam inside a per-row loop is the classic offender — 50 million INFO lines costs real money in the log
+platform, and the formatting alone can dominate runtime. Aggregate instead: count by reason code and emit
+378</p></section><section id="page-379"><small>Page 379</small><p>Chapter 13. Python for Data Engineering
+one summary line at the end, plus a sampled example. Use log.debug(&quot;...&quot;, extra={...}) with lazy %s
+args rather than f-strings so the string is never built when the level is off.
+Emit metrics beside the logs, not instead of them: rows in, rows out, rows quarantined, bytes read, duration
+per stage, watermark lag. Logs answer &quot;what happened in this run&quot;, metrics answer &quot;is this run normal
+compared to the last 30&quot;. Chapter 24 covers the alerting side.
+Interview probe. A Spark job logs nothing useful from inside a UDF. Why, and what do you do? Strong answer.
+The UDF runs in a Python worker on the executor; its stdout and its logging config are not the driver&#x27;s. Either
+configure logging in the worker via spark.executorEnv and a dictConfig call at module import of the UDF&#x27;s
+module, or, better, avoid per-row logging entirely and return an error code column, then aggregate the counts on
+the driver. Red flag. Candidate proposes collecting error strings to the driver with .collect().
+</p><h3 id="testing-data-pipelines-501">Testing data pipelines</h3><p>
+Test type What it catches Typical cost
+Unit on pure transforms Logic errors, null handling, dedupe keys, timezone bugs Milliseconds
+Parametrised edge cases Empty input, single row, duplicates, late data, unicode Milliseconds
+Property-based with Hypothesis Parser crashes, non-idempotent merges, ordering assumptions Seconds
+Golden or snapshot Unintended output-schema or value drift on refactor Seconds
+Contract tests on adapters Fake and real client diverging Seconds
+Integration with testcontainers SQL dialect, type coercion, constraint and transaction behaviour Tens of seconds
+Local Spark session Serialisation errors, UDF failures, join and window semantics Tens of seconds
+End-to-end on a small fixture in CI Wiring, config, permissions Minutes
+The pyramid still holds, but the base is narrower than in web services: most bugs in pipelines are semantic, so
+invest heavily in the first three rows. Use fakes over mocks for anything you own — a FakeOrdersApi imple‐
+menting the Protocol is 15 lines and stays honest; MagicMock returns a truthy mock for every attribute and
+will happily let a typo pass.
+import datetime as dt
+import pytest
+from hypothesis import given, strategies as st
+from orders.transform import NormalisedOrder, dedupe_latest, normalise
+def raw(**over: object) -&gt; dict[str, object]:
+base = {&quot;order_id&quot;: &quot;A-1&quot;, &quot;amount&quot;: &quot;10.50&quot;, &quot;updated_at&quot;: &quot;2026-03-01T10:00:00Z&quot;,
+&quot;currency&quot;: &quot;usd&quot;}
+return base | over
+def test_normalise_upcases_currency_and_parses_utc() -&gt; None:
+out = normalise(raw())
+assert out.currency == &quot;USD&quot;
+assert out.updated_at== dt.datetime(2026, 3, 1, 10, tzinfo=dt.UTC)
+@pytest.mark.parametrize(
+&quot;amount, expected&quot;, [(&quot;10.50&quot;, 1050), (&quot;0&quot;, 0), (&quot;1e2&quot;, 10_000)]
+)
+def test_amount_stored_as_integer_minor_units(amount: str, expected: int) -&gt; None:
+assert normalise(raw(amount=amount)).amount_minor== expected
+379</p></section><section id="page-380"><small>Page 380</small><p>Chapter 13. Python for Data Engineering
+def test_naive_timestamp_is_rejected_not_guessed() -&gt; None:
+with pytest.raises(SchemaViolation) as err:
+normalise(raw(updated_at=&quot;2026-03-01 10:00:00&quot;))
+assert err.value.column == &quot;updated_at&quot;
+def test_dedupe_keeps_latest_version_of_an_order() -&gt; None:
+rows = [normalise(raw(updated_at=&quot;2026-03-01T10:00:00Z&quot;, amount=&quot;10.00&quot;)),
+normalise(raw(updated_at=&quot;2026-03-01T11:00:00Z&quot;, amount=&quot;12.00&quot;))]
+assert [o.amount_minor for o in dedupe_latest(rows)] == [1200]
+@given(st.lists(st.builds(NormalisedOrder.random), max_size=50))
+def test_dedupe_is_idempotent(rows: list[NormalisedOrder]) -&gt; None:
+once = dedupe_latest(rows)
+assert dedupe_latest(once) == once # applying twice changes nothing
+tmp_path gives each test its own directory for file round-trips; monkeypatch.setenv plus rebuilding Set‐
+tings() tests config precedence without leaking state across tests. Golden tests write the transform&#x27;s output to
+a committed JSON or Parquet fixture and diff on every run — cheap insurance against a refactor silently
+changing a rounding rule, provided you review the diff instead of regenerating it reflexively. For Postgres or
+Kafka behaviour, testcontainers in a session-scoped fixture beats an in-memory imitation, because SQLite is
+not Postgres and MERGE semantics differ. For Spark, a session-scoped SparkSes‐
+sion.builder.master(&quot;local[2]&quot;) with spark.sql.shuffle.partitions=2 catches serialisation and join
+bugs in seconds; keep those tests in tests/integration so unit runs stay fast.
+</p><h3 id="code-quality-tooling-502">Code quality tooling</h3><p>
+ruff replaces flake8, isort, pyupgrade and Black: one binary, ruff check --fix plus ruff format, con‐
+figured in pyproject.toml. Turn on E,F,I,UP,B,SIM,RUF and add rules as the team agrees, not all at once.
+For types, mypy is the mature default and pyright is faster with better inference; either is fine, both are better
+than none. Enforce strict typing on transform.py, ports.py and config.py — the code whose contracts
+matter — and allow untyped third-party boundaries via per-module ignore_missing_imports. Chasing dis‐
+allow_any_expr across a pandas codebase is negative value. Wire both into pre-commit so the hook runs on
+changed files only, and run the identical commands in CI so nobody can push around a local skip.
+</p><h3 id="numpy-is-the-substrate-503">NumPy is the substrate</h3><p>
+Every fast thing in Python data work is a thin skin over the same idea: put homogeneous fixed-width values in
+one flat C buffer and let compiled code loop over it. That is numpy.ndarray. The Python object is small — a
+pointer to the data buffer, a dtype describing how to interpret each element, a shape, and a strides tuple
+giving the byte step along each axis. Indexing is arithmetic on those strides, not a hash lookup.
+Strides are why a transpose is free and why row-major versus column-major matters:
+import numpy as np
+prices= np.zeros((1_000_000, 8), dtype=np.float64) # C-contiguous
+print(prices.strides) # (64, 8): 64 bytes per row, 8 per column step
+col = prices[:, 3] # a view: stride 64, NOT contiguous
+print(col.flags.c_contiguous) # False
+print(col.base is prices) # True -&gt; no copy was made
+by_column= np.asfortranarray(prices) print(by_column[:, 3].flags.c_contiguous) # True
+# copy, now column-major
+380</p></section><section id="page-381"><small>Page 381</small><p>Chapter 13. Python for Data Engineering
+Summing prices[:, 3] in C order touches one 8-byte value per 64-byte cache line, so you pay roughly eight
+times the memory traffic you need. Store analytics data column-major — which is exactly what Arrow, Parquet
+and every columnar engine do.
+Views versus copies. Basic slicing returns a view; fancy indexing ( arr[[3, 9, 11]]) and boolean masking
+return copies. Mutating a view mutates the parent, which is a silent-corruption bug class. arr.base is not
+None tells you which you have.
+Broadcasting aligns shapes right to left; dimensions must be equal or one of them must be 1, and size-1
+dimensions are stretched with stride 0 rather than materialised. So (1_000_000, 8) + (8,) is free, and
+(1_000_000, 1) + (1, 8) quietly allocates 64 MB. Interviewers like the second case because candidates do
+not see the allocation coming.
+Vectorisation, measured. Summing 10 million float64 values: a Python for loop over a list runs in roughly
+0.5–1 s on a modern laptop; np.sum on the ndarray runs in a few milliseconds. That is two orders of mag‐
+nitude, and the reason is not &quot;C is faster&quot; in the abstract. The loop pays a boxed PyObject* dereference, a ref‐
+count touch and an interpreter dispatch per element; the ufunc pays one dispatch total and then runs a SIMD-
+friendly tight loop over contiguous memory. Ufuncs ( np.add, np.maximum, np.where) are the vectorised prim‐
+itives; np.vectorize is not one — it is a Python loop with a NumPy-shaped signature.
+Object dtype is the cliff. An object array stores pointers to heap-allocated Python objects. One such column
+in an otherwise numeric frame destroys performance three ways: element access is a pointer chase into
+scattered memory, arithmetic falls back to per-element interpreter dispatch, and nothing can release the GIL. A
+10-million-row Python string column at ~12 characters averages roughly 60–70 bytes per value once you
+count the str header plus the pointer, so about 700 MB — versus roughly 150–200 MB for the same data as
+Arrow-backed string and about 20 MB as int16 categorical codes.
+Interview probe. You replaced df.apply(f, axis=1) with np.vectorize(f) and it got no faster. Why? Strong
+answer. np.vectorize is a convenience wrapper that loops in Python and calls f once per element; it only fixes
+broadcasting semantics, not dispatch cost. The win comes from expressing f as composed ufuncs — np.where,
+arithmetic, np.select — so one C loop handles the whole array, or from pushing it into a compiled kernel via
+Numba or a Polars expression. Red flag. Candidate says NumPy is faster &quot;because it is written in C&quot; and cannot
+name the per-element interpreter and boxing overhead that vectorisation actually removes.
+</p><h3 id="pandas-internals-a-senior-candidate-should-know-504">pandas internals a senior candidate should know</h3><p>
+pandas 1.x stored a DataFrame as a BlockManager: columns of the same dtype were consolidated into one 2-
+D NumPy block. That existed because 2-D NumPy operations across many columns were much faster than
+looping over per-column arrays, and because pandas predates Arrow. The cost was severe: adding a column
+could trigger a full consolidation copy, mixed dtypes produced block fragmentation with PerformanceWarning,
+and the mapping from user columns to physical blocks was invisible, which is precisely what made Setting‐
+WithCopyWarning unpredictable. pandas 3.x has moved to per-column arrays, and the block manager mostly
+survives as an interview question.
+Copy-on-Write is the default from pandas 3.0. Every DataFrame behaves as if it owns its data: any operation
+that returns a new object returns something that never writes through to its parent, and the actual copy is
+deferred until a write happens. Consequences worth stating out loud: chained assignment never works — it
+raises ChainedAssignmentError instead of silently doing nothing; slices are cheap because reads share
+buffers; and df2 = df1 followed by mutating df2 no longer changes df1.
+The index is a real data structure, not decoration. A non-trivial index costs memory (an extra array, often
+object dtype for strings) and time; .loc on an unsorted, non-unique index is O(n) until pandas builds a hash
+381</p></section><section id="page-382"><small>Page 382</small><p>Chapter 13. Python for Data Engineering
+table, and a MultiIndex that is not sort_index()-ed produces PerformanceWarning: indexing past
+lexsort depth. If you are not doing label-based alignment or time-series resampling, re‐
+set_index(drop=True) and treat columns as columns.
+Dtypes. Three families coexist: NumPy dtypes ( int64, float64, object, no true null for integers), pandas
+nullable extension dtypes ( Int64, boolean, string, backed by a values array plus a boolean mask), and
+Arrow-backed dtypes ( int64[pyarrow], string[pyarrow], timestamp[us, tz=UTC][pyarrow]). Prefer Ar‐
+row-backed for anything string-heavy or nullable: real null semantics, no float coercion when a null appears in
+an integer column, and zero-copy handoff to Parquet, Polars and DuckDB.
+Categorical arithmetic. A low-cardinality string column becomes codes ( int8/ int16/ int32 chosen by
+cardinality) plus a categories dictionary. Ten million rows with 400 distinct country codes: object dtype
+~700 MB, string[pyarrow] ~180 MB, category ~20 MB of codes plus a few kilobytes of dictionary. Group-
+bys on categoricals are also faster because the grouper works on integers. The trap: groupby on a categorical
+emits all categories by default, so filter first or pass observed=True.
+Memory blow-up. A rule of thumb interviewers want: a 1 GB CSV lands in pandas at 3–10x, occasionally
+more. Compression is gone, small integers are widened to int64, strings become boxed objects, and interme‐
+diate operations such as a merge or a sort transiently double the peak. Read with explicit dtype=, usecols=,
+parse_dates=, and dtype_backend=&quot;pyarrow&quot;, and the same file often fits in 1–2x.
+</p><h3 id="the-traps-interviewers-probe-505">The traps interviewers probe</h3><p>
+Three wrong/right pairs, then the rest in prose.
+import pandas as pd
+# WRONG 1 - chained assignment. Under Copy-on-Write this raises
+# ChainedAssignmentError; before CoW it silently updated a temporary.
+orders[orders[&quot;status&quot;] == &quot;pending&quot;][&quot;retry_count&quot;] = 0
+# RIGHT 1 - one indexing operation, so pandas knows what you are writing to.
+orders.loc[orders[&quot;status&quot;] == &quot;pending&quot;, &quot;retry_count&quot;] = 0
+# WRONG 2 - apply over rows is a Python loop that also builds a Series per row.
+orders[&quot;fee&quot;] = orders.apply(
+lambda r: r[&quot;amount&quot;] * 0.02 if r[&quot;channel&quot;] == &quot;marketplace&quot; else r[&quot;amount&quot;] * 0.01,
+axis=1,
+)
+# RIGHT 2 - one vectorised pass, roughly 100x faster on 10M rows.
+orders[&quot;fee&quot;] = orders[&quot;amount&quot;] * np.where(orders[&quot;channel&quot;] == &quot;marketplace&quot;, 0.02, 0.01)
+# WRONG 3 - unvalidated merge. If dim_customer has duplicate ids the row
+# count silently multiplies and every downstream sum is inflated.
+enriched = orders.merge(dim_customer, on=&quot;customer_id&quot;, how=&quot;left&quot;)
+# RIGHT 3 - assert the cardinality you believe in; fail loudly at load time.
+enriched = orders.merge(
+dim_customer, on=&quot;customer_id&quot;, how=&quot;left&quot;,
+validate=&quot;many_to_one&quot;, indicator=True,
+)
+assert (enriched[&quot;_merge&quot;] != &quot;right_only&quot;).all()
+inplace=True is close to a lie: it rarely avoids the copy, it breaks method chaining, and under Copy-on-Write it
+is deprecated in most places. Write df = df.drop(columns=[...]).
+382</p></section><section id="page-383"><small>Page 383</small><p>Chapter 13. Python for Data Engineering
+iterrows is worse than apply: it constructs a new Series per row, so dtypes are coerced to a common type
+and you pay object boxing on top of the loop. itertuples is roughly an order of magnitude faster than iter‐
+rows if you genuinely must iterate.
+Within groupby, agg dispatches to Cython kernels, transform broadcasts an aggregate back to row shape
+and is also mostly Cythonised, and apply calls your Python function once per group with a full sub-DataFrame
+— on 100k groups that is 100k Python calls plus 100k DataFrame constructions. Rewriting
+groupby.apply(lambda g: g[&quot;x&quot;] / g[&quot;x&quot;].sum()) as df[&quot;x&quot;] / df.groupby(&quot;k&quot;)[&quot;x&quot;].trans‐
+form(&quot;sum&quot;) is routinely a 20–100x win.
+Nulls: np.nan is a float and makes int64 become float64; None in an object column is a distinct sentinel;
+pd.NA is the extension-array null and propagates in three-valued logic, so pd.NA == pd.NA is pd.NA, not
+False. Never compare with == np.nan; use .isna().
+Datetimes: store UTC-aware timestamps end to end, convert at the display boundary only. tz_localize at‐
+taches a zone to naive data and will raise on ambiguous times during a DST fall-back unless you pass ambigu‐
+ous=; tz_convert moves an already-aware timestamp. Mixing naive and aware columns raises on
+comparison, and datetime64[ns] overflows outside roughly 1677–2262 — use datetime64[us], which pan‐
+das 3 supports natively.
+Interview probe. A nightly join started producing revenue 4% higher than the source system, with no code
+change. How do you find it? Strong answer. Suspect duplicate keys on the right side of a join. Compare row
+counts before and after, then df.groupby(key).size().gt(1).sum() on the dimension. Add valid‐
+ate=&quot;many_to_one&quot; so the merge raises rather than fan-out, and add a row-count-invariant test to the pipeline.
+The usual root cause is an SCD Type 2 dimension queried without an is_current filter, so a customer has one
+row per version. Red flag. Candidate reaches for drop_duplicates() on the joined result. That hides the defect
+and drops legitimate rows when the fact table has real repeats.
+</p><h3 id="polars-expressions-and-lazy-execution-506">Polars: expressions and lazy execution</h3><p>
+Polars is a Rust DataFrame library over Arrow memory with a query optimiser. Two things make it structurally
+different from pandas.
+First, the expression is the unit of work. pl.col(&quot;amount&quot;).filter(pl.col(&quot;status&quot;) ==
+&quot;paid&quot;).sum().over(&quot;customer_id&quot;) is a value describing a computation, not a computation. Because ex‐
+pressions are declarative and side-effect free, the engine can run independent expressions inside one
+with_columns on different threads and fuse them into one pass over the data. There is no GIL in the way —
+the work happens in Rust.
+Second, pl.scan_parquet(...) returns a LazyFrame. Nothing executes until .collect(). In between, the
+optimiser does projection pushdown (only the columns you reference are read), predicate pushdown (filters
+become Parquet row-group and page skipping), slice pushdown, common subexpression elimination and join
+reordering. Reading one column out of a 200-column Parquet dataset costs what one column costs.
+The verbs: select returns only what you name; with_columns keeps everything and adds or replaces;
+filter takes a boolean expression; group_by(...).agg(...) takes a list of expressions rather than a dict of
+column-to-function; and over computes a window without collapsing rows — the direct replacement for
+groupby.transform.
+import polars as pl
+daily= (
+pl.scan_parquet(&quot;s3://lake/orders/dt=*/**/*.parquet&quot;)
+383</p></section><section id="page-384"><small>Page 384</small><p>Chapter 13. Python for Data Engineering
+.filter(pl.col(&quot;order_ts&quot;).is_between(
+pl.datetime(2026, 8, 1), pl.datetime(2026, 9, 1), closed=&quot;left&quot;))
+.with_columns(
+net=pl.col(&quot;gross_amount&quot;) - pl.col(&quot;discount_amount&quot;),
+channel=pl.col(&quot;channel&quot;).cast(pl.Categorical),
+)
+.agg(
+.group_by([&quot;dt&quot;, &quot;channel&quot;])
+orders=pl.len(),
+net_revenue=pl.col(&quot;net&quot;).sum(),
+p95_net=pl.col(&quot;net&quot;).quantile(0.95, &quot;nearest&quot;),
+uniq_customers=pl.col(&quot;customer_id&quot;).n_unique(),
+)
+.with_columns(
+revenue_share=pl.col(&quot;net_revenue&quot;) / pl.col(&quot;net_revenue&quot;).sum().over(&quot;dt&quot;)
+)
+.sort([&quot;dt&quot;, &quot;net_revenue&quot;], descending=[False, True])
+)
+result = daily.collect(engine=&quot;streaming&quot;) print(daily.explain()) # out-of-core: process in morsels
+# inspect the optimised plan
+collect(engine=&quot;streaming&quot;) executes the plan in bounded-memory batches, so aggregations and joins over
+datasets larger than RAM work — spilling to disk when a hash table outgrows the budget. Not every operator
+streams; check explain for the streaming boundary before you promise it in production.
+Honest comparison: Polars wins on speed, memory, null semantics and API consistency, and its errors are
+usually clearer. pandas wins on ecosystem — scikit-learn, statsmodels, plotting libraries, every tutorial, and the
+mass of existing code. Polars has no index, which is mostly a relief and occasionally a rewrite. For new batch
+pipelines under a few hundred GB, Polars is the better default; for glue code around a library that expects a
+DataFrame, pandas still is.
+</p><h3 id="duckdb-analytical-sql-in-your-process-507">DuckDB: analytical SQL in your process</h3><p>
+DuckDB is an embedded, vectorised, columnar OLAP engine — SQLite&#x27;s deployment model with a warehouse&#x27;s
+execution model. No server, no cluster, one pip install.
+Its practical superpower is reading files where they live. SELECT * FROM &#x27;s3://lake/events/**/*.parquet&#x27;
+works, with Hive partition discovery, statistics-based row-group skipping and parallel scans. It also sees Python
+objects in your local scope by name — a pandas DataFrame, a Polars DataFrame or an Arrow Table becomes a
+queryable relation with zero copy, because all three are Arrow-compatible column buffers that DuckDB can
+scan in place.
+import duckdb
+con = duckdb.connect(database=&quot;:memory:&quot;)
+con.execute(&quot;SET memory_limit=&#x27;8GB&#x27;; SET temp_directory=&#x27;/mnt/spill&#x27;;&quot;)
+sessions = con.sql(&quot;&quot;&quot;
+SELECT
+e.user_id,
+DATE_TRUNC(&#x27;day&#x27;, e.event_ts) AS event_day,
+COUNT(*) AS events,
+COUNT(DISTINCT e.session_id) AS sessions,
+SUM(CASE WHEN e.event_type = &#x27;purchase&#x27; THEN e.amount ELSE 0 END) AS revenue
+FROM read_parquet(&#x27;s3://lake/events/dt=2026-08-*/**/*.parquet&#x27;,
+hive_partitioning = true) AS e
+SEMI JOIN eligible_users AS u ON u.user_id = e.user_id -- a Polars frame in scope
+WHERE e.event_ts &gt;= TIMESTAMP &#x27;2026-08-01&#x27;
+384</p></section><section id="page-385"><small>Page 385</small><p>Chapter 13. Python for Data Engineering
+GROUP BY 1, 2
+&quot;&quot;&quot;).arrow() # Arrow Table, zero copy onward
+Larger-than-memory works because the hash aggregate and sort operators spill to temp_directory once
+memory_limit is hit. Give it a fast local SSD and it will happily group 200 GB on a 16 GB machine, slowly but
+correctly.
+The pattern worth naming in an interview: heavy aggregation in DuckDB SQL, last mile in Python. Push the
+scan, filter, join and group-by into SQL where the optimiser and the spilling operators live, return a few
+hundred thousand rows as Arrow, and do the modelling, plotting or bespoke logic in pandas or Polars. It also
+keeps the transformation in a language your analysts can read and dbt can run.
+</p><h3 id="pyarrow-as-the-connective-tissue-508">PyArrow as the connective tissue</h3><p>
+Arrow is a memory format, not a library you compute in. A Table is a schema plus one ChunkedArray per
+column; a RecordBatch is a contiguous chunk of rows across all columns and is the unit of transfer. Because
+the layout is specified byte for byte, two processes that both understand Arrow can share buffers with no
+serialisation — that is what makes pandas to DuckDB to Polars to Spark handoffs zero copy, and what makes
+Spark&#x27;s mapInPandas and vectorised UDFs viable at all. Zero copy has one caveat worth stating: NumPy-
+backed pandas columns with nulls or object dtype must be converted, so only Arrow-backed or null-free
+numeric columns are truly free.
+The dataset API is the piece senior candidates under-use. It discovers partitions from directory names, prunes
+files using those partition values, prunes row groups using Parquet footer statistics, and hands back batches.
+import pyarrow.dataset as ds
+import pyarrow.parquet as pq
+import pyarrow.compute as pc
+orders = ds.dataset(&quot;s3://lake/orders&quot;, format=&quot;parquet&quot;, partitioning=&quot;hive&quot;)
+# Streaming read: bounded memory regardless of dataset size.
+for batch in orders.to_batches(
+columns=[&quot;order_id&quot;, &quot;customer_id&quot;, &quot;net_amount&quot;],
+filter=(pc.field(&quot;dt&quot;) &gt;= &quot;2026-08-01&quot;) &amp; (pc.field(&quot;country&quot;) == &quot;DE&quot;),
+batch_size=131_072,
+):
+handle(batch)
+# Row-group at a time from a single file, for tight memory budgets.
+pf= pq.ParquetFile(&quot;s3://lake/orders/dt=2026-08-31/part-0.parquet&quot;)
+for rg in range(pf.num_row_groups):
+tbl = pf.read_row_group(rg, columns=[&quot;order_id&quot;, &quot;net_amount&quot;])
+ds.write_dataset(
+result, base_dir=&quot;s3://lake/marts/daily_revenue&quot;, format=&quot;parquet&quot;,
+partitioning=ds.partitioning(pa.schema([(&quot;dt&quot;, pa.string())]), flavor=&quot;hive&quot;),
+max_rows_per_file=2_000_000, existing_data_behavior=&quot;delete_matching&quot;,
+)
+max_rows_per_file matters: unbounded partitioned writes are the classic small-file generator, and Chapter
+17 covers what that does to Spark.
+385</p></section><section id="page-386"><small>Page 386</small><p>Chapter 13. Python for Data Engineering
+pandas with Arrow dtypes
+Polars lazy engine
+Parquet and CSV on
+object storage
+PyArrow dataset API with
+partition pruning
+Arrow columnar buffers
+in memory
+DuckDB SQL engine
+Spark via Arrow
+serialisation
+Partitioned Parquet or
+Iceberg table
+Figure 13.4 — PyArrow as the connective tissue
+</p><h3 id="choosing-the-tool-509">Choosing the tool</h3><p>
+Dimension plain Python pandas Polars DuckDB PySpark
+Sweet spot under ~100 MB, ir‐
+regular data
+~100 MB to ~5
+GB
+~1 GB to ~200 GB
+on one box
+~1 GB to ~1 TB on
+one box
+~500 GB and up, or
+already on a cluster
+Memory be‐
+haviour
+worst per row,
+boxed objects
+3–10x file size,
+dies at RAM
+~1–2x, streaming
+engine spills
+spills to disk at
+memory_limit
+spills and shuffles
+across executors
+Parallelism GIL-bound, manual single core for
+most ops
+all cores by default all cores by default cluster-wide
+SQL none none pl.sql subset full analytical SQL full Spark SQL
+Ecosystem everything largest by far growing, good IO SQL tools, dbt ad‐
+apter
+JVM lakehouse world
+Learning
+cost
+zero low, many traps medium, expres‐
+sion model
+low if you know SQL high, tuning and cluster
+ops
+Thresholds, stated as judgments. Leave plain Python when data exceeds roughly a million rows or you find
+yourself writing aggregation loops. Leave pandas when the working set passes roughly a quarter of RAM,
+when a single job takes more than a couple of minutes, or when you are hand-writing chunked loops to
+survive. Leave single-node Polars or DuckDB when the data no longer fits on the largest sensible instance — a
+256 GB machine covers a surprising amount of &quot;big data&quot; — or when you need the lakehouse ecosystem:
+Iceberg maintenance, cluster scheduling, streaming. Move to Spark for scale and integration, not for speed; on
+50 GB a single Polars or DuckDB process usually beats a small Spark cluster because there is no shuffle over
+the network and no JVM startup.
+A representative shape for the same job — group 100 million rows of Parquet by two keys, sum one column,
+on a 16-core machine with 64 GB RAM:
+386</p></section><section id="page-387"><small>Page 387</small><p>Chapter 13. Python for Data Engineering
+Engine Wall clock, order of magnitude Peak RSS
+pandas, read_parquet then groupby.agg minutes, often OOM 40 GB or more
+Polars scan_parquet then group_by.agg, streaming tens of seconds a few GB
+DuckDB read_parquet with GROUP BY tens of seconds bounded by memory_limit
+Treat those as ratios you should reproduce on your own hardware, not quotable constants.
+Interview probe. Your 40 GB daily aggregation runs on Spark and takes 25 minutes end to end, mostly cluster
+startup and shuffle. What would you change? Strong answer. Benchmark it as a single-node DuckDB or Polars
+streaming job first. At 40 GB of Parquet, with column pruning and predicate pushdown the working set is often
+under 10 GB, which fits one instance; you remove the shuffle, the JVM start and the scheduler. Keep Spark if the
+job must write an Iceberg table with concurrent writers, if upstream lineage is Spark-native, or if the data is
+growing toward hundreds of GB — the migration cost is real and should be paid once. Red flag. Candidate insists
+distributed is always faster, or proposes moving to Spark without measuring the actual post-pruning working set.
+</p><h3 id="chapter-13-checklist-510">Chapter 13 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+ndarray is buffer plus dtype plus strides; slicing gives views, fancy indexing gives copies, and column-major
+layout matters for column scans.
+Vectorisation removes per-element interpreter dispatch and boxing, worth roughly 100x; np.vectorize
+and apply do not remove it.
+One object-dtype column costs ~60 bytes per short string and blocks every fast path; use Arrow-backed
+strings or categorical.
+Copy-on-Write is the pandas default: chained assignment raises, inplace=True buys nothing, single- .loc
+writes are the answer.
+Expect 3–10x file size in pandas RAM; control it with usecols, explicit dtypes and
+dtype_backend=&quot;pyarrow&quot;.
+groupby.agg and transform are Cython; groupby.apply is one Python call per group and is the usual
+hidden hotspot.
+Always pass validate= to merge; silent duplicate fan-out is the most common wrong-number bug in a
+pipeline.
+np.nan is a float, None is an object sentinel, pd.NA propagates in three-valued logic; store timestamps
+UTC-aware.
+Polars LazyFrames give projection and predicate pushdown plus multi-core expression execution; col‐
+lect(engine=&quot;streaming&quot;) handles larger than memory.
+DuckDB queries Parquet, pandas, Polars and Arrow in place, spills past memory_limit, and pairs best as
+heavy SQL aggregation plus a small Python last mile.
+Arrow is the zero-copy contract between all of them; use the dataset API for partition pruning and
+bounded-memory batch reads, and cap rows per file on write.
+Single-node Polars or DuckDB beats a small Spark cluster up to roughly 100–200 GB; move to Spark for
+ecosystem and scale, not for raw speed.
+387</p></section><footer><a href="../chapter-12-sql-performance-and-query-optimisation/">← Previous chapter</a><a href="../chapter-14-the-python-coding-round/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

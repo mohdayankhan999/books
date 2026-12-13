@@ -1,0 +1,1099 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 12. Fine-tuning and Efficient Adaptation</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 12. Fine-tuning and Efficient Adaptation</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=297">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-adaptation-ladder-363">The adaptation ladder</a><a href="#what-fine-tuning-does-well-and-what-it-does-badly-364">What fine-tuning does well, and what it does badly</a><a href="#full-fine-tuning-and-the-sixteen-byte-rule-365">Full fine-tuning and the sixteen-byte rule</a><a href="#lora-the-low-rank-update-366">LoRA: the low-rank update</a><a href="#the-lora-hyperparameters-that-actually-matter-367">The LoRA hyperparameters that actually matter</a><a href="#qlora-4-bit-base-higher-precision-adapters-368">QLoRA: 4-bit base, higher-precision adapters</a><a href="#the-other-parameter-efficient-families-and-why-lora-won-369">The other parameter-efficient families, and why LoRA won</a><a href="#data-how-much-of-what-quality-and-how-it-is-formatted-370">Data: how much, of what quality, and how it is formatted</a><a href="#chat-template-and-loss-masking-371">Chat template and loss masking</a><a href="#the-compression-toolkit-372">The compression toolkit</a><a href="#quantisation-fundamentals-373">Quantisation fundamentals</a><a href="#granularity-374">Granularity</a><a href="#the-memory-arithmetic-and-why-it-is-bandwidth-375">The memory arithmetic, and why it is bandwidth</a><a href="#post-training-quantisation-versus-quantisation-aware-training-376">Post-training quantisation versus quantisation-aware training</a><a href="#the-methods-worth-naming-377">The methods worth naming</a><a href="#quantising-the-kv-cache-378">Quantising the KV cache</a><a href="#pruning-379">Pruning</a><a href="#distillation-380">Distillation</a><a href="#composing-the-techniques-381">Composing the techniques</a><a href="#evaluating-a-fine-tune-honestly-382">Evaluating a fine-tune honestly</a><a href="#the-four-traps-and-how-to-test-for-each-383">The four traps, and how to test for each</a><a href="#serving-an-adapted-model-384">Serving an adapted model</a><a href="#the-batching-complication-385">The batching complication</a><a href="#should-you-fine-tune-at-all-the-break-even-386">Should you fine-tune at all: the break-even</a><a href="#lifecycle-387">Lifecycle</a><a href="#continued-pretraining-for-domain-adaptation-388">Continued pretraining for domain adaptation</a><a href="#fine-tuning-or-retrieval-389">Fine-tuning or retrieval</a><a href="#ten-adaptation-interview-questions-390">Ten adaptation interview questions</a><a href="#chapter-12-checklist-391">Chapter 12 checklist</a></nav></details></aside><article><section id="page-297"><small>Page 297</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+Chapter 12. Fine-tuning and Efficient
+Adaptation
+This chapter is about changing a pretrained model&#x27;s behaviour without paying to pretrain it. Part a covers the
+decision — when adaptation is the right tool at all — and the parameter-efficient methods that dominate
+practice, with the memory arithmetic that explains why they exist. Interviewers grade this topic harshly
+because it is where enthusiasm most often outruns judgement: the common failure is a candidate who reaches
+for fine-tuning to fix a problem that fine-tuning structurally cannot fix. The signal they are looking for is that
+you can name the evidence that justifies each escalation, and that you can compute, on a whiteboard, why a
+70-billion-parameter model does not fit in a single accelerator under Adam but does under QLoRA.
+</p><h3 id="the-adaptation-ladder-363">The adaptation ladder</h3><p>
+Treat adaptation as a ladder with six rungs, ordered by cost and by how much of the system you destabilise.
+You start at the bottom and you climb only when you have evidence, from error analysis on real failures, that
+the current rung cannot close the gap.
+1.
+2.
+Prompting. Instructions, output schema, a system message that states the role and the constraints. Cost:
+minutes. Reversible in a deploy.
+Retrieval. Ground the model in documents you control. Cost: an index and a ranker. Chapter 11 covers
+RAG.
+3.
+Few-shot. Demonstrations in context. Cost: prompt tokens on every request, which is real money and real
+4.
+5.
+6.
+latency.
+Parameter-efficient fine-tuning (PEFT). LoRA and relatives. Cost: a labelled set, a training run of hours,
+an artefact you must now version and evaluate.
+Full fine-tuning. All weights updated. Cost: large memory, a real risk of catastrophic forgetting, and a
+model you now own forever.
+Continued pretraining. Next-token loss on a large raw domain corpus before any SFT. Cost: billions of
+tokens.
+The evidence that should move you up a rung is specific.
+•
+•
+•
+•
+•
+Prompting to retrieval. Error analysis shows the failures are factual, and pasting the relevant document
+into the prompt fixes them. That last clause is the experiment. If pasting the document does not fix the
+answer, retrieval will not either, and you have a reasoning problem, not a knowledge problem.
+Retrieval to few-shot. The content is right and the shape is wrong: inconsistent JSON, wandering tone,
+the model explaining when you asked for a bare label.
+Few-shot to PEFT. Few-shot works but you cannot afford it — the exemplars are a large fraction of every
+prompt — or the behaviour needs more demonstrations than fit in context, or per-request quality variance
+is too high because behaviour depends on which exemplars were sampled.
+PEFT to full fine-tuning. You have swept LoRA rank and target modules, you have more than roughly a
+hundred thousand high-quality examples, and the quality curve is flat in rank but still rising in data. That
+combination says the bottleneck is capacity of the update, not the method.
+Full fine-tuning to continued pretraining. The tokeniser is fighting you. Measure fertility — tokens per
+word on your corpus — against the base model&#x27;s pretraining mix. If your domain (chip RTL, log lines, a
+297</p></section><section id="page-298"><small>Page 298</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+low-resource language, protein sequences) costs two or three times as many tokens per unit of meaning,
+the model is spending capacity on segmentation and no amount of SFT fixes that.
+</p><h3 id="what-fine-tuning-does-well-and-what-it-does-badly-364">What fine-tuning does well, and what it does badly</h3><p>
+Fine-tuning is a good tool for format (always emit this schema), style and tone, task-specific behaviour (a
+classification or extraction policy that is tedious to specify in words), domain vocabulary and register (learn‐
+ing that &quot;the instrument&quot; means something specific in your bank&#x27;s documents), and latency and cost, by let‐
+ting a smaller model imitate a larger one&#x27;s behaviour on a narrow task.
+It is a bad tool for injecting facts. The reason is mechanical. Gradient descent on next-token loss spreads a
+fact diffusely across weights with no index and no retrieval guarantee; a fact seen a handful of times is either
+not learned or learned only in the exact surface form it appeared in, so the model reproduces it when
+prompted verbatim and fails on a paraphrase. Worse, training on question-answer pairs whose answers the
+base model does not know teaches a policy — produce a confident specific answer in this domain — without
+teaching the content, which measurably increases hallucination. It is also a bad tool for replacing retrieval
+when facts change, because your fine-tune is a snapshot and your index is not, and for adding a capability
+the base model lacks entirely: if the base cannot do multi-step arithmetic at all, a thousand examples of
+arithmetic teach it the format of arithmetic answers.
+Interview probe. Your product answers questions about internal HR policy. It hallucinates. A teammate proposes
+fine-tuning on the policy documents. What do you say? Strong answer. Fine-tuning on documents optimises
+next-token likelihood on prose, not retrievability of facts, so recall will be partial, paraphrase-sensitive and
+impossible to audit; and the policies change quarterly, so every change is a retraining. I would put the documents
+in a retrieval index with citations, and reserve fine-tuning for the parts retrieval cannot fix: refusal behaviour when
+no document supports the answer, and the citation format. I would first run the diagnostic of pasting the gold
+document into the prompt to confirm the failures are retrieval failures rather than reasoning failures. Red flag.
+Candidate says fine-tuning &quot;bakes the knowledge in&quot; and treats it as equivalent to retrieval with lower latency.
+298</p></section><section id="page-299"><small>Page 299</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+Quality gap seen in
+production traffic
+Are the errors
+factual
+yes
+no
+Retrieval and grounded
+citations
+Are the errors
+format or style
+yes
+Prompt and few-shot
+first
+no
+Does the base ever
+succeed on this
+no
+yes
+Still failing
+after prompt work
+yes
+Stronger base model or
+external tools
+Is cost or latency
+the driver
+yes
+no
+LoRA on curated examples
+Adapt a smaller base
+model
+Full fine-tune or
+continued pretraining
+Figure 12.1 — What fine-tuning does well, and what it does badly
+</p><h3 id="full-fine-tuning-and-the-sixteen-byte-rule-365">Full fine-tuning and the sixteen-byte rule</h3><p>
+Full fine-tuning is prohibitive at scale for an arithmetic reason worth being able to recite. In standard mixed-
+precision training with Adam you hold, per parameter:
+•
+•
+•
+•
+•
+the bf16 weight used in the forward pass: 2 bytes
+the bf16 gradient: 2 bytes
+an fp32 master copy of the weight: 4 bytes
+the Adam first moment : 4 bytes
+the Adam second moment : 4 bytes
+That is 16 bytes per parameter before a single activation is stored. For a model with parameters the state
+memory is
+For that is 112 GB; for it is 1120 GB. Activations for backpropagation add on top,
+scaling with batch size, sequence length and depth even with gradient checkpointing. So a 7B model does not
+299</p></section><section id="page-300"><small>Page 300</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+fully fine-tune on one 80 GB device, and a 70B model needs a sharded multi-node setup (ZeRO-3 or FSDP,
+Chapter 8) purely to hold optimiser state.
+The second cost is catastrophic forgetting. Updating every weight on a narrow distribution moves the model
+off the manifold pretraining put it on. You see it as: general benchmarks sag while your task metric climbs; the
+model loses instruction-following on prompts unlike your training data; safety behaviour degrades; multilin‐
+gual ability collapses if your set is monolingual. The mitigations are a small learning rate (typically an order of
+magnitude below pretraining), few epochs, mixing in a replay slice of general instruction data, and — most
+reliably — not touching most of the weights, which is what PEFT does by construction.
+Full fine-tuning is nonetheless correct when the model is small enough that the memory is a non-issue (under
+roughly 3B, where 16 bytes per parameter is tens of gigabytes), when you have hundreds of thousands to
+millions of high-quality examples, when you are deliberately building a single-purpose model and do not care
+about general ability, or when you have measured that LoRA saturates below your target.
+</p><h3 id="lora-the-low-rank-update-366">LoRA: the low-rank update</h3><p>
+The hypothesis is that although the weight matrix is full rank, the update needed to adapt a
+well-pretrained model to a downstream task has low intrinsic rank — the adaptation lives in a small sub‐
+space. If true, you can parameterise the update directly as a product of two thin matrices:
+with , and . The adapted layer computes
+where is the layer input, is a scalar and is frozen.
+The saving is immediate. Take a realistic layer: a query projection in a model with , so is
+parameters. At , has entries and has
+, so 131,072 trainable parameters — a fraction $131072 / 16777216 = 0.78%$ of the layer.
+Apply this to the four attention projections $q, k, v, o$ in each of 32 layers of a 7B model:
+million trainable parameters, which is of the
+model. Optimiser and gradient state is now MB instead of 112 GB. The frozen base still
+costs 14 GB in bf16, so the whole run fits comfortably where full fine-tuning did not.
+Two design details carry the method.
+Zero initialisation of one factor. is initialised from a small random distribution and is initialised to ex‐
+actly zero, so at step zero and the adapted model is bit-identical to the base model. Training
+therefore starts from a known-good point rather than perturbing it, which is why LoRA rarely needs a warmup
+babysitting regime. Initialising both randomly would inject noise into every layer before the first gradient step.
+Initialising both to zero would be worse: the gradient of the loss with respect to contains a factor of and
+the gradient with respect to contains a factor of , so the pair is a saddle point and nothing ever moves.
+Exactly one factor must be zero.
+The scaling factor. The update is multiplied by invariant to rank. Without it, doubling roughly doubles the norm of so that the magnitude of the effective update is roughly
+at initialisation-scale and you would
+have to retune the learning rate every time you changed rank.
+300</p></section><section id="page-301"><small>Page 301</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+Merging. Because has the same shape as , after training you can compute once and
+serve as an ordinary dense layer. There is then zero added inference latency — no extra matmuls, no ex‐
+tra kernel launches. This is the property that killed the older adapter designs. The trade is that a merged
+model is a full-size artefact serving exactly one task; keeping the adapter unmerged lets you swap or batch
+multiple adapters against one base at the cost of two small matmuls per layer.
+import torch
+import torch.nn as nn
+class LoRALinear(nn.Module):
+&quot;&quot;&quot;Wraps a frozen nn.Linear with a rank-r additive update.&quot;&quot;&quot;
+def __init__(self, base: nn.Linear, r: int = 16, alpha: int = 32,
+dropout: float = 0.05) -&gt; None:
+super().__init__()
+self.base = base
+self.base.weight.requires_grad_(False)
+if self.base.bias is not None:
+self.base.bias.requires_grad_(False)
+self.A = nn.Parameter(torch.empty(r, base.in_features))
+self.B = nn.Parameter(torch.zeros(base.out_features, r))
+nn.init.normal_(self.A, std=1.0 / r)
+self.scaling= alpha / r
+self.drop= nn.Dropout(dropout)
+def forward(self, x: torch.Tensor) -&gt; torch.Tensor:
+update= self.drop(x) @ self.A.transpose(0, 1) @ self.B.transpose(0, 1)
+return self.base(x) + self.scaling * update
+@torch.no_grad()
+def merge_(self) -&gt; nn.Linear:
+self.base.weight.add_(self.scaling * (self.B @ self.A))
+self.B.zero_()
+return self.base
+layer= nn.Linear(4096, 4096, bias=False)
+lora = LoRALinear(layer, r=16, alpha=32, dropout=0.0)
+x = torch.randn(2, 8, 4096)
+assert torch.equal(lora(x), layer(x)) # zero init: identical to base
+lora.B.data.normal_(std=0.01) # pretend we trained
+before = lora(x).clone()
+lora.merge_()
+assert torch.allclose(before, lora.base(x), atol=1e-4) # merge is exact
+trainable = sum(p.numel() for p in lora.parameters() if p.requires_grad)
+print(trainable, trainable / layer.weight.numel()) # 131072 0.0078125
+Interview probe. Why is initialised to zero rather than both factors randomly, and what breaks if you set both to
+zero? Strong answer. Zeroing one factor makes vanish at initialisation so the adapted model exactly repro‐
+duces the base model and training is a strict refinement rather than a perturbation. Zeroing both makes it a
+saddle: and , so both gradients are zero and the adapter is frozen at zero forever.
+Random-random works but injects noise into every layer before any learning, which is strictly worse for stability.
+Red flag. Candidate says the initialisation &quot;does not really matter, it is just a starting point&quot;.
+</p><h3 id="the-lora-hyperparameters-that-actually-matter-367">The LoRA hyperparameters that actually matter</h3><p>
+Rank . This is the capacity of the update. Format and style tasks are satisfied by to $16$. Substantive
+behavioural change, an unfamiliar domain, or multi-task adapters want $32$ to $64$. Beyond roughly $128$
+301</p></section><section id="page-302"><small>Page 302</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+the quality curve flattens while cost grows linearly, and you are approaching full fine-tuning expense without
+its benefit — that flattening is the evidence that moves you up the ladder. Sweep rank on a log grid, not
+linearly; the interesting differences are between 8 and 64, not between 32 and 40.
+Alpha that . The common convention is , with (effective scale 1) also widely used. What matters is
+and the learning rate are coupled: raising at fixed is nearly equivalent to raising the learning rate
+on the adapter. Tune one of them, hold the other at convention. LoRA learning rates are typically an order of
+magnitude above full fine-tuning rates because only a tiny, freshly initialised set of weights is moving.
+Target modules. Attention projections only ($q, k, v, o$) is the cheap default and captures most of the gain on
+style and format tasks. Adding the feed-forward matrices roughly triples trainable parameters — for a 7B
+model with hidden size 11008, the three FFN matrices at cost per
+layer, or 23.2 million over 32 layers, taking the total to about 40 million or $0.57%$ — and reliably helps
+when the task requires new knowledge-like associations rather than new formatting, since the FFN blocks are
+where the key-value-like factual associations live. If in doubt: attention-only for style, all linear layers for
+domain adaptation.
+Dropout. LoRA dropout applies to the adapter input. Use $0.05$ to $0.1$ when you have fewer than a few
+thousand examples, where overfitting after two epochs is the norm; drop it to $0$ for large sets where it only
+slows convergence.
+</p><h3 id="qlora-4-bit-base-higher-precision-adapters-368">QLoRA: 4-bit base, higher-precision adapters</h3><p>
+QLoRA quantises the frozen base weights to 4 bits and trains the LoRA adapters in bf16. Backpropagation still
+works because nothing about the base is being updated: the 4-bit weights are dequantised on the fly into bf16
+inside each matmul, and gradients flow through that dequantised weight to reach the adapter inputs without
+any gradient being stored for the base. Only adapter gradients and moments exist.
+The memory effect is decisive. A 70B base costs GB in bf16 but GB at 4
+bits, which fits on a single 80 GB device alongside a few hundred megabytes of adapter state and the
+activation working set. That is the whole point: it converts a multi-node job into a single-device job.
+Two supporting ideas are worth knowing by mechanism.
+Double quantisation. 4-bit blockwise quantisation stores one scaling constant per block of weights. With fp32
+constants and a block size of 64, the constants alone cost $32/64 = 0.5$ bits per parameter — a 12.5%
+overhead on a 4-bit tensor. Double quantisation quantises the constants themselves to 8 bits in blocks of 256,
+costing $8/64 + 32/256 = 0.125 + 0.125 = 0.25$ bits per parameter. The saving is $0.25$ bits per
+parameter, about 2 GB on a 65B model, for negligible accuracy cost.
+Paged optimisers. Gradient checkpointing plus a long sequence produces occasional memory spikes that OOM
+a run hours in. Paged optimiser states live in unified memory and are evicted to host RAM under pressure, so a
+spike causes a slowdown instead of a crash.
+The quality cost is real but small when the quantisation format is information-theoretically matched to the
+weight distribution — the NF4 format assigns quantisation levels so that a zero-mean Gaussian tensor puts an
+equal number of weights in each bin. Expect QLoRA to land close to bf16 LoRA on most SFT tasks, with the
+gap widening on long-context and heavily numeric tasks, and expect training throughput to be lower than
+bf16 LoRA because of the dequantisation work in every forward pass. Part b treats quantisation as a serving
+technique in its own right.
+302</p></section><section id="page-303"><small>Page 303</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+Interview probe. If the base weights are 4-bit and frozen, how does the gradient reach the LoRA parameters, and
+what is stored during the backward pass? Strong answer. The forward pass dequantises each 4-bit block to bf16
+to do the matmul, so the computation graph sees a bf16 constant tensor. The backward pass propagates the
+gradient of the loss with respect to that layer&#x27;s output back to the layer input through the transposed dequantised
+weight, and to the adapter parameters through and . No gradient buffer and no optimiser moment is ever al‐
+located for the base weight because it has requires-grad false. Peak memory is base weights plus activations plus
+roughly 16 bytes per adapter parameter. Red flag. Candidate claims the 4-bit weights are updated, or that you
+need to keep an fp16 copy of the base to backpropagate.
+</p><h3 id="the-other-parameter-efficient-families-and-why-lora-won-369">The other parameter-efficient families, and why LoRA won</h3><p>
+Method Trainable params on a
+7B model
+Extra inference latency Serving story Typical quality vs full
+fine-tuning
+Full fine-tuning 7B, 112 GB of state none one full model per
+task
+baseline
+LoRA r equals 16 at‐
+tention only
+16.8M, 269 MB of state none after merging merge or hot-swap
+adapters
+matches on most SFT
+tasks
+LoRA r equals 16 all
+linear
+40M, 640 MB of state none after merging same matches, better on
+domain shift
+QLoRA r equals 16 16.8M, base at 4 bits none after merging same small gap, largest on
+long context
+Bottleneck adapters,
+width 64
+33.5M extra sequential blocks
+per layer
+cannot merge close, but slower to
+serve
+Prefix tuning, 20 virtu‐
+al tokens
+about 5M consumes context, ex‐
+tends KV cache
+prefix per task weaker, unstable to op‐
+timise
+Prompt tuning, 20
+soft tokens
+about 82k consumes context trivially swappable weakest, needs a very
+large base
+IA3 about 614k negligible, fusible scalings merge into weights strong for its size, less
+headroom
+Bottleneck adapters insert a small down-projection, nonlinearity and up-projection in series inside each block.
+They work, but the serial insertion adds depth to the critical path — real latency, worse under tensor
+parallelism because it adds synchronisation points. LoRA&#x27;s update is parallel to the frozen weight, which is ex‐
+actly why it can be folded in.
+Prefix and prompt tuning learn continuous vectors prepended to the input — prefix tuning learns per-layer
+key and value prefixes, prompt tuning learns embeddings at the input layer only. They are the cheapest of all,
+but they consume context length that you paid for, they are notoriously sensitive to initialisation and learning
+rate, and prompt tuning only becomes competitive at very large base model scale.
+IA3 learns element-wise rescaling vectors for the keys, the values and the FFN intermediate activations:
+with a learned vector. Extremely few parameters, and the scalings can be folded into the adjacent
+weight matrix so inference is free. It is genuinely good in the few-shot regime; its ceiling is lower than LoRA&#x27;s
+because a diagonal rescaling is a strictly weaker family of updates than a rank- additive one.
+LoRA won on three properties simultaneously: it merges to zero latency, it has a rank knob that spans from
+tiny to nearly-full-capacity, and it composes with quantisation. No competitor has all three.
+303</p></section><section id="page-304"><small>Page 304</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+</p><h3 id="data-how-much-of-what-quality-and-how-it-is-formatted-370">Data: how much, of what quality, and how it is formatted</h3><p>
+The quantity depends entirely on what kind of change you are making.
+•
+•
+•
+Format or schema tasks — always emit valid JSON with these fields, always answer in two sentences,
+always cite. 50 to 500 clean examples is often sufficient, and a thousand is plenty. These tasks converge in
+well under an epoch of a large set.
+Style and persona. Low thousands, and the examples must be consistent; two annotators with different
+voices produce a model that averages them into something neither wanted.
+Behaviour and task policy — a nuanced classification boundary, tool-calling with correct argument selec‐
+tion, domain reasoning. Tens of thousands, and the gain keeps coming from coverage of rare cases rather
+than volume of the common case.
+The dominant empirical result in SFT is that a small, carefully curated set beats a large, noisy one. A few
+thousand examples where every response is one you would ship reliably beats a hundred thousand scraped
+ones, because SFT is imitation: the model learns the conditional distribution you demonstrate, including its er‐
+rors, its hedging and its formatting inconsistencies. One bad example is not diluted; it is a demonstration.
+Practical sourcing, in order of value:
+•
+•
+•
+Production logs. Real inputs from real users, with the distribution you actually serve. Label the outputs by
+expert review or by promoting the cases where a human accepted or edited the model&#x27;s answer. This is the
+highest-value source and the reason to log inputs and outcomes from day one.
+Synthetic generation with human filtering. Use a stronger model to draft responses, then filter with a
+rubric, a verifier (does the JSON parse, does the code run, does the SQL execute), or human review. The
+filter is the part that matters; unfiltered synthetic data collapses diversity and amplifies the teacher&#x27;s tics.
+Check the licence terms of the teacher model before doing this commercially.
+Expert-written data for the rare and hard cases that neither logs nor generation cover.
+Two hygiene steps are non-negotiable and are frequently probed.
+Deduplication. Exact-hash after normalisation, then near-duplicate removal with MinHash or SimHash over
+character n-grams at a Jaccard threshold around 0.8. Duplicates act as an unannounced per-example learning
+rate multiplier and are the fastest route to memorisation.
+Decontamination against the evaluation set. Before training, remove any training example that shares a
+long n-gram — 13-gram overlap is a common operating point — with anything in your held-out or benchmark
+sets. Skipping this produces an offline number that does not survive contact with production, and an
+interviewer who asks &quot;how do you know your eval is clean?&quot; is testing exactly this.
+</p><h3 id="chat-template-and-loss-masking-371">Chat template and loss masking</h3><p>
+The model was instruction-tuned against a specific chat template with specific role tokens. You must serialise
+your training examples through that template, because a mismatch of even one special token between training
+and serving is a silent quality regression that shows up as odd formatting and premature stopping.
+The masking detail: compute the loss only on assistant tokens. Set the label to the ignore index ( -100 in PyT‐
+orch&#x27;s cross-entropy) for every system, user and template-control token. If you train on prompt tokens too, you
+spend capacity modelling the distribution of inputs, which is not the task, and on a dataset with a long shared
+system prompt you can spend most of your gradient signal learning to reproduce that system prompt.
+import torch
+IGNORE_INDEX= -100
+304</p></section><section id="page-305"><small>Page 305</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+def build_supervised_example(tokenizer, messages: list[dict]) -&gt; dict:
+&quot;&quot;&quot;Serialise a chat and mask everything that is not an assistant turn.&quot;&quot;&quot;
+input_ids: list[int] = []
+labels: list[int] = []
+prefix: list[int] = []
+for msg in messages:
+full = tokenizer.apply_chat_template(
+messages[: len(input_ids and [] or []) or 0] or [],
+tokenize=True,
+) if False else None
+segment= tokenizer.apply_chat_template(
+prefix + [msg], tokenize=True, add_generation_prompt=False
+)[len(input_ids):]
+prefix.append(msg)
+input_ids.extend(segment)
+if msg[&quot;role&quot;] == &quot;assistant&quot;:
+labels.extend(segment)
+else:
+labels.extend([IGNORE_INDEX] * len(segment))
+return {&quot;input_ids&quot;: torch.tensor(input_ids),
+&quot;labels&quot;: torch.tensor(labels)}
+Build the segments by templating the growing prefix and taking the suffix, as above, rather than templating
+each message alone — per-message templating drops the inter-turn control tokens and silently trains on a
+format you will never serve. Verify once, by decoding input_ids and printing the tokens where labels !=
+IGNORE_INDEX, that the supervised span is exactly the assistant content plus its end-of-turn token. Include the
+end-of-turn token in the loss; if you mask it, the model never learns to stop and you will be debugging
+runaway generations at serving time.
+Interview probe. You fine-tuned with LoRA on 3,000 curated examples. Task accuracy went up nine points and
+users report the model has become worse at everything else. What happened and how do you confirm it? Strong
+answer. Task-specific overfitting plus forgetting: even with LoRA, a high rank on all linear layers over several
+epochs with an aggressive learning rate can move behaviour well off the base distribution, and the symptom is a
+general-capability regression that your task eval cannot see. I would confirm by running a fixed general instruc‐
+tion-following and safety suite against base, adapter, and merged model, and by scoring the same suite at each
+checkpoint to find where the curves cross. Fixes, in order: fewer epochs and early stopping on a general-plus-
+task blend, lower rank or attention-only targeting, lower learning rate, and mixing five to ten percent general
+instruction data into the training set as replay. Red flag. Candidate proposes more task data as the fix, or claims
+LoRA &quot;cannot cause forgetting because the base weights are frozen&quot;.
+</p><h3 id="the-compression-toolkit-372">The compression toolkit</h3><p>
+Adaptation makes a model right; compression makes it affordable. Three techniques do almost all of the work,
+and they attack orthogonal axes:
+•
+•
+Quantisation keeps every parameter but stores each one in fewer bits.
+Pruning keeps the precision but removes parameters, either scattered individually or in whole structural
+units.
+•
+Distillation keeps neither: it trains a smaller model from scratch, or from a smaller pretrained checkpoint,
+to imitate the behaviour of a larger one.
+They compose. A production stack routinely distils a large teacher into a mid-size student, fine-tunes the
+student on task data, drops a few layers, and serves the result at four bits. When an interviewer asks &quot;this
+305</p></section><section id="page-306"><small>Page 306</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+model costs too much, what do you do&quot;, the expected answer is this toolkit plus an argument about which axis
+binds — parameter bytes, activation bytes, or FLOPs.
+</p><h3 id="quantisation-fundamentals-373">Quantisation fundamentals</h3><p>
+Quantisation maps a continuous range of floating-point values onto a finite integer grid. For levels; for unsigned integers the codes run from to .
+, for signed from bits the grid has
+to
+Take a tensor whose values fall in . The scale is the width of one grid step in real units:
+The zero-point is the integer code that maps back to real zero:
+rounded to an integer so that real zero is represented exactly — which matters because padding, ReLU outputs
+and masked positions are exactly zero, and a representation error there leaks into every subsequent product.
+The forward map and its inverse are
+This is asymmetric (affine) quantisation. Symmetric quantisation forces and throws away half the grid when the distribution is one-sided but removes the cross-term , which
+from the integer
+matrix multiply, so the kernel is cheaper. Weights in a trained transformer are close to zero-mean and roughly
+symmetric, so symmetric per-channel is the usual choice for weights; activations after a GELU or a softmax are
+not, so asymmetric is common there.
+The rounding error is, to a good approximation, uniform on $[-s/2, s/2]$, so its variance is . Each
+additional bit halves and therefore quarters the error power: quantisation buys about dB of
+signal-to-noise ratio per bit. That is the whole reason precision reduction is graceful rather than cliff-like —
+until the clipping range itself is wrong, at which point a single outlier stretches for everyone and the error
+stops being small.
+</p><h3 id="granularity-374">Granularity</h3><p>
+•
+•
+Per-tensor: one pair for a whole weight matrix. Cheapest metadata, worst fit.
+Per-channel: one pair per output row of the weight matrix. Rows have genuinely different dynamic ranges,
+and the scale factors fold into the output accumulator for free, so per-channel weight quantisation is close
+to a free win.
+•
+Per-group: one pair per contiguous block of weights along the input dimension, typically $64$. Best fit, but the scales must be loaded and applied inside the inner loop.
+or
+The overhead is computable. With , an fp16 scale and an fp16 zero-point cost $4$ bytes per $128$
+weights, or $32/128 = 0.25$ bits per weight. So &quot;4-bit group-128&quot; is really $4.25$ bits. At it is $4.5$
+bits. That extra quarter-bit typically buys more accuracy than spending the same budget on a uniformly wider
+grid, which is why group-wise beats per-tensor at equal average bit-width.
+306</p></section><section id="page-307"><small>Page 307</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+</p><h3 id="the-memory-arithmetic-and-why-it-is-bandwidth-375">The memory arithmetic, and why it is bandwidth</h3><p>
+Take a model with parameters:
+•
+•
+bf16 or fp16: GB
+int8: $7$ GB
+•
+int4 group-128: GB
+Now the part candidates miss. During single-stream decoding, one token requires reading every weight once
+and doing floating-point operations against them. The arithmetic intensity is
+A modern accelerator&#x27;s ratio of peak FLOP/s to memory bandwidth is in the hundreds. At two FLOPs per byte
+you are two orders of magnitude below the ridge point of the roofline: decoding is memory-bound, and the
+compute units idle. If the device delivers 2 TB/s, the floor for one decode step is ms, about
+140 tokens per second, no matter how fast the tensor cores are. Cut the weights to 3.7 GB and the floor drops
+to about 1.9 ms.
+So the win from weight quantisation is almost entirely fewer bytes moved, not faster arithmetic. Most LLM 4-
+bit kernels dequantise to fp16 in registers and run an ordinary fp16 matrix multiply. Faster arithmetic only
+arrives when both operands are low precision — int8 or fp8 weights and activations — and that is a harder
+problem, discussed below. Under large-batch prefill the picture flips: intensity rises with batch size, you move
+onto the compute-bound side of the roofline, and low-precision arithmetic starts to matter more than low-
+precision storage.
+Interview probe. You quantise a 7B model from bf16 to int4 and decode latency improves by 3.5x, but prefill
+throughput on large batches barely moves. Why? Strong answer. Decoding at batch one is bandwidth-bound
+with arithmetic intensity around 2 FLOP/byte, so time scales with weight bytes and a 3.8x byte reduction shows
+up almost one-for-one. Prefill processes thousands of tokens per weight load, so intensity is high and the kernel is
+compute-bound; a weight-only scheme still does fp16 arithmetic after dequantisation and adds an unpack cost,
+so it cannot help and may slightly hurt. Red flag. Candidate says int4 is &quot;four times fewer operations&quot; — quant‐
+isation does not change the operation count at all.
+</p><h3 id="post-training-quantisation-versus-quantisation-aware-training-376">Post-training quantisation versus quantisation-aware training</h3><p>
+Post-training quantisation (PTQ) takes a trained checkpoint, runs a few hundred calibration samples through
+it to observe activation ranges, picks scales, and writes out integer weights. Cost: minutes to a couple of hours,
+no gradients, no training data beyond the calibration set. This is the default, and for weight-only 8-bit and 4-
+bit on models above a few billion parameters it is usually sufficient.
+Quantisation-aware training (QAT) inserts fake-quantise nodes into the forward pass so the network trains
+with the rounding error present and learns weights that tolerate it. Because has zero gradient almost
+everywhere, the backward pass uses the straight-through estimator: treat the rounding as identity, pass the
+incoming gradient through unchanged inside the clipping range and zero outside it. Cost: a full fine-tuning
+run. You are forced to it when the PTQ accuracy drop is unacceptable and no calibration trick recovers it —
+typically at 2-3 bits, at int8 activations on small models, and for models with unusually heavy-tailed activa‐
+tions.
+The calibration set is the part people get wrong. Its job is to expose the activation ranges the model will
+actually see. If you calibrate a code assistant on Wikipedia prose, the observed ranges under-cover the long
+307</p></section><section id="page-308"><small>Page 308</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+identifier and bracket-heavy distributions of real traffic, the scales are too tight, and real inputs clip. Use a few
+hundred sequences sampled from production traffic (or the fine-tuning distribution from part a), at realistic
+sequence lengths, and include the tails: long contexts, non-English text, whatever your traffic actually
+contains. Calibration is cheap; a bad calibration set is the single most common cause of &quot;quantisation broke my
+model&quot;.
+import torch
+def quantise_groupwise(
+w: torch.Tensor, n_bits: int = 4, group_size: int = 128
+) -&gt; torch.Tensor:
+&quot;&quot;&quot;Asymmetric per-group fake-quantisation along the input dimension.&quot;&quot;&quot;
+out_features, in_features= w.shape
+assert in_features % group_size== 0
+g = w.reshape(-1, group_size) # one row per group
+lo = g.min(dim=1, keepdim=True).values.clamp(max=0.0)
+hi = g.max(dim=1, keepdim=True).values.clamp(min=0.0)
+q_max = 2 ** n_bits- 1
+scale = ((hi- lo) / q_max).clamp(min=1e-8)
+zero = torch.round(-lo / scale) # real 0 maps exactly
+q = torch.clamp(torch.round(g / scale) + zero, 0, q_max)
+return ((q- zero) * scale).reshape(out_features, in_features)
+torch.manual_seed(0)
+w = torch.randn(4096, 4096)
+w[:, 17] *= 40.0 # one outlier column
+for gs in (4096, 128):
+err = (w- quantise_groupwise(w, 4, gs)).pow(2).mean().sqrt()
+print(f&quot;group={gs:5d} rmse={err:.5f} bits/weight={4 + 32 / gs:.2f}&quot;)
+Running this shows the outlier column inflating the scale for the entire tensor when the group is the whole
+row, and being contained to one group of 128 when it is not. That single experiment is the intuition behind
+every LLM quantisation method worth naming.
+</p><h3 id="the-methods-worth-naming-377">The methods worth naming</h3><p>
+Weight-only quantisation is the default for LLM serving because of the roofline argument above: weights
+dominate the bytes at small batch, activations are transient, and you avoid the hard part.
+The hard part is the activation outlier problem. In trained transformers, a small number of hidden dimen‐
+sions carry activation magnitudes one to two orders of magnitude above the rest, consistently across tokens,
+and they concentrate in the residual stream feeding the attention and MLP projections. Per-tensor int8
+activation quantisation must set from the maximum, so the ordinary dimensions collapse onto a handful of
+grid levels and accuracy falls off a cliff — and it gets worse with scale, which is why naive W8A8 works on a
+small encoder and fails on a large decoder. Three families of fix:
+•
+•
+Mixed precision decomposition: detect the outlier channels at runtime, run those columns in fp16, run
+the rest in int8, add the two partial products. Correct, but the scatter/gather costs much of the speedup.
+Per-token activation scales plus per-channel weight scales: quantise each token&#x27;s activation vector with
+its own scale. Cheap, and it handles token-to-token variation, but not the channel-to-channel spread within
+a token.
+•
+Difficulty migration: divide activation channel by a constant and multiply the corresponding weight
+row by , leaving the product unchanged while moving dynamic range out of the activations and into the
+weights, which tolerate it better. Choosing from the ratio of activation to weight ranges is the mechanism
+behind the &quot;smoothing&quot; family.
+308</p></section><section id="page-309"><small>Page 309</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+GPTQ quantises one layer at a time and compensates for the error it has already made. Fix the layer input
+from calibration data and minimise the output error rather than the weight error:
+Process the input dimensions in order. When column is rounded, the resulting output error is propagated into
+the not-yet-quantised columns as a correction, computed from the inverse Hessian where is the
+Hessian of that quadratic objective. Later columns therefore absorb the damage done by earlier ones. This is
+second-order pruning theory (optimal brain surgeon) repurposed for rounding, made tractable by working
+layerwise with a Cholesky factorisation of and by quantising in blocks.
+AWQ starts from the observation that not all weights matter equally, and that the salient ones are identified by
+the activation magnitude of the channel they multiply, not by their own magnitude. Protecting roughly the top
+percent of channels — by scaling them up before quantisation so they land on a finer effective grid, and
+folding the inverse scale into the previous operation — recovers most of the loss while keeping the format
+uniform, so the kernel stays a dense group-wise int4 kernel with no mixed-precision branches. GPTQ needs an
+optimisation pass over the calibration Hessians; AWQ needs only a search over per-channel scaling factors.
+Both are PTQ, both take a calibration set, both are routinely applied to models fine-tuned by the methods in
+part a.
+</p><h3 id="quantising-the-kv-cache-378">Quantising the KV cache</h3><p>
+Chapter 9 gives the cache size: per token, per layer, you store keys and values for every KV head, so
+where is the number of layers, the number of key-value heads under grouped-query attention, and the
+head dimension. For , , in fp16: bytes, exactly 128 KiB per
+token. At a 32k context that is GB for one sequence; at batch 32, 128 GB — nine times the
+14 GB of fp16 weights.
+So at long context and reasonable batch, the cache is the dominant consumer of both capacity and bandwidth,
+and quantising it is the larger win. Int8 KV halves it; int4 keys and values with per-head, per-token scales
+quarter it. The empirical asymmetry worth knowing: keys are more sensitive than values, because key errors
+pass through the softmax and get exponentiated, while value errors are averaged linearly by the attention
+weights. A common configuration is 4-bit values with 8-bit keys, or per-channel scales for keys and per-token
+scales for values. Keep the most recent tokens in full precision — they are few, and they are the ones the
+current query attends to most sharply.
+Interview probe. Your service holds 8k-token contexts at batch 64 and you are out of memory. Do you quantise
+weights or the KV cache first? Strong answer. Compute both. Weights are fixed at 14 GB; the cache is
+GB. Int4 weights save about 10 GB once; int4 KV saves 48 GB and the saving grows
+with traffic. Cache first, and it also raises the maximum batch size, which raises throughput. Red flag. Candidate
+quotes model size only and never computes the cache, or forgets that grouped-query attention has already cut
+.
+309</p></section><section id="page-310"><small>Page 310</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+. Cheap, surprisingly hard to beat within a layer, poor across layers
+</p><h3 id="pruning-379">Pruning</h3><p>
+Pruning sets weights to zero. Unstructured pruning removes individual weights wherever they are; struc‐
+tured pruning removes whole attention heads, MLP channels, or entire transformer blocks.
+Unstructured sparsity almost never speeds anything up, and the reason is arithmetic, not tooling. Store a 50%-
+sparse fp16 matrix in a compressed sparse format: each surviving weight needs 2 bytes of value plus at least 2
+bytes of index, so 4 bytes per non-zero, and with half the weights surviving that is 2 bytes per original weight
+— exactly the dense fp16 cost, with worse memory locality and no tensor-core path. You have done work and
+saved nothing. Dense int4 saves 3.8x with none of that.
+Two things change the calculus. Semi-structured 2:4 sparsity — exactly two non-zeros in every group of four
+along the input dimension — is supported directly by sparse tensor cores on recent NVIDIA hardware, needs
+only a 2-bit index per element, and delivers a real speedup in the compute-bound regime. And structured
+pruning shrinks the actual tensor shapes: drop 25% of the heads and the projection matrices genuinely get
+narrower, every kernel gets faster, and the KV cache shrinks too. That works on any hardware with no special
+kernels.
+Criteria, in increasing order of cost and quality:
+•
+Magnitude: remove the smallest because scales differ.
+•
+•
+Activation-aware magnitude: score , the weight scaled by the calibration norm of the input it
+multiplies. Same insight as AWQ, and it needs one forward pass.
+Second-order saliency: the optimal-brain-surgeon estimate of the loss increase from removing a weight,
+using a layerwise Hessian as in GPTQ. Best quality, most compute.
+Structural importance: for heads, the expected loss increase from masking the head; for layers, the cosine
+similarity between a block&#x27;s input and output — blocks whose residual contribution is nearly identity are
+the ones to drop, and in deep decoders those cluster in the upper-middle of the stack.
+The reliable recipe is iterative prune-and-recover: remove a modest fraction, fine-tune briefly to recover,
+repeat. One-shot removal of a large fraction lands far outside the basin the model was trained in; ten rounds
+of 5% with recovery in between reach a much better endpoint for the same total budget. LoRA-based recovery
+(part a) is the cheap way to do the recovery step.
+The honest assessment: in current LLM practice, pruning is a distant third. Quantisation is a one-hour PTQ job
+that reduces bytes 4x with small, measurable quality cost and needs no labelled data. Structured pruning
+removes capacity permanently, requires a recovery fine-tune and therefore data and a training loop, and
+degrades quality faster per byte saved. It earns its place when you must hit a hard shape constraint — fit an
+edge device&#x27;s memory exactly, or shrink a model whose depth is the latency bottleneck — or as a preprocessing
+step before distillation, where a pruned model makes a much better student initialisation than random
+weights.
+•
+</p><h3 id="distillation-380">Distillation</h3><p>
+Distillation trains a student to match the output distribution of a teacher rather than the one-hot labels. Let
+be the student logits and the teacher logits over classes. Define temperature-softened distributions
+310</p></section><section id="page-311"><small>Page 311</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+and the same for the student with in place of , giving . The loss is
+where The logit is
+is ordinary cross-entropy against the hard label and balances them.
+factor is derivable, and interviewers ask for it. The gradient of the KL term with respect to a student
+For large the softmax linearises: , so , and assuming zero-mean lo‐
+gits the gradient becomes approximately and the hard-label term dominates whenever you raise able so that means what you think it means.
+. Without correction the soft-target gradient shrinks as
+. Multiplying by keeps the two terms compar‐
+Why soft targets carry more information: a hard label says &quot;this token&quot;, full stop. The teacher distribution says
+&quot;this token at 0.6, this near-synonym at 0.25, this unrelated token at &quot; — it encodes the teacher&#x27;s learned
+similarity structure over the whole output space. Per training example, the student receives real numbers of
+supervision instead of one index, which both increases the information per example and dramatically reduces
+gradient variance. For a language model with a vocabulary of order , that is an enormous difference in sig‐
+nal density, and it is why distillation reaches a given quality with far fewer tokens than training the student
+from scratch on the same corpus.
+Three flavours:
+•
+•
+Response-based: match output logits or sampled outputs. Simplest, architecture-agnostic, the default.
+Feature-based: additionally match hidden states or attention maps at chosen layers, with a learned linear
+projection when the widths differ. Stronger signal, but it requires a layer correspondence and couples you
+to the teacher&#x27;s architecture.
+•
+Rationale distillation: the teacher emits chain-of-thought reasoning as well as an answer, and the student
+is trained on the full trace. This transfers procedure, not just the answer distribution, and is how small
+models acquire multi-step behaviour they could not learn from answers alone.
+The practical LLM pipeline is usually sequence-level and off-policy: prompt the teacher over a large, diverse
+prompt set, sample outputs (multiple per prompt, with temperature), filter by verifiable checks or a reward
+model, deduplicate, and run SFT on the student. Two refinements matter. Filtering by correctness where
+correctness is checkable — unit tests, arithmetic, schema validity — is worth more than more data. And on-
+policy distillation, where the student generates the sequences and the teacher scores them token by token,
+fixes exposure bias: off-policy training only ever teaches the student to continue teacher prefixes, so it never
+learns to recover from its own mistakes.
+Interview probe. Your distilled student matches the teacher on your evaluation set but users report it is worse.
+What went wrong? Strong answer. Most likely the evaluation set is drawn from the same prompt distribution as
+the synthetic training data, so it measures memorisation of the teacher&#x27;s behaviour on that slice rather than
+generalisation. Hold out prompts by source and by topic, add tasks absent from the distillation set, and evaluate
+against the teacher head-to-head on live traffic samples. Also check whether the teacher&#x27;s own errors were
+copied — filtering only removes what you can verify, and the student inherits systematic teacher biases, which no
+teacher-referenced metric can detect. Red flag. Candidate proposes measuring agreement with the teacher as
+the primary quality metric. Agreement is a training signal, not an evaluation.
+311</p></section><section id="page-312"><small>Page 312</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+On licensing: many commercial model providers&#x27; terms of service prohibit using outputs to train a competing
+model. This is a real legal constraint, not a formality, and it is a question interviewers at large companies do
+ask because their counsel does. Read the specific terms; check whether the restriction is on &quot;competing
+models&quot; or on training generally; and note that open-weight licences vary too — some permit distillation
+freely, some require derivative models to carry a naming convention, some restrict commercial use above a
+user threshold. Provenance of every synthetic training set should be recorded at generation time, because
+reconstructing it eighteen months later is impossible.
+312</p></section><section id="page-313"><small>Page 313</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+</p><h3 id="composing-the-techniques-381">Composing the techniques</h3><p>
+Fine-tuned teacher in
+bf16
+Distil to smaller
+student
+Task fine-tune the
+student
+Structured prune heads
+and layers
+Recovery fine-tune with
+LoRA
+Calibrate on production
+traffic sample
+Weight-only 4-bit group
+quantisation
+Quantise the KV cache
+Measure quality and
+latency
+Ship or escalate to QAT
+Figure 12.2 — Composing the techniques
+The ordering principle is: apply the techniques that change what the model is before the ones that change how
+it is stored. Distillation and pruning alter capacity and need training to recover, so they come first and each is
+followed by a recovery step. Quantisation is last because it is the cheapest, the most reversible, and the one
+whose calibration must see the final weights. Never quantise, then fine-tune the quantised weights in place
+with a full-precision optimiser; either use QAT properly or train an adapter on top of frozen quantised weights,
+which is the QLoRA pattern from part a.
+313</p></section><section id="page-314"><small>Page 314</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+Technique Memory saving Latency effect at batch
+Typical quality cost
+1
+int8 weight-only PTQ 2x on weights close to 2x faster decode near zero
+int4 group-128 weight-only PTQ about 3.8x on weights 3 to 3.5x faster decode small, larger on small models
+W8A8 with outlier handling 2x weights, 2x activa‐
+tions
+faster in compute-bound
+prefill
+small if outliers handled, severe if not
+Quantisation-aware training at 4
+bits
+same as PTQ same as PTQ lowest of the 4-bit options
+int8 KV cache 2x on cache enables larger batch negligible
+int4 KV cache 4x on cache enables much larger
+batch
+small, keys more sensitive than values
+50 percent unstructured pruning none in practice none without sparse ker‐
+nels
+moderate
+2 to 4 semi-structured sparsity about 1.7x with index
+cost
+real only on sparse
+tensor cores
+moderate, needs recovery
+Structured pruning of 25 percent
+of layers
+1.33x weights and
+cache
+proportional, on any
+hardware
+material, needs recovery fine-tune
+Distillation to half the parameters 2x everything roughly 2x task-dependent, can be near zero on
+narrow tasks
+Read the table as a decision procedure. Start at the top: weight-only PTQ is nearly free and should be the
+default. Add KV quantisation as soon as context length or batch size makes the cache comparable to the
+weights. Reach for pruning only under a shape constraint, and for distillation only when you have a narrow
+enough task that a smaller model can genuinely cover it — which is exactly the case where fine-tuning already
+made a small model competitive.
+</p><h3 id="evaluating-a-fine-tune-honestly-382">Evaluating a fine-tune honestly</h3><p>
+Most fine-tuning projects fail at evaluation, not at training. The loss goes down, a demo looks good, the team
+ships, and three weeks later support tickets say the model got worse. Three disciplines prevent this.
+Freeze the held-out set before you train. Construct the evaluation set from the same collection pass that
+produced the training data, split it off, and put it behind a wall. If you use it to pick a learning rate, a rank, a
+checkpoint, or a data-mixture ratio, it is now a validation set and its numbers are optimistic. You need three
+disjoint splits: a training split, a development split you may abuse freely for selection, and a test split touched
+once per release candidate. With small datasets (a few thousand examples, which is typical for supervised fine-
+tuning) the test split should be at least 300-500 items, because the standard error of an accuracy estimate at
+and is
+so a 2-point improvement is inside the noise of a single evaluation, let alone the noise across seeds.
+The baseline is a prompted model, not a naked base model. The comparison an interviewer wants is: your
+fine-tune versus the strongest prompt you could write for the strongest model you can afford, with few-shot
+exemplars, a schema in the system prompt, and any cheap scaffolding such as self-consistency or a retrieval
+314</p></section><section id="page-315"><small>Page 315</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+step. Comparing a fine-tuned 8-billion-parameter model against the same model with a one-line zero-shot
+prompt is the most common way teams manufacture a win. Two baselines are worth reporting: the same base
+model prompted well (isolates what fine-tuning bought you on that model), and a frontier model prompted
+well (tells you whether you should have bought the API instead).
+Measure regression outside the fine-tuning distribution. Catastrophic forgetting is real and invisible if you
+only test the target task. Even LoRA at low rank shifts behaviour on adjacent tasks: a model fine-tuned to emit
+JSON extractions will start emitting JSON when asked a conversational question; a model fine-tuned on terse
+answers loses chain-of-thought quality; a model fine-tuned on one language&#x27;s data degrades on others. Keep a
+capability canary suite of 200-400 items sampled from general instruction following, code, arithmetic or
+reasoning, multilingual prompts, and safety refusals. Run it on the base model and on every candidate adapter,
+and gate the release on a maximum relative drop, for example 2 percent absolute on any canary slice. The
+canary is cheap and it is the single highest-value artefact in an adaptation pipeline.
+Interview probe. Your fine-tune beats the base model by 9 points on your held-out set but users say quality
+dropped. What happened, and how would you have caught it before shipping? Strong answer. Three candidates,
+all testable. First, distribution mismatch: the held-out set was drawn from the same curated collection as training,
+and production traffic has a long tail the set does not cover, so I would re-evaluate on a fresh sample of logged
+production prompts. Second, metric-quality divergence: if the metric is exact match or ROUGE against reference
+answers, the fine-tune learned the reference style rather than the answer quality, and a side-by-side human or
+LLM-judge preference test against the prompted baseline would have shown it. Third, forgetting: the target metric
+improved while off-distribution behaviour regressed, which only a canary suite catches. I would also check
+contamination, because a leaked eval item inflates the gap without inflating real quality. Red flag. Candidate says
+the offline number is what matters and proposes to fix it by fine-tuning on more of the same data.
+</p><h3 id="the-four-traps-and-how-to-test-for-each-383">The four traps, and how to test for each</h3><p>
+Contamination. Deduplicate across the split boundary, not just within it. Exact-string matching is not enough
+because near-duplicates from templated data or paraphrase augmentation leak just as effectively. Hash
+normalised n-grams and reject any evaluation item that shares a rare n-gram with a training item.
+import re
+from typing import Iterable
+def shingles(text: str, n: int = 13) -&gt; set[int]:
+tokens = re.sub(r&quot;[^a-z0-9 ]+&quot;, &quot; &quot;, text.lower()).split()
+return {hash(&quot; &quot;.join(tokens[i : i + n])) for i in range(max(0, len(tokens) - n + 1))}
+def contaminated(eval_texts: Iterable[str], train_texts: Iterable[str],
+n: int = 13, jaccard_max: float = 0.10) -&gt; list[int]:
+train_index: set[int] = set()
+for t in train_texts:
+train_index |= shingles(t, n)
+flagged= []
+for i, e in enumerate(eval_texts):
+s = shingles(e, n)
+if not s:
+continue
+if len(s &amp; train_index) / len(s) &gt; jaccard_max:
+flagged.append(i)
+return flagged
+Run this every time the training data changes. A 3 percent contamination rate is enough to move a headline
+number by several points.
+315</p></section><section id="page-316"><small>Page 316</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+A metric that improves while quality falls. Automatic metrics reward surface agreement. If your reference
+answers were written by one annotator in one style, the fine-tune optimises toward that style, and BLEU or
+ROUGE rises while the answers get less useful. Pair every automatic metric with a preference evaluation:
+sample 150-300 prompts, generate from both systems, randomise order, and have humans or a judge model
+pick a winner. Report win rate with a confidence interval, and audit the judge on a labelled subset for position
+bias and length bias.
+Evaluating on the training distribution only. Build at least one out-of-distribution slice deliberately: prompts
+from a different customer, a different time window, a different input length regime, adversarial or malformed
+inputs. A fine-tune that is 15 points better in-distribution and 5 points worse out-of-distribution may still be
+the right call, but you must know which trade you made.
+A single seed reported as a difference. LoRA runs on a few thousand examples have real seed variance from
+initialisation of the matrix, data ordering, and dropout. Train three to five seeds and report the mean with a
+paired bootstrap over the evaluation items.
+import numpy as np
+def paired_bootstrap(a: np.ndarray, b: np.ndarray, iters: int = 10_000,
+rng: np.random.Generator | None = None) -&gt; tuple[float, float]:
+&quot;&quot;&quot;a, b: per-item scores for two systems on the SAME items.&quot;&quot;&quot;
+rng = rng or np.random.default_rng(0)
+d = a- b
+n = d.shape[0]
+idx = rng.integers(0, n, size=(iters, n))
+boot = d[idx].mean(axis=1)
+p = float((boot &lt;= 0.0).mean()) # one-sided: is a truly better than b
+return float(d.mean()), p
+scores_ft= np.random.default_rng(1).binomial(1, 0.82, 400).astype(float)
+scores_bl= np.random.default_rng(2).binomial(1, 0.78, 400).astype(float)
+print(paired_bootstrap(scores_ft, scores_bl))
+Pairing matters: comparing two independent means throws away the fact that both systems saw the same
+items, and roughly doubles the volume of evaluation data you need for the same power.
+</p><h3 id="serving-an-adapted-model-384">Serving an adapted model</h3><p>
+Two deployment shapes, and the choice determines your unit economics.
+Merged weights. Fold the adapter into the base: , where is the frozen base matrix, and
+are the low-rank factors of rank , and is the LoRA scaling constant. You now have an ordinary model with
+zero inference overhead, compatible with every kernel, quantiser and compiler in your stack. The cost is that
+each variant is a full copy of the weights.
+Adapters at runtime. Keep one copy of the base in memory and apply the delta on the fly: .
+Each variant costs only the adapter tensors.
+The arithmetic decides. Take an 8-billion-parameter model with , 32 layers, 32 query heads and 8
+key-value heads of head dimension 128, served in bf16. Base weights are GB. A rank-16 ad‐
+apter on the four attention projections costs, per layer, parameters for the query projection,
+the same for the output projection, and each for key and value, giving 425,984 parameters
+per layer. Across 32 layers that is 13.6 million parameters, or about 27 MB in bf16.
+So 1,000 customer-specific merged models need 16 TB of weights, which is 200 accelerators of 80 GB just to
+hold them. The same 1,000 adapters need 27 GB and fit beside one 16 GB base copy on a single 80 GB card,
+316</p></section><section id="page-317"><small>Page 317</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+leaving room for the KV cache. That factor of roughly 600 is why per-customer fine-tuning is economically
+possible at all.
+Request tenant A
+Request tenant B Request tenant C
+Router reads adapter id
+Scheduler sorts batch
+into adapter segments
+Adapter cache in HBM
+about 27 MB each
+Shared base weights 16
+GB bf16
+Host RAM and NVMe
+adapter store
+Grouped GEMM adds per
+segment low rank delta
+Paged KV cache per
+request
+Token stream per request
+Figure 12.3 — Serving an adapted model
+</p><h3 id="the-batching-complication-385">The batching complication</h3><p>
+With merged weights, a batch is one GEMM. With mixed adapters, every row of the activation matrix may
+need a different and . The naive implementation loops over distinct adapters and issues one small GEMM
+each: with 64 requests spanning 64 adapters at rank 16, you get 64 matrix products of inner dimension 16,
+which have almost no arithmetic intensity and are bound by the bandwidth of loading adapter weights and by
+kernel-launch overhead. The fix is a grouped or segmented GEMM: sort the batch by adapter id so each ad‐
+apter owns a contiguous row segment, then issue a single kernel that walks segment offsets.
+import torch
+def grouped_lora_delta(x: torch.Tensor, adapter_ids: torch.Tensor,
+A: torch.Tensor, B: torch.Tensor, scale: float) -&gt; torch.Tensor:
+&quot;&quot;&quot;x: [n_tokens, d_in]; A: [n_adapters, d_in, r]; B: [n_adapters, r, d_out].&quot;&quot;&quot;
+order = torch.argsort(adapter_ids)
+317</p></section><section id="page-318"><small>Page 318</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+xs, ids = x[order], adapter_ids[order]
+out = torch.empty(x.shape[0], B.shape[-1], dtype=x.dtype, device=x.device)
+starts = torch.searchsorted(ids, torch.arange(A.shape[0], device=x.device))
+ends = torch.searchsorted(ids, torch.arange(A.shape[0], device=x.device), right=True)
+for k in range(A.shape[0]): # replace with a fused grouped kernel
+s, e = int(starts[k]), int(ends[k])
+if e &gt; s:
+out[s:e] = (xs[s:e] @ A[k]) @ B[k] * scale
+inv = torch.empty_like(order)
+inv[order] = torch.arange(order.numel(), device=x.device)
+return out[inv]
+Three second-order effects an interviewer will push on. Adapter diversity fragments the batch, so effective
+batch size per segment falls and throughput drops even with a perfect kernel. Prefix caching is per-adapter,
+because a shared system prompt produces different keys and values under different adapters, so a mixed-
+tenant workload loses cache hits. And adapters must be paged: keep a hot set in HBM and stream the rest
+from host memory, where 27 MB over a 25 GB/s link takes roughly 1.1 ms, which hides under one decode step
+if you prefetch on admission.
+Property Merged weights Adapters at runtime
+Memory per variant Full model, 16 GB here About 27 MB at rank 16
+Inference overhead None Small extra GEMM per layer
+Mixed variants in one batch Not possible Possible with grouped kernels
+Quantised or compiled serving Straightforward Needs adapter-aware kernels
+Deploy or roll back a variant New model rollout Swap a file, seconds
+Best fit One or two high-volume variants Many low-volume variants
+Interview probe. You serve 500 tenant adapters on one base model. Throughput is a third of what the same
+hardware does on the merged model. Why, and what do you change? Strong answer. The batch is fragmented
+across adapters, so the low-rank kernels run at tiny inner dimensions with no reuse, and prefix caching misses
+because keys and values differ per adapter. I would sort and segment the batch by adapter id and use a grouped
+GEMM, cap the number of distinct adapters admitted per batch so segments stay large, and add a short schedul‐
+ing delay to accumulate same-adapter requests. For the handful of tenants with sustained volume I would merge
+their adapters into dedicated replicas and route them away from the shared pool, leaving the shared pool for the
+long tail. Red flag. Candidate proposes merging all 500 adapters into 500 model copies without computing the
+memory.
+</p><h3 id="should-you-fine-tune-at-all-the-break-even-386">Should you fine-tune at all: the break-even</h3><p>
+Fine-tuning trades a large fixed cost for a lower marginal cost. That is the whole decision. Let quest cost of the prompted frontier path, the marginal per-request cost of the fine-tuned path, and monthly fixed cost of owning a fine-tune. Break-even volume is
+be the per-re‐
+the
+Work it with concrete numbers. Every price below is an assumption you must replace with your own quotes;
+the structure is the point.
+318</p></section><section id="page-319"><small>Page 319</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+Assume the prompted path sends 1,500 input tokens (instruction plus few-shot exemplars) and returns 300
+output tokens, at an assumed $3 per million input and $15 per million output. Per request: $1500 \times 3 /
+10^{6} = $0.0045$ input plus $300 \times 15 / 10^{6} = $0.0045$ output, so $c_{p} = $0.009$.
+Assume the fine-tuned path is an 8-billion-parameter model on one 80 GB accelerator at an assumed $2.00 per
+GPU-hour, sustaining 1,200 output tokens per second within your latency budget. At 300 output tokens per
+request that is 4 requests per second at full load; at a realistic 40 percent utilisation, allowing for diurnal
+traffic and p99 headroom, it is 5,760 requests per hour, or about 4.2 million per month per replica. You run
+two replicas for availability: $2 \times $2.00 \times 730 = $2{,}920$ per month, covering up to 8.4 million
+requests. Serving is therefore a step function, not a per-request charge.
+Training compute is negligible and candidates who focus on it are missing the point. Five thousand examples
+of 1,800 tokens for three epochs is 27 million tokens; a LoRA pass costs roughly FLOPs with
+parameters and tokens, so FLOPs, about 1.2 hours at an assumed 250
+TFLOP/s effective, roughly $2.40 per run. Twenty runs of search and reruns is $50.
+Human cost dominates. Assume three engineer-weeks to build data curation, training and serving integration,
+plus one week on the evaluation harness and human grading: 160 hours at a fully loaded $150 per hour is
+$24,000, amortised over 12 months at $2,000 per month. Recurring: two forced retrains per year when the
+base model is deprecated or the task shifts, at 40 hours each, plus eight hours a month refreshing evaluation
+data, totalling about $2,200 per month.
+So $C_{\mathrm{fixed}} = 2{,}920 + 2{,}000 + 2{,}200 = $7{,}120$ per month, and with the step-
+function serving already inside it, below 8.4 million requests. Then
+requests per month, about 26,000 per day or 0.3 requests per second sustained.
+Monthly volume Prompted frontier Fine-tuned 8B self-hosted Cheaper
+100,000 $900 $7,120 Prompted, by 8x
+500,000 $4,500 $7,120 Prompted
+791,000 $7,119 $7,120 Break-even
+2,000,000 $18,000 $7,120 Fine-tuned
+10,000,000 $90,000 $8,580 at 3 replicas Fine-tuned, by 10x
+Two sensitivities decide most real arguments. If 1,400 of the 1,500 input tokens are a cacheable prefix and
+cached reads are billed at a tenth, the prompted cost falls to $100 \times 3 / 10^{6} + 1400 \times 0.3 /
+10^{6} + 0.0045 \approx $0.0052$ and break-even moves out to roughly 1.4 million requests per month.
+And if the base model is deprecated after nine months rather than twelve, amortisation rises by a third and
+break-even moves out again. Below break-even, fine-tuning must be justified by something other than cost: a
+latency floor the API cannot meet, data residency, offline or on-device deployment, or a quality level
+prompting demonstrably cannot reach. Say that plainly in an interview.
+</p><h3 id="lifecycle-387">Lifecycle</h3><p>
+An adapter is not a file, it is a triple: base model identity and revision, training data snapshot, and training
+configuration. Version all three together and record the hash of each in the adapter&#x27;s metadata, because an
+319</p></section><section id="page-320"><small>Page 320</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+adapter is meaningless against a different base revision and will silently degrade rather than fail loudly if the
+base is swapped underneath it.
+adapter: support-triage
+version: 7
+base_model: {family: qwen-class-8b, revision: sha256:9f3c..., dtype: bfloat16}
+data: {snapshot: s3://ft/support/2026-08-14/, rows: 5182, sha256: 41ab...}
+train: {method: lora, rank: 16, alpha: 32, targets: [q_proj, k_proj, v_proj, o_proj],
+lr: 1.0e-4, epochs: 3, seed: 0, packing: false}
+eval: {test_split_sha256: c7d1..., target_win_rate: 0.63, canary_max_drop: 0.02}
+Reproducing a run means pinning the data snapshot, the seed, the library versions and the tokenizer, and
+accepting that exact bitwise reproduction across GPU counts is not achievable because reduction order
+changes; reproduce the metric within its confidence interval instead. Rollback is the operational advantage of
+adapters: a bad merged model is a full rollout, a bad adapter is a routing table edit that takes seconds, so keep
+the previous two versions warm and route by version so you can shift traffic without a deploy.
+The deprecation event is the one people forget to plan for. Providers retire base checkpoints; open weights get
+superseded by a better model in the same class. When it happens, the adapter is worthless and you retrain.
+This is not a disaster if your pipeline is a script and your evaluation set is frozen, and it is a two-week outage if
+the original training was done by hand in a notebook. Budget it as a recurring cost, as done above, and treat
+&quot;can we retrain from scratch in one day&quot; as an availability requirement.
+</p><h3 id="continued-pretraining-for-domain-adaptation-388">Continued pretraining for domain adaptation</h3><p>
+Supervised fine-tuning teaches behaviour on top of knowledge the model already has. Continued pretraining,
+which is more next-token training on raw domain text before any instruction tuning, changes what the model
+knows and how it tokenises. Justify it only for a genuinely different distribution: a specialised scientific or
+legal corpus with vocabulary and syntax the base model saw rarely, a low-resource language, or code in a
+proprietary internal language.
+Volume is the discriminator. SFT works at to examples. Continued pretraining needs to tokens
+of clean domain text to shift representations rather than just style; below roughly a billion tokens you usually
+buy forgetting without capability. For a new language you also need tokenizer coverage: if the language
+fragments to four bytes per token you pay three to four times the context and compute for the same content,
+so vocabulary extension with new embeddings initialised from the mean of their subword pieces is part of the
+job.
+Three risk controls. Replay 5-30 percent general pretraining data in the mixture, which is the cheapest known
+mitigation for forgetting. Use a small learning rate relative to the original peak, with a short warmup, since
+you are resuming into a converged basin. And expect to run SFT afterwards, because training on raw text
+degrades instruction following: the pipeline is continued pretraining, then SFT, then optionally preference op‐
+timisation.
+</p><h3 id="fine-tuning-or-retrieval-389">Fine-tuning or retrieval</h3><p>
+Asked in nearly every loop, so answer it crisply.
+320</p></section><section id="page-321"><small>Page 321</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+Requirement Use retrieval Use fine-tuning
+Facts that change weekly or daily Yes No
+Answers that must cite a source Yes No
+Long-tail entity knowledge Yes No
+Access control per document Yes No
+Fixed output schema or tone No Yes
+Shorter prompts and lower latency No Yes
+Domain jargon and task decomposition Partly Yes
+Behaviour that must hold without context No Yes
+The rule: retrieval for facts, fine-tuning for behaviour and format. Weights are a lossy, uncitable, expensive-to-
+update store of facts; a context window is a precise, citable, cheap-to-update one. Conversely, no amount of
+retrieved context reliably fixes a model that will not follow your schema, and paying 1,500 prompt tokens per
+request to enforce format is a recurring tax that a 27 MB adapter removes.
+Most real systems need both, and the interesting part is the interaction: you fine-tune the model to use
+retrieved context well. Grounding strictly in the passages, emitting citations in your format, and abstaining
+when the retrieved context is insufficient are behaviours, and they are learnable from a few thousand
+examples that include negative cases where the right answer is &quot;the provided documents do not say&quot;.
+Interview probe. A stakeholder wants the model to know last quarter&#x27;s internal policy documents and asks you to
+fine-tune on them. What do you say? Strong answer. Fine-tuning on documents teaches style and some memor‐
+isation but gives no citations, no access control, no freshness, and it must be redone every time a policy changes.
+I would put the documents in a retrieval index and fine-tune only if the model handles retrieved context badly, in
+which case the training data is question-context-answer triples including unanswerable cases, not the raw docu‐
+ments. I would measure the two separately: retrieval quality by recall at k on a labelled query set, and generation
+quality by grounded-answer accuracy and abstention rate given fixed context. Red flag. Candidate agrees to fine-
+tune on the raw document dump and expects factual recall from it.
+</p><h3 id="ten-adaptation-interview-questions-390">Ten adaptation interview questions</h3><p>
+Q. Your fine-tune improves the target metric by 6 points and drops 1 point on the canary suite. Ship it?
+Depends on what the canary point is. A one-point drop spread evenly across general instruction following is
+usually acceptable for a single-purpose endpoint; a one-point drop concentrated in safety refusals is not,
+because that slice has asymmetric cost. Always report canary by slice, never as an average, and set per-slice
+gates in advance.
+Q. How many examples do you need for supervised fine-tuning?
+For format, tone and schema adherence, 500-2,000 clean examples usually saturate. For a genuinely new task
+with reasoning structure, 5,000-50,000. Data quality dominates quantity past the first thousand: one systemat‐
+ically mislabelled pattern in 5 percent of examples costs more than halving the dataset.
+Q. Why can a LoRA adapter with 0.2 percent of the parameters cause forgetting at all?
+Because the delta is applied to every forward pass of every layer it targets, and rank does not bound
+behavioural change, only the dimensionality of the change. A rank-1 update with a large norm can shift the
+321</p></section><section id="page-322"><small>Page 322</small><p>Chapter 12. Fine-tuning and Efficient Adaptation
+model&#x27;s output distribution substantially. Rank limits expressivity; the learning rate, number of epochs and
+scaling control magnitude.
+Q. How do you evaluate a generative fine-tune when there is no single correct answer?
+Pairwise preference against the prompted baseline with randomised order and a reported win rate with
+confidence interval, plus programmatic checks for hard constraints such as schema validity, refusal correctness
+and length. Calibrate an LLM judge against human labels on a couple of hundred items and report the
+agreement rate alongside the win rate.
+Q. Your adapter was trained in bf16 but you serve the base quantised to int4 or fp8. What breaks?
+The adapter was fit to the bf16 base&#x27;s residual stream, and quantisation perturbs it, so the composed model is
+not the model you evaluated. Either train against the quantised base, which is what quantised LoRA does, or
+re-evaluate the composed system at serving precision and treat that as the release gate.
+Q. What is the fastest signal that your evaluation set is contaminated?
+An implausibly large gain on the test split relative to the development split, or near-perfect scores on the
+hardest items. Confirm with n-gram overlap between splits and by re-scoring on a freshly collected set that
+postdates the training data snapshot.
+Q. When is merging strictly better than runtime adapters?
+When you have one or two variants at high volume, when you need a compiled or heavily quantised serving
+path with no adapter-aware kernels, or when the deployment target is an edge device that can hold exactly
+one model. Merging also removes per-token overhead and restores full prefix-cache sharing.
+Q. How do you decide the retraining cadence?
+By drift, not by calendar. Track the target metric on a rolling sample of production traffic labelled weekly, and
+the distribution distance between production prompts and the training snapshot. Retrain when the metric
+crosses the gate, and force a retrain on base model deprecation regardless of metrics.
+Q. Two teams want fine-tunes of the same base model. How do you serve them?
+One shared base with two adapters, routed per request, unless one of them has enough volume to justify a
+dedicated merged replica. Charge each team the marginal cost of their adapter plus a share of the base, which
+is the honest allocation and also stops teams from asking for adapters they will not use.
+Q. What single artefact would you insist exists before any fine-tuning work starts?
+The frozen evaluation set with the prompted baseline already scored on it. Without it there is no definition of
+success, no way to know when to stop, and no way to justify the recurring cost.
+</p><h3 id="chapter-12-checklist-391">Chapter 12 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+Freeze the test split before training and touch it once per release candidate; use a separate development
+split for all selection.
+The baseline is the best prompted model, not the base model with a weak prompt; report both same-model
+and frontier-model baselines.
+Keep a 200-400 item capability canary suite and gate releases on per-slice regression, not an average.
+Check cross-split n-gram contamination every time the training data changes.
+Report multiple seeds with a paired bootstrap; a single-seed 2-point gap on 300 items is noise.
+Pair every automatic metric with a preference test, because surface metrics rise while usefulness falls.
+322</p></section><section id="page-323"><small>Page 323</small><p>•
+•
+•
+•
+•
+•
+Chapter 12. Fine-tuning and Efficient Adaptation
+A rank-16 adapter on an 8B model is about 27 MB against 16 GB of base weights, which is why one base
+plus a thousand adapters fits on one accelerator.
+Mixed-adapter batches need grouped GEMMs, lose prefix-cache hits, and should cap distinct adapters per
+batch.
+Break-even is fixed cost divided by per-request saving; with the worked assumptions it lands near 800,000
+requests per month, and prompt caching pushes it further out.
+Version the adapter with its base revision, data snapshot hash and training config; rollback is a routing
+change, deprecation is a scheduled retrain.
+Continued pretraining needs to domain tokens plus replay of general data, and must be followed
+by SFT.
+Retrieval for facts that change or need citation, fine-tuning for stable behaviour and format, and fine-tune
+the model to use retrieval well.
+323</p></section><footer><a href="../chapter-11-generative-and-multimodal-models/">← Previous chapter</a><a href="../chapter-13-inference-and-serving/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

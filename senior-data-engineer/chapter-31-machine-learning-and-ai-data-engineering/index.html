@@ -1,0 +1,1055 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 31. Machine Learning and AI Data Engineering</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 31. Machine Learning and AI Data Engineering</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=886">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-division-of-labour-1221">The division of labour</a><a href="#the-lifecycle-and-its-data-artefacts-1222">The lifecycle and its data artefacts</a><a href="#feature-engineering-at-scale-1223">Feature engineering at scale</a><a href="#point-in-time-correctness-1224">Point-in-time correctness</a><a href="#the-leakage-bug-concretely-1225">The leakage bug, concretely</a><a href="#the-as-of-join-that-fixes-it-1226">The as-of join that fixes it</a><a href="#the-label-window-subtlety-1227">The label-window subtlety</a><a href="#training-and-serving-skew-1228">Training and serving skew</a><a href="#data-quality-for-machine-learning-1229">Data quality for machine learning</a><a href="#labels-1230">Labels</a><a href="#reproducibility-and-lineage-1231">Reproducibility and lineage</a><a href="#embeddings-as-a-data-engineering-object-1232">Embeddings as a data engineering object</a><a href="#the-embedding-pipeline-1233">The embedding pipeline</a><a href="#batch-generation-over-a-corpus-1234">Batch generation over a corpus</a><a href="#incremental-generation-1235">Incremental generation</a><a href="#rate-limiting-and-retries-against-an-embedding-api-1236">Rate limiting and retries against an embedding API</a><a href="#chunking-is-where-retrieval-quality-is-won-or-lost-1237">Chunking is where retrieval quality is won or lost</a><a href="#retrieval-dense-sparse-hybrid-rerank-1238">Retrieval: dense, sparse, hybrid, rerank</a><a href="#keeping-the-index-fresh-1239">Keeping the index fresh</a><a href="#evaluating-retrieval-as-a-data-engineer-1240">Evaluating retrieval as a data engineer</a><a href="#access-control-is-architecture-not-a-filter-1241">Access control is architecture, not a filter</a><a href="#unstructured-and-multimodal-data-as-a-first-class-pipeline-concern-1242">Unstructured and multimodal data as a first-class pipeline concern</a><a href="#the-extraction-layer-caps-everything-downstream-1243">The extraction layer caps everything downstream</a><a href="#incremental-extraction-without-reprocessing-the-corpus-1244">Incremental extraction without reprocessing the corpus</a><a href="#storage-layout-1245">Storage layout</a><a href="#the-llm-as-a-pipeline-transformation-1246">The LLM as a pipeline transformation</a><a href="#cost-per-row-arithmetic-done-before-you-build-1247">Cost per row arithmetic, done before you build</a><a href="#batching-caching-and-idempotency-1248">Batching, caching and idempotency</a><a href="#validation-refusals-and-malformed-output-1249">Validation, refusals and malformed output</a><a href="#evaluation-data-pipelines-1250">Evaluation data pipelines</a><a href="#operating-ai-features-1251">Operating AI features</a><a href="#agentic-systems-and-the-data-they-need-1252">Agentic systems and the data they need</a><a href="#what-generative-ai-changes-about-your-own-workflow-1253">What generative AI changes about your own workflow</a><a href="#interview-questions-on-ml-and-ai-data-engineering-1254">Interview questions on ML and AI data engineering</a><a href="#chapter-31-checklist-1255">Chapter 31 checklist</a></nav></details></aside><article><section id="page-886"><small>Page 886</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Chapter 31. Machine Learning and AI Data
+Engineering
+This chapter covers the part of machine learning that a data engineer owns outright: the pipelines that
+produce training data, the features that feed both training and serving, and the correctness discipline that
+keeps the two consistent. Interview loops at large technology companies grade this heavily because most
+production model failures are data failures, not modelling failures, and the person who caused them is usually
+the data engineer. The bar is specific: you are expected to define point-in-time correctness without prompting,
+name the causes of training and serving skew, and describe drift detection you could implement yourself. You
+are not expected to derive gradients. This part establishes the lifecycle, the artefacts, and the two correctness
+disciplines that everything else in the chapter rests on.
+</p><h3 id="the-division-of-labour-1221">The division of labour</h3><p>
+Machine learning engineers own the model: architecture, loss function, hyperparameters, evaluation metric
+selection, and the decision of when a model is good enough to ship. Data engineers own everything that flows
+into and out of it. In a well-run team the boundary is drawn at the training dataset: the data engineer
+guarantees a correct, reproducible, versioned table of rows where each row is one entity at one moment plus
+its features plus its label, and the ML engineer consumes it.
+Unambiguously yours:
+•
+•
+•
+•
+•
+•
+The training data pipeline. Assembling entities, features and labels into a dataset with a defined snapshot
+semantic, and backfilling it over years of history without exploding cost.
+The feature pipeline. Computing features once, in one place, and materialising them for both offline
+training and online scoring.
+Point-in-time correctness. No feature value may be visible to a training row before it was computable in
+production.
+Data quality for model inputs. Coverage, distribution and freshness, not just nullability.
+The serving data path. Getting the right feature vector to the scoring service in single-digit to low-double-
+digit milliseconds, and logging what was actually served.
+Input monitoring. Drift, coverage regressions, and upstream schema changes.
+What you need to know about modelling is less than candidates fear. You need: why a time-based split beats a
+random split for any model whose data has time structure; what leakage is and why it inflates offline metrics;
+why accuracy is meaningless at a 0.3 percent positive rate and AUC-PR or recall at a fixed alert budget is what
+the team actually watches; what class imbalance does to a training set and why downsampling negatives
+changes the calibration of the output score; and enough vocabulary to read a feature importance report and
+ask whether the top feature is a leak. You do not need to explain attention, choose a learning rate, or tune a
+tree depth. Candidates who try to bluff modelling depth lose more points than candidates who say &quot;that is the
+ML engineer&#x27;s call, but here is the data implication.&quot;
+886</p></section><section id="page-887"><small>Page 887</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Interview probe. A model scores AUC 0.95 offline and 0.62 in production. Before you look at the model, what do
+you check in the data? Strong answer. Leakage first: does any feature in the training set encode information that
+post-dates the prediction timestamp, including features derived from the label&#x27;s own downstream effects. Then
+training and serving skew: compare the distribution of each feature as logged at serving time against the same
+feature in the training set, per feature, for the same population. Then population shift: the offline evaluation set
+may have been sampled from a different slice than production traffic. Then label maturity: if the label window is 60
+days and the evaluation set was built from the last 14 days, negatives are fake. Red flag. Candidate immediately
+proposes retraining with more data, or blames &quot;concept drift&quot; without a measurement that distinguishes drift from
+leakage.
+</p><h3 id="the-lifecycle-and-its-data-artefacts-1222">The lifecycle and its data artefacts</h3><p>
+Every stage of the ML lifecycle produces a durable data artefact. Naming those artefacts is the fastest way to
+show an interviewer that you have shipped this, because the artefacts are what you version, monitor and de‐
+bug.
+•
+•
+•
+•
+•
+•
+Raw data. Events, CDC streams, dimension snapshots. Append-only, replayable, with an event time and an
+ingestion time.
+Features. Entity-keyed values with a validity timestamp. The unit is (entity_id, feature_ts, value),
+never just (entity_id, value).
+Training dataset. Entities and prediction timestamps joined as-of to features, joined to labels. Immutable
+and versioned.
+Model. The binary plus the metadata that names its training dataset version, feature list and code commit.
+Predictions. One row per scoring request: prediction id, entity, timestamp, score, model version, and the
+feature vector that was actually served.
+Outcome labels. The ground truth, arriving later, joined back to prediction ids.
+887</p></section><section id="page-888"><small>Page 888</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Raw events and CDC
+snapshots
+Feature pipeline
+Offline feature tables
+with feature
+ts
+_
+Training dataset via as-
+of join
+Online feature store
+Model artifact plus
+dataset version
+Online scoring service
+Prediction log with
+served features
+Label join after the
+label window closes
+Drift and coverage
+monitors
+Outcome events and label
+sources
+Figure 31.1 — The lifecycle and its data artefacts
+The loop closes at the prediction log. A team that logs served feature vectors can build next quarter&#x27;s training
+set from production reality; a team that does not must reconstruct features from raw data and will silently
+reintroduce skew.
+888</p></section><section id="page-889"><small>Page 889</small><p>Chapter 31. Machine Learning and AI Data Engineering
+</p><h3 id="feature-engineering-at-scale-1223">Feature engineering at scale</h3><p>
+Feature transformations fall into a small number of shapes, and the shape largely determines where it can be
+computed.
+•
+•
+Windowed aggregations. Count of card declines in the last 24 hours, mean basket value over 30 days,
+distinct merchants in 7 days. The workhorse, and the expensive one.
+Ratios and deltas. Current transaction amount divided by the user&#x27;s 90-day median. Cheap once the
+denominator exists.
+•
+•
+•
+Encodings. One-hot for low cardinality, target or count encoding for high cardinality. Target encoding is a
+leakage trap: it must be computed out-of-fold and as-of the prediction time.
+Embeddings. Learned dense vectors for items, merchants, or text. Produced by a model, stored like any
+other feature. Part b of this chapter covers their storage and retrieval.
+Cross-features. Interactions such as device_type x country x hour_bucket, materialised because linear
+and tree models cannot always find them.
+The placement rule is one sentence: a feature&#x27;s freshness requirement determines where it is computed,
+and its cardinality determines what it costs there. A 30-day merchant average tolerates a day of staleness
+and belongs in a batch job. &quot;Number of transactions by this card in the last 60 seconds&quot; cannot exist in a batch
+job at any price and belongs in a streaming job. &quot;Ratio of this request&#x27;s amount to the card&#x27;s 30-day mean&quot;
+needs the request payload and belongs in the scoring service, computed from a batch-served denominator.
+Compute location Freshness Typical cost driver Backfill Primary risk
+Batch engine, Spark on
+Iceberg or Delta Lake
+Hours to a
+day
+Full recomputation of long
+windows over history
+Natural, rerun the job over past
+partitions
+Stale at serving time
+Streaming engine, Flink
+or Structured Streaming
+Seconds Continuously held state,
+one row per key per win‐
+dow
+Hard, needs a replay of the
+source topic or a separate
+batch path
+State size and restart
+recovery
+At request time, inside
+the scoring service
+Zero Per-request CPU inside
+the latency budget
+None, must be reimplemented
+offline
+Code duplicated
+between training and
+serving
+The dominant cost in the batch column is recomputing overlapping windows. A naive SUM(...) OVER (PARTI‐
+TION BY user_id ORDER BY ts RANGE BETWEEN INTERVAL 30 DAY PRECEDING AND CURRENT ROW) over three
+years of transactions reads and shuffles the whole history every run. The fix is incremental: maintain daily
+partial aggregates per entity, then combine 30 dailies at read time. Additive measures such as counts and sums
+combine trivially; medians and distinct counts need sketches, so store t-digest or HyperLogLog states as the
+daily partial and merge those. This is the same &quot;pre-aggregate then merge&quot; trick used for OLAP cubes, and
+interviewers expect you to reach for it unprompted when they say &quot;the feature job now takes six hours&quot;.
+In the streaming column, the cost driver is state. One 24-hour sliding window per user across 80 million users,
+with a 10-slide granularity, is tens of millions of state entries; with RocksDB state backend and incremental
+checkpoints this is routine, but you must set state TTL, or the job dies three weeks after launch when a
+checkpoint exceeds the timeout. Prefer event-time tumbling or hopping windows over sliding windows with
+fine slides, and prefer Flink&#x27;s interval join over unbounded state whenever the semantics allow it.
+889</p></section><section id="page-890"><small>Page 890</small><p>Chapter 31. Machine Learning and AI Data Engineering
+</p><h3 id="point-in-time-correctness-1224">Point-in-time correctness</h3><p>
+This is the single most valuable ML-adjacent concept a data engineer can demonstrate, and most candidates
+can only define it vaguely.
+Definition. A training row for entity e at prediction time t may only contain feature values that were com‐
+putable and available in production at t. Not &quot;values whose event time is before t&quot; — values that had actu‐
+ally landed in the feature store by t, accounting for pipeline latency.
+</p><h3 id="the-leakage-bug-concretely-1225">The leakage bug, concretely</h3><p>
+Take card fraud. The feature table user_features_current is a daily-overwritten dimension holding, per user,
+chargeback_count_90d. The training set is built by the obvious join:
+-- WRONG. Joins today&#x27;s feature snapshot onto three years of historic events.
+SELECT
+e.event_id,
+e.user_id,
+e.event_ts,
+f.chargeback_count_90d,
+l.is_fraud
+FROM txn_events e
+JOIN user_features_current f ON f.user_id= e.user_id
+JOIN txn_labels l ON l.event_id= e.event_id;
+Every training row now sees a chargeback count computed after the fraud in that very row was charged back.
+The feature is a near-copy of the label. Offline AUC comes in at 0.96, the feature importance chart shows
+chargeback_count_90d at the top, and everyone is delighted. In production the feature is zero for every user
+who has not yet been defrauded, which is exactly the population the model exists to catch. Live precision
+collapses. The model has learned &quot;users with chargebacks are fraudulent&quot;, which is true and useless.
+</p><h3 id="the-as-of-join-that-fixes-it-1226">The as-of join that fixes it</h3><p>
+You need a versioned feature history,
+user_feature_history(user_id, feature_ts, chargeback_count_90d), one row per user per computation
+run, and a join that picks the newest row strictly before the prediction time minus the pipeline&#x27;s real latency.
+SELECT
+e.event_id,
+e.user_id,
+e.event_ts,
+f.chargeback_count_90d,
+f.feature_ts, -- keep it, this is your audit column
+l.is_fraud
+FROM txn_events AS e
+LEFT JOIN LATERAL (
+SELECT h.chargeback_count_90d, h.feature_ts
+FROM user_feature_history AS h
+WHERE h.user_id= e.user_id
+AND h.feature_ts &lt;= e.event_ts- INTERVAL &#x27;15&#x27; MINUTE -- pipeline lag budget
+ORDER BY h.feature_ts DESC
+LIMIT 1
+) AS f ON TRUE
+LEFT JOIN txn_labels AS l
+ON l.event_id= e.event_id
+WHERE e.event_ts &lt; CURRENT_TIMESTAMP - INTERVAL &#x27;60&#x27; DAY; -- label maturity
+890</p></section><section id="page-891"><small>Page 891</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Three details carry the answer. The - INTERVAL &#x27;15&#x27; MINUTE encodes the p99 end-to-end latency of the fea‐
+ture pipeline; without it you train on values that in production would still have been in flight. Keeping fea‐
+ture_ts in the output lets you assert event_ts - feature_ts never goes negative and lets you measure fea‐
+ture staleness distribution in the training set against the same distribution at serving. The WHERE clause is label
+maturity, discussed below.
+On engines with a native ASOF join — Snowflake, DuckDB, Databricks — use it; it plans as a sort-merge and
+avoids the correlated subquery. On Spark, the scalable pattern for large history is a union-and-scan rather than
+a lateral: tag feature rows and event rows into one relation, sort by (entity_id, ts), and carry the last non-
+null feature value forward with last_value(..., true) OVER (PARTITION BY user_id ORDER BY ts). It is
+one shuffle and one sort for the whole dataset instead of a lookup per row. Flink&#x27;s FOR SYSTEM_TIME AS OF
+temporal join is the streaming equivalent and is worth naming.
+</p><h3 id="the-label-window-subtlety-1227">The label-window subtlety</h3><p>
+The label is also a point-in-time object. A chargeback typically arrives 30 to 90 days after the transaction. Two
+failure modes follow.
+First, immature negatives. If you sample events from the last 14 days and label anything without a
+chargeback as legitimate, a large fraction of your positives are mislabelled as negatives, because their
+chargebacks have not arrived. The model learns that recent traffic is clean. The fix is the WHERE e.event_ts &lt;
+now() - label_window filter: only sample events whose label window has fully closed. The price is that your
+freshest training data is 60 days old, which matters when fraud patterns move weekly, and the mitigation is a
+shorter proxy label (a customer dispute filed, available in days) used alongside the mature label.
+Second, the label must not leak backwards into the features. If a feature pipeline computes
+chargeback_count_90d from a chargebacks table keyed by transaction date rather than chargeback filing date,
+the as-of join is correct on feature_ts and still leaks, because the underlying aggregate was built from facts
+that were not knowable at that feature_ts. Point-in-time correctness must hold at every hop, not just at the
+final join. This is the observation that separates a strong answer from a memorised one.
+Interview probe. How would you prove that a training dataset is free of temporal leakage, rather than assert it?
+Strong answer. Three checks. One, an assertion in the pipeline that event_ts - feature_ts &gt;= pipeline_lag
+for every row and every feature, failing the build otherwise. Two, rebuild a sample of rows by replaying the
+production feature service against the historic timestamp and diff against the training values; any feature with a
+nonzero diff rate is suspect. Three, a temporal holdout: train on data before date D, evaluate after D, and compare
+with a random split. If the random split scores materially better, something is leaking. Red flag. Candidate says
+&quot;we shuffle and split 80/20&quot;, or treats leakage as purely a modelling concern.
+</p><h3 id="training-and-serving-skew-1228">Training and serving skew</h3><p>
+Skew is when the feature value used to train differs from the value the model sees in production for the same
+entity and moment. It has four causes, and each has a structural prevention, not a procedural one.
+891</p></section><section id="page-892"><small>Page 892</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Cause Concrete example Prevention
+Different code
+paths
+Training features in a Spark SQL job, serving fea‐
+tures in Java inside the scoring service
+Single definition compiled to both paths, or serve
+from a store the batch job writes
+Different data
+sources
+Offline reads the warehouse dimension, online
+reads the operational database replica
+One source of record, with the online store popu‐
+lated from the same job that writes offline
+Different fresh‐
+ness
+Offline uses a value as of midnight, online uses one
+30 seconds old
+Encode the lag in the as-of join and monitor the
+served staleness distribution
+One-sided
+schema change
+Upstream renames country to country_code,
+batch job updated, serving path not
+Data contract with a shared schema, plus a contract
+test that fails both deploys together
+The practical detection mechanism is logging served features. At scoring time write the exact feature vector
+that entered the model, alongside the prediction id and model version, to a log topic and then to a table. Then
+run a daily job that, for each feature, compares the served distribution to the training distribution and
+computes the row-level disagreement rate against a point-in-time reconstruction. Skew that no amount of code
+review catches shows up in an hour as &quot;feature 17 disagrees on 4 percent of rows&quot;. Logged features are also
+the cheapest correct source for the next training set, since by construction they carry no leakage.
+Interview probe. Your team computes a feature in Flink for serving and in Spark for training, from the same Kafka
+topic. Where does skew still come from? Strong answer. Late and out-of-order events. Flink emits at watermark
+time and drops or side-outputs anything beyond allowed lateness; the Spark backfill reads the completed parti‐
+tion and includes those same late records. The offline value is therefore systematically more complete than the
+online value, especially for high-latency mobile clients. Fix by materialising the online values into a log and training
+on the logged values, or by aligning the batch job to the same watermark cutoff. Red flag. Candidate says &quot;both
+read the same topic so they must agree&quot;.
+</p><h3 id="data-quality-for-machine-learning-1229">Data quality for machine learning</h3><p>
+BI data quality asks &quot;is this number right&quot;. ML data quality asks &quot;is the distribution of this column the same as
+the one the model was fit on&quot;. Schema and range checks still matter — a units change from dollars to cents
+will wreck a model — but they are the floor.
+The dangerous failure is the silently-null feature. An upstream job stops populating merchant_risk_score;
+the column still exists, still passes the NOT NULL check because the feature service substitutes the training-time
+imputation value of 0.0, and no test fires. The model keeps returning scores, slightly worse, for weeks. The
+controls that catch this are coverage and distribution, not correctness:
+•
+•
+•
+Coverage, the fraction of scoring requests where a feature was found in the store and not defaulted,
+tracked per feature per model. A drop from 0.98 to 0.71 is an incident.
+Default rate, tracked separately from true nulls, so imputation cannot hide absence.
+Distribution drift, per feature, against the training baseline.
+For drift, two tests cover what a data engineer should implement. Population stability index compares binned
+proportions; the conventional reading is below 0.1 stable, 0.1 to 0.25 investigate, above 0.25 significant shift.
+Kolmogorov–Smirnov compares empirical CDFs for continuous features and gives a p-value, which becomes
+useless at large n because everything is significant, so use the KS statistic magnitude rather than the p-value.
+For categorical features, use PSI over categories plus a new-category alert.
+import numpy as np
+import numpy.typing as npt
+892</p></section><section id="page-893"><small>Page 893</small><p>Chapter 31. Machine Learning and AI Data Engineering
+FloatArray= npt.NDArray[np.float64]
+def population_stability_index(
+baseline: FloatArray,
+current: FloatArray,
+bins: int = 10,
+eps: float = 1e-6,
+) -&gt; float:
+&quot;&quot;&quot;PSI of current vs baseline using baseline quantile edges.&quot;&quot;&quot;
+edges= np.nanquantile(baseline, np.linspace(0.0, 1.0, bins + 1))
+edges= np.unique(edges) # collapse ties on skewed features
+if edges.size &lt; 3:
+return 0.0 # near-constant feature, PSI is meaningless
+edges[0], edges[-1] = -np.inf, np.inf
+b = np.histogram(baseline, bins=edges)[0].astype(np.float64)
+c = np.histogram(current, bins=edges)[0].astype(np.float64)
+b = np.maximum(b / b.sum(), eps)
+c = np.maximum(c / c.sum(), eps)
+return float(np.sum((c- b) * np.log(c / b)))
+Run this daily per feature from the served-feature log against a frozen training baseline, store the result as a
+metric, and alert on the top-20 features by model importance only — alerting on all 400 features guarantees
+the alerts get muted. Also track drift in the model&#x27;s own output score distribution, which is a cheap aggregate
+early-warning signal that catches drift in features you forgot to monitor.
+Interview probe. PSI on your top feature crosses 0.3. What do you do before paging the ML team? Strong an‐
+swer. Determine whether the input changed or the pipeline changed. Check the feature&#x27;s coverage and default
+rate over the same window, check for a recent deploy or schema change upstream, and check whether the shift is
+present in the raw source or only after the transformation. Segment by dimensions such as country, platform and
+app version, since a genuine shift is usually a real population change like a marketing launch, while a pipeline bug
+is usually concentrated in one partition or one segment. Only escalate once you can say which of those it is. Red
+flag. Candidate proposes retraining as the first response to any drift alert.
+</p><h3 id="labels-1230">Labels</h3><p>
+Labels come from four places, in descending order of quality and ascending order of availability: system-
+recorded outcomes (chargeback filed, order returned, ticket resolved), user actions treated as implicit
+feedback (click, dwell time, skip), human annotation, and weak supervision.
+Delay is the property that shapes the pipeline: the join back from prediction to outcome is an interval join with
+a window measured in days or months, so the outcome table needs the prediction id preserved end to end,
+and the training pipeline needs a maturity filter. Noise is the second: implicit feedback is biased by what the
+previous model chose to show, so a recommender trained on its own click logs learns its own past preferences.
+That feedback loop is a data problem you should name; the mitigation is logging the propensity or exploration
+flag with each impression so the ML team can correct for it.
+Human labelling pipelines are real data engineering: a sampling job that selects candidates (usually strati‐
+fied, oversampling the uncertain and the rare positive), a task queue, multi-rater assignment, an inter-
+annotator agreement metric such as Cohen&#x27;s kappa, adjudication for disagreements, and a golden set of
+known-answer tasks injected at some rate to measure per-annotator quality. Budget for the fact that raw
+agreement on a subjective task is often 0.6 to 0.8 kappa, and that a label set below 0.6 will cap model quality
+regardless of features.
+Weak supervision replaces hand labels with programmatic labelling functions — heuristics, regexes, existing
+rules engines, external tables — each noisy and partial, combined by a label model that learns their accuracies
+893</p></section><section id="page-894"><small>Page 894</small><p>Chapter 31. Machine Learning and AI Data Engineering
+and correlations from their agreement pattern to emit probabilistic labels. It is the right tool when you have
+millions of unlabelled rows, a handful of domain rules, and no annotation budget. As a data engineer your job
+is the infrastructure: version the labelling functions, store their per-row outputs so a label can be traced to the
+rule that produced it, and recompute labels as a derived dataset rather than editing them in place.
+</p><h3 id="reproducibility-and-lineage-1231">Reproducibility and lineage</h3><p>
+A model that cannot be rebuilt is a liability, and every serious loop asks some version of &quot;a regulator asks why
+this customer was declined in March; what do you show them&quot;.
+Three things must be versioned together. Dataset versioning comes free from a lakehouse table format: Ice‐
+berg snapshot ids and Delta Lake versions let you record the exact snapshot a training run read and time-travel
+back to it, which is far cheaper than copying the dataset. Code versioning means the git commit of the feature
+pipeline and the transformation logic, not just the training script. Environment means the pinned dependency
+set, since a pandas or scikit-learn minor version can change a binning or an imputation default.
+Bind them in the model registry: every registered model carries the training dataset&#x27;s table name plus snapshot
+id, the feature list with feature-definition versions, the pipeline commit, and the label query. Then lineage from
+a prediction back to training rows is a chain of joins you can actually execute: prediction id gives you model
+version, model version gives you dataset snapshot, snapshot plus entity id plus prediction timestamp gives you
+the exact training rows and the exact served feature vector. If any link in that chain is &quot;we think it was the
+Tuesday run&quot;, the chain is broken.
+</p><h3 id="embeddings-as-a-data-engineering-object-1232">Embeddings as a data engineering object</h3><p>
+Strip away the semantics and an embedding is a fixed-length array of floats attached to a piece of content,
+produced deterministically by a model. That is the whole contract you own: (content_id, chunk_id, mod‐
+el_version, vector[d], metadata). Everything an interviewer asks about embeddings at a data engineering
+loop reduces to storage, throughput, freshness, and versioning of that row.
+The arithmetic matters and candidates rarely do it. A 1024-dimension float32 vector is 1024 × 4 = 4096
+bytes, so exactly 4 KB. One hundred million of them is 400 GB of raw vectors before any index, before the
+original text, before metadata. An HNSW graph with M = 32 stores up to 64 neighbour IDs per node at layer
+0, at 4 bytes each, adding roughly 256 bytes per vector — another ~25 GB — plus the payload you keep
+inline. If your serving tier holds vectors in RAM, that 400 GB is 400 GB of memory, and memory is the
+dominant line item in a vector search bill. This is why quantisation is not an optimisation you do later; it is a
+design decision you make at the same time you pick the model.
+894</p></section><section id="page-895"><small>Page 895</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Representation Bytes per vector at
+d=1024
+100M vec‐
+tors
+Typical recall impact Notes
+float32 4096 400 GB baseline Only worth it if you rescore
+against it
+float16 / bfloat16 2048 200 GB negligible Free win; do it by default
+int8 scalar quantisation 1024 100 GB under 1 percent with
+rescoring
+Per-dimension min/max calib‐
+rated on a sample
+Matryoshka truncation to
+256 dims fp32
+1024 100 GB 1 to 3 percent Only for models trained with MRL
+Product quantisation, 128
+subvectors
+128 12.8 GB several percent Needs a rescore stage over full
+vectors
+Binary, 1 bit per dimension 128 12.8 GB large unless you over‐
+sample
+Fetch 10x candidates, rescore in
+int8
+HNSW graph overhead at
+M=32
+~256 ~25 GB n/a Added on top of whichever row
+above
+The standard production shape in 2026 is a two-tier layout: a compressed representation in RAM for the graph
+traversal, and the fp16 or int8 vectors on NVMe or in object storage for a rescore of the top few hundred
+candidates. You get binary-quantisation memory with near-fp32 recall, at the cost of one extra random read
+per query.
+The second property to internalise: an embedding is meaningless except relative to the model that produced it.
+Cosine similarity between a vector from text-embedding-3-large and one from bge-m3 is noise. That makes
+model_version a mandatory column and a mandatory partition key, not documentation. Any pipeline that can
+write two model versions into one index will silently degrade retrieval, and the failure looks like &quot;search got a
+bit worse for some documents&quot; — no error, no alert.
+Interview probe. You upgrade your embedding model. What actually has to happen, and what breaks if you do it
+lazily? Strong answer. It is a full-corpus rewrite. Every chunk must be re-embedded under the new model and
+written to a new index or a new model_version partition, because vectors from two models are not comparable.
+You budget it as a batch job with the same cost and duration as the initial backfill, run it into a shadow index,
+evaluate it against the golden set, then cut the query path over atomically behind an alias. Lazy or trickle migration
+means the index holds mixed spaces, and nearest-neighbour results become biased towards whichever model
+produces vectors with a different norm or angular distribution — retrieval quality drops with no failing job. Red
+flag. Candidate says they would re-embed documents &quot;as they are updated&quot; and let the index converge over
+time.
+</p><h3 id="the-embedding-pipeline-1233">The embedding pipeline</h3><p>
+</p><h3 id="batch-generation-over-a-corpus-1234">Batch generation over a corpus</h3><p>
+Work the numbers before the architecture. Take 20 million documents that chunk into 100 million passages
+averaging 400 tokens: 40 billion tokens. Through a hosted embedding API at roughly $0.02 to $0.13 per
+million tokens that is $800 to $5,200 — cheap enough that price is not the constraint. The constraint is the
+rate limit. At a 1 million tokens-per-minute quota, 40 billion tokens takes 40,000 minutes, or 28 days of
+continuous saturation. That single division is the answer to &quot;how would you backfill embeddings for our
+corpus&quot;, and it is why large backfills usually go to self-hosted GPUs: an encoder in the 300M-parameter class
+895</p></section><section id="page-896"><small>Page 896</small><p>Chapter 31. Machine Learning and AI Data Engineering
+on an A100-class GPU does order 1,000 passages per second at 512 tokens with fp16 and dynamic batching,
+so 100 million passages is roughly 28 GPU-hours, trivially parallel across 20 GPUs into under two hours.
+Design the batch job like any other Spark job. Read the chunk table, repartition so each task holds a few
+thousand chunks, sort within partition by token length so batches pack tightly (length-sorted batching is worth
+2-3x on GPU utilisation because you stop padding 40-token chunks up to 512), run the encoder in a
+mapPartitions with the model loaded once per executor, and write vectors back to the lakehouse table first.
+Write to Iceberg before you write to the vector index. The index is a derived, rebuildable artifact; the table is
+the source of truth. If you only ever push vectors into the index, a rebuild costs you another $5,000 and 28
+days.
+</p><h3 id="incremental-generation-1235">Incremental generation</h3><p>
+New and changed content flows through a content hash. Hash the normalised chunk text plus the parameters
+that affect the vector, then only embed chunks whose (content_hash, model_version) pair is not already
+present. This drops re-embedding cost on a typical daily run by 90 percent or more, because most document
+edits change one paragraph and leave the other forty chunks byte-identical.
+import hashlib
+from dataclasses import dataclass
+CHUNK_SCHEMA_VERSION= &quot;v4-recursive-800-120&quot;
+@dataclass(frozen=True, slots=True)
+class Chunk:
+doc_id: str
+chunk_ord: int
+text: str
+source_uri: str
+acl_group_ids: tuple[str, ...]
+doc_updated_at: str
+def content_hash(chunk: Chunk) -&gt; str:
+# Normalise whitespace so cosmetic reflows do not trigger re-embedding.
+normalised = &quot; &quot;.join(chunk.text.split())
+payload= f&quot;{CHUNK_SCHEMA_VERSION}\x00{normalised}&quot;
+return hashlib.blake2b(payload.encode(&quot;utf-8&quot;), digest_size=16).hexdigest()
+def needs_embedding(chunk: Chunk, model_version: str, seen: set[tuple[str, str]]) -&gt; bool:
+return (content_hash(chunk), model_version) not in seen
+Note CHUNK_SCHEMA_VERSION inside the hash. Changing the chunker changes chunk boundaries, which
+changes text, which invalidates the cache — and folding the chunker version into the hash makes that
+automatic instead of a thing someone forgets. This is also the mechanism that makes a chunking change a
+controlled, costed event rather than a surprise.
+</p><h3 id="rate-limiting-and-retries-against-an-embedding-api-1236">Rate limiting and retries against an embedding API</h3><p>
+Embedding APIs fail in two ways that matter: 429 on tokens-per-minute, and transient 5xx. Both need a token-
+bucket limiter sized to your quota in tokens (not requests), exponential backoff with jitter, and a bounded
+concurrency so backoff actually reduces pressure instead of a thundering herd retrying in lockstep. Batch 64 to
+256 texts per request; single-text requests waste your requests-per-minute quota long before your tokens-per-
+minute quota. Make the whole stage idempotent on (content_hash, model_version) so a retried or duplic‐
+ated task is a no-op upsert, and quarantine chunks that fail three times into a dead-letter table rather than
+failing the run — one pathological 200 KB chunk should not stop a 100-million-row backfill.
+896</p></section><section id="page-897"><small>Page 897</small><p>Chapter 31. Machine Learning and AI Data Engineering
+</p><h3 id="chunking-is-where-retrieval-quality-is-won-or-lost-1237">Chunking is where retrieval quality is won or lost</h3><p>
+Chunking is the highest-leverage and least-glamorous part of the pipeline. The model is fixed; the index is a
+commodity; the chunker is yours.
+•
+•
+•
+•
+Fixed size with overlap. Split at N tokens with an overlap of 10 to 20 percent. Trivial, predictable cost,
+and it cuts sentences and tables in half. Acceptable baseline for homogeneous prose.
+Recursive by structure. Split on the largest separator that fits — sections, then paragraphs, then sentences
+— falling back to a hard cut. This is the sensible default for mixed corpora and is what most teams should
+ship first.
+Semantic. Embed sentences, cut where adjacent-sentence similarity drops below a threshold. Better
+boundaries, but it costs an extra embedding pass over the whole corpus and it is non-deterministic across
+model versions, which complicates your content hash.
+Document-structure-aware. Parse to a tree — Markdown headings, HTML DOM, PDF layout, AST for
+code — and chunk at nodes, keeping tables and code blocks atomic and prefixing each chunk with its
+heading path. Most expensive to build, clearly best for technical corpora.
+Chunk size trades recall against precision. Small chunks of 200 tokens give precise matches but fragment
+context, so an answer that spans two paragraphs is never retrieved whole. Large chunks of 2,000 tokens
+survive context but dilute the embedding: a single vector averaging eight topics is close to nothing in
+particular, and you burn the model&#x27;s context window on irrelevant text. The common landing zone is 400 to
+800 tokens with 50 to 150 tokens of overlap, plus a parent-document expansion step where you retrieve small
+and then hand the model the surrounding section.
+Every chunk must carry metadata, and this is a schema decision, not a nicety: source_uri, doc_id,
+chunk_ord and character offsets for citation, acl_group_ids, doc_version and doc_updated_at, lang, con‐
+tent_type, chunk_schema_version, model_version. Position and offsets are what let you show the user
+where an answer came from; without them your assistant cannot cite, and an assistant that cannot cite does
+not get shipped.
+The failure everyone underestimates is boundary damage. A cut through a Markdown table leaves half the
+rows without a header row, so the chunk says | 4.2 | 118 | with no idea what those columns mean, and it
+embeds as generic numeric noise. A cut through a code block splits a function from its signature. A cut before
+a footnote strands [3] from its definition. Fix it structurally: detect fenced code, tables, and list blocks in the
+parser and mark them atomic, spilling oversized ones into their own chunks with the header row or function
+signature repeated as a prefix.
+Interview probe. Retrieval quality regressed after a chunking change and nobody noticed for two weeks. How
+does that happen and how do you prevent it? Strong answer. Nothing in the pipeline fails when chunking gets
+worse — jobs succeed, row counts look normal, latency is unchanged. The only detector is an offline evaluation
+harness: a golden set of questions with the passages that should be retrieved, run on every chunker or model
+change, gating on recall at k and MRR. Chunking changes also need to be versioned into the content hash so the
+corpus is genuinely re-chunked and re-embedded rather than half-migrated, and rolled out to a shadow index
+compared against production on the same query sample. Red flag. Candidate proposes to tune chunk size by
+reading a few sample answers and deciding they look better.
+897</p></section><section id="page-898"><small>Page 898</small><p>Chapter 31. Machine Learning and AI Data Engineering
+</p><h3 id="retrieval-dense-sparse-hybrid-rerank-1238">Retrieval: dense, sparse, hybrid, rerank</h3><p>
+Stage What it is good at What it misses Typical latency at
+10M chunks
+Dense ANN, HNSW Paraphrase, synonymy,
+cross-lingual
+Exact identifiers, rare tokens, error codes 5 to 30 ms
+Sparse BM25 Exact terms, product SKUs,
+ORA-01555
+Vocabulary mismatch, &quot;how do I reset&quot; vs
+&quot;password recovery&quot;
+10 to 50 ms
+Hybrid with reciprocal
+rank fusion
+Both, with no score calibra‐
+tion needed
+Still ranks by lexical or vector proximity, not
+relevance
+Max of the two plus a
+few ms
+Cross-encoder rerank
+of top 50
+Actual query-passage relev‐
+ance
+Cannot see anything the first stage missed 50 to 300 ms on GPU
+Dense and sparse fail on disjoint query classes, which is why hybrid is the default rather than a refinement.
+Fuse with reciprocal rank fusion because it uses ranks, not scores: cosine similarity and BM25 scores live on
+incomparable scales and any weighted-sum fusion needs per-corpus tuning that drifts. RRF needs one con‐
+stant.
+def reciprocal_rank_fusion(
+ranked_lists: list[list[str]], k: int = 60, top_n: int = 50
+) -&gt; list[tuple[str, float]]:
+scores: dict[str, float] = {}
+for ranking in ranked_lists:
+for rank, chunk_id in enumerate(ranking, start=1):
+scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + rank)
+return sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:top_n]
+Reranking is the single largest quality lever after chunking. A cross-encoder scores the query and passage
+jointly instead of comparing two independently computed vectors, which is strictly more informative and
+strictly more expensive: it is one forward pass per candidate, so reranking 50 candidates is 50 inferences. On a
+modern GPU with a small reranker that is roughly 50 to 150 ms; on CPU it is seconds and not viable. Rerank
+50 to 100 candidates down to 5 to 10; going to 500 candidates rarely earns its latency.
+Metadata filtering — tenant, language, date range, permissions — creates the pre-filter versus post-filter
+problem. Post-filtering runs ANN first and drops non-matching results, which is fast but returns fewer than k
+results, sometimes zero, when the filter is selective: search a 100-million-chunk index for the 300 chunks
+belonging to one small tenant and the top 100 nearest neighbours globally will contain none of them. Pre-
+filtering restricts the candidate set first, which is correct but breaks HNSW&#x27;s graph connectivity — the traversal
+keeps landing on excluded nodes and degenerates towards a scan. Modern engines do filtered traversal,
+evaluating the predicate during the walk and widening ef_search automatically, and fall back to brute force
+below a cardinality threshold. The engineering answer for highly selective, low-cardinality filters is
+partitioning: a separate index or namespace per tenant, so the filter becomes routing.
+The recall-latency knobs on HNSW are M (neighbours per node, driving memory and build time), ef_con‐
+struction (build-time search width, driving index quality and build cost), and ef_search (query-time width,
+the only one you can tune live). Raising ef_search from 64 to 256 typically buys a few points of recall for
+roughly 3x the query CPU. Tune it per query class against your golden set, not globally by feel.
+898</p></section><section id="page-899"><small>Page 899</small><p>Chapter 31. Machine Learning and AI Data Engineering
+</p><h3 id="keeping-the-index-fresh-1239">Keeping the index fresh</h3><p>
+Vector indexes are append-optimised and delete-hostile. HNSW cannot cheaply remove a node without
+orphaning the neighbours that route through it, so engines mark deletions with a tombstone: the vector stays
+in the graph, is still traversed, and is filtered from results. An update is a tombstone plus an insert. Under a
+heavy edit workload the graph fills with tombstones, memory grows, and ef_search effectively shrinks be‐
+cause a growing fraction of visited nodes are discarded — recall degrades quietly while every dashboard stays
+green.
+The operational answer is a compaction or rebuild schedule driven by tombstone ratio, typically triggered
+above 15 to 25 percent, plus a full rebuild-and-swap on model or chunker changes. Because the lakehouse
+chunk table is the source of truth, rebuild is a batch job into a new index followed by an alias switch, which
+also gives you a rollback.
+899</p></section><section id="page-900"><small>Page 900</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Source systems and
+object storage
+Change feed plus content
+hash
+Parse and normalise
+Chunk with metadata
+Embed batch or
+incremental
+Chunk table in Iceberg
+User query with identity
+Vector index HNSW Keyword index BM25
+Hybrid fusion RRF
+Cross-encoder rerank
+Top passages to the
+model
+Figure 31.2 — Keeping the index fresh
+Freshness costs money on a curve. Nightly batch is cheapest and gives up to 24 hours of staleness. Micro-batch
+every 15 minutes over a CDC feed costs maybe 2-3x in orchestration and embedding-API inefficiency from
+small batches, and is the right default for document corpora. Streaming per-event upserts through Flink or
+Structured Streaming give seconds of staleness but multiply index write amplification and force continuous
+compaction. Ask what the content actually is: a policy wiki does not need 5-second freshness; a support-ticket
+assistant retrieving the ticket the agent is currently reading does.
+900</p></section><section id="page-901"><small>Page 901</small><p>Chapter 31. Machine Learning and AI Data Engineering
+</p><h3 id="evaluating-retrieval-as-a-data-engineer-1240">Evaluating retrieval as a data engineer</h3><p>
+You cannot improve chunking, fusion weights, or ef_search without a harness, because all three change qual‐
+ity invisibly. Build a golden set of 200 to 500 questions, each labelled with the chunk or document IDs that
+contain the answer. Source them from real query logs, from subject-matter experts, and by generating
+candidate questions from passages with an LLM and having humans verify — synthetic-only sets flatter you,
+because a question generated from a passage shares its vocabulary.
+Measure recall at k: the fraction of questions where at least one gold passage appears in the top k. That is the
+number that bounds everything downstream, since the generator cannot use a passage it never saw. Measure
+mean reciprocal rank to see whether gold passages land at position 1 or position 18, which is what reranking
+moves. Track both at k = 5, 20, and 100: recall at 100 measures your first-stage retriever, recall at 5 measures
+your reranker. Run the harness in CI on every chunker, model, or index-parameter change, and label gold
+passages by stable doc_id plus character offsets rather than chunk_id, so the set survives re-chunking.
+Interview probe. Your golden set shows recall at 100 of 0.94 but recall at 5 of 0.52. What do you fix? Strong an‐
+swer. The first-stage retriever is fine — the right passage is nearly always in the candidate pool — so the problem
+is ranking. Add or improve the cross-encoder reranker over the top 100, and check fusion: if BM25 is drowning
+dense results for natural-language questions, tune the RRF constant or the per-source candidate depth. Spending
+effort on chunk size, a bigger embedding model, or a higher ef_search would be optimising the stage that is
+already working. Red flag. Candidate reaches for a larger embedding model first.
+</p><h3 id="access-control-is-architecture-not-a-filter-1241">Access control is architecture, not a filter</h3><p>
+Retrieval over a corporate corpus is an access control system that happens to do search. If the assistant can
+retrieve a passage from an HR document the user cannot open, you have built an exfiltration channel with a
+friendly interface — and unlike a database leak, the content arrives paraphrased, unlogged, and unattributed.
+Post-filtering by permission is the wrong answer for the reason described above: it silently returns thin or
+empty results for restricted users and, worse, it means unauthorised vectors were scored. Carry the user&#x27;s
+effective principal set into the search call and let the engine constrain the traversal.
+Approach When it fits Cost
+ACL group IDs on each chunk, filtered tra‐
+versal
+Many users over one shared corpus Filter cardinality hurts HNSW recall
+Index or namespace per tenant Hard multi-tenancy, B2B SaaS Many small indexes, higher fixed over‐
+head
+Post-filter with overfetch Coarse filters matching most docu‐
+ments
+Wrong for anything selective or sensit‐
+ive
+Late-binding check against the source sys‐
+Small k, authoritative permissions Extra round trip per candidate
+tem
+Permissions also change, and they change without the document changing. Your pipeline needs an ACL-only
+update path that rewrites chunk metadata in the index without re-embedding — a permission revocation that
+waits for the nightly re-embed is a two-day exposure window. Treat ACL propagation lag as a tracked SLO with
+its own alert, and keep the retrieval log — user, query, chunk IDs returned — because when someone asks
+whether a leaked paragraph came through the assistant, that log is the only thing that can answer.
+901</p></section><section id="page-902"><small>Page 902</small><p>Chapter 31. Machine Learning and AI Data Engineering
+</p><h3 id="unstructured-and-multimodal-data-as-a-first-class-pipeline-concern-1242">Unstructured and multimodal data as a first-class pipeline concern</h3><p>
+Most of the data a large company owns is not in a table. It is PDFs in object storage, support call recordings,
+product photos, scanned contracts, chat transcripts, screenshots attached to tickets. Until roughly 2023 the
+data team&#x27;s answer was &quot;that is not our data&quot;. It is now, because every AI feature is built on it, and the person
+who has to make it queryable, incremental, cheap and governed is a data engineer.
+The mental model that works: an unstructured corpus is a binary object store plus a structured metadata
+table, and the metadata table is the actual dataset. The bytes are inputs. What you model, version, partition,
+test and serve is a row per object with its extraction outputs, provenance and quality signals.
+</p><h3 id="the-extraction-layer-caps-everything-downstream-1243">The extraction layer caps everything downstream</h3><p>
+Extraction turns bytes into text and structure. The tool depends on the modality:
+Modality Extraction approach Typical failure Cost order of mag‐
+nitude
+Digital-native PDF Text layer parse plus layout
+model for reading order and
+tables
+Two-column papers interleaved into
+nonsense; tables flattened
+Cents per thousand
+pages, CPU only
+Scanned PDF or im‐
+age of a document
+OCR, then layout model Rotated pages, stamps over text, 3 percent
+character error that lands on the amount
+field
+Around a dollar per
+thousand pages
+Image Caption or tag model, or a vis‐
+ion LLM for structured attrib‐
+utes
+Confident wrong captions; no signal that it
+was wrong
+Cents to tens of cents
+per thousand images
+Audio Speech-to-text with diarisation Accents, cross-talk, domain vocabulary;
+word error rate 5 to 25 percent
+A few dollars per thou‐
+sand minutes
+Video Keyframe sampling plus audio
+track, rarely full frame analysis
+Sampling misses the event; storage and
+egress dominate
+Ten to a hundred times
+audio
+The single most useful thing to say in an interview: extraction quality is the ceiling on every downstream
+metric. If your PDF parser drops the table on page 4, no amount of retrieval tuning, prompt engineering or
+model upgrade recovers that number. When an AI feature is underperforming, the first thing a senior engineer
+inspects is a random sample of extracted text next to the source document, not the prompt.
+Extraction is also the expensive part. Running a vision model over 200 million images at 20 milliseconds of
+GPU each is roughly 1,100 GPU-hours per full pass. You get to do that once, not on every DAG run. So the
+architecture is fixed by economics:
+•
+•
+•
+Extraction is a separate, append-only stage keyed by a content hash of the object.
+Downstream stages (chunking, classification, aggregation) are cheap and re-runnable.
+A backfill is an explicit, budgeted, resumable job, not a side effect of changing a dbt model.
+</p><h3 id="incremental-extraction-without-reprocessing-the-corpus-1244">Incremental extraction without reprocessing the corpus</h3><p>
+The naive pipeline lists the bucket and processes everything it sees. At 200 million objects that is a bill and an
+SLA violation. The working pattern is a manifest table in Iceberg or Delta Lake that records what has been
+extracted, at which extractor version, with what result, and a job that processes the anti-join.
+902</p></section><section id="page-903"><small>Page 903</small><p>Chapter 31. Machine Learning and AI Data Engineering
+-- Objects that need extraction: never seen, content changed, or extractor upgraded.
+CREATE OR REPLACE TABLE analytics.doc_extract_queue AS
+SELECT
+o.object_key,
+o.content_sha256,
+o.content_type,
+o.size_bytes,
+CASE
+WHEN m.content_sha256 IS NULL THEN &#x27;new&#x27;
+WHEN m.extractor_version &lt; &#x27;2026.07-layout&#x27; THEN &#x27;reextract_version&#x27;
+WHEN m.status = &#x27;failed&#x27; AND m.attempts &lt; 3 THEN &#x27;retry&#x27;
+END AS reason
+FROM raw.object_inventory o
+LEFT JOIN analytics.doc_extraction_metadata m
+ON m.content_sha256= o.content_sha256
+WHERE m.content_sha256 IS NULL
+OR m.extractor_version &lt; &#x27;2026.07-layout&#x27;
+OR (m.status = &#x27;failed&#x27; AND m.attempts &lt; 3);
+Three details make this real. Key on content hash, not object key: the same contract uploaded to three
+folders is extracted once, and a re-upload with identical bytes is free. Keep extractor_version as a column so
+an upgrade is a filtered backfill instead of a truncate. And bound the retry count in the table, not in the
+orchestrator, so a poison PDF that segfaults the parser stops after three attempts and lands in a quarantine
+partition a human can look at.
+</p><h3 id="storage-layout-1245">Storage layout</h3><p>
+Keep the bytes in object storage under an immutable, hash-addressed path, and keep everything else in the
+lakehouse:
+s3://corp-docs-raw/by-hash/&lt;first-2-of-sha&gt;/&lt;sha256&gt; # immutable original
+s3://corp-docs-derived/text/v2026.07-layout/&lt;sha256&gt;.jsonl # per-page extracted text
+The metadata table carries content_sha256, source system, ingestion timestamp, business keys (customer,
+contract, ticket), MIME type, page or duration count, extractor version, extraction status, confidence signals
+such as mean OCR confidence, PII flags, retention class and legal-hold flag. Partition it by ingestion date;
+cluster by business key. That table is what analysts join to, what governance scans, and what your retention
+job deletes from. Deleting a person&#x27;s documents means deleting rows plus the hash-addressed objects that no
+other row references, which is why reference counting on the hash matters.
+Interview probe. You have 40 million PDFs in object storage and you are asked to make them queryable. Where
+does the cost blow up, and what do you key your incremental logic on? Strong answer. The extraction pass
+dominates: OCR and layout parsing at roughly a dollar per thousand pages puts a full pass in the tens of thou‐
+sands of dollars, so the design goal is to run it exactly once per distinct content hash per extractor version. I key
+the manifest on sha256 of the bytes, not the object key, so duplicates and re-uploads are free, and I carry ex‐
+tractor_version so an upgrade is a scoped backfill. Downstream chunking and classification read the derived
+text and are cheap to re-run. Red flag. Candidate proposes a daily job that lists the bucket and re-parses
+everything, or stores extracted text as one giant blob per document with no page or offset structure, which makes
+citation and partial reprocessing impossible.
+</p><h3 id="the-llm-as-a-pipeline-transformation-1246">The LLM as a pipeline transformation</h3><p>
+Entity extraction from support tickets, classifying free-text refund reasons into a taxonomy, turning a product
+description into twelve structured columns, generating synthetic rows for a test fixture. Mechanically this is a
+903</p></section><section id="page-904"><small>Page 904</small><p>Chapter 31. Machine Learning and AI Data Engineering
+map function. Operationally it is the most hostile transformation in your pipeline: it costs real money per row,
+it is slow, it fails in ways that look like success, and it is not deterministic.
+</p><h3 id="cost-per-row-arithmetic-done-before-you-build-1247">Cost per row arithmetic, done before you build</h3><p>
+Do this arithmetic out loud in an interview; it is a strong signal.
+A ticket classification task with roughly 800 input tokens (prompt plus ticket) and 60 output tokens, at a mid-
+tier model priced around 3 dollars per million input and 15 per million output tokens, costs about 0.0033
+dollars per row. Over 5 million tickets a month that is roughly 16,500 dollars a month. That number changes
+the design. It justifies: a small distilled model for the 90 percent of easy tickets with LLM escalation for the
+rest; prompt caching for the static taxonomy block; batch endpoints at roughly half price with a 24-hour SLA;
+and a hard question about whether a fine-tuned classifier at 0.00002 dollars per row is good enough.
+</p><h3 id="batching-caching-and-idempotency-1248">Batching, caching and idempotency</h3><p>
+Pipelines assume a transformation is a pure function: same input, same output, re-runnable. An LLM call
+breaks that. Two identical requests can return different JSON, so a re-run after a partial failure produces a
+table that does not match the one before it, backfills do not reproduce history, and MERGE on a re-run rewrites
+rows that did not change.
+You restore idempotency by making the cache the source of truth, not the model.
+from dataclasses import dataclass
+import hashlib, json
+PROMPT_VERSION= &quot;ticket_taxonomy_v7&quot;
+MODEL_ID= &quot;claude-sonnet-4-5-20250929&quot;
+@dataclass(frozen=True, slots=True)
+class CacheKey:
+input_sha256: str
+prompt_version: str
+model_id: str
+decoding_sha256: str # temperature, top_p, max_tokens, response schema
+def cache_key(ticket_text: str, decoding: dict[str, object]) -&gt; CacheKey:
+return CacheKey(
+input_sha256=hashlib.sha256(ticket_text.encode()).hexdigest(),
+prompt_version=PROMPT_VERSION,
+model_id=MODEL_ID,
+decoding_sha256=hashlib.sha256(
+json.dumps(decoding, sort_keys=True).encode()
+).hexdigest(),
+)
+Every call goes through a persistent table llm_response_cache(key_sha256, response_json, model_id,
+prompt_version, input_tokens, output_tokens, latency_ms, created_at). A hit returns the stored re‐
+sponse. Now the transformation is deterministic given the cache, a re-run costs nothing and produces byte-
+identical output, and a backfill of last quarter reproduces last quarter&#x27;s answers. Set temperature to 0 as well,
+but do not rely on it: it reduces variance, it does not eliminate it, and it does nothing about the provider
+silently rolling a model point release under an unpinned alias. Pin the dated model ID.
+The corollary that catches people: a model upgrade changes your historical data. If ticket_category is a
+column produced by a model, then switching models rewrites the meaning of every future row and, if you
+backfill, of every past row. Treat the model and prompt as dimensions of the output. Either write them as
+columns on every row and let analysts filter, or make the output table effectively versioned so a chart that
+904</p></section><section id="page-905"><small>Page 905</small><p>Chapter 31. Machine Learning and AI Data Engineering
+spans the upgrade does not show a fake trend break. The Monday-morning incident is always the same:
+category mix shifts 8 points overnight, product management writes a strategy doc about it, and the cause is a
+prompt tweak nobody logged.
+</p><h3 id="validation-refusals-and-malformed-output-1249">Validation, refusals and malformed output</h3><p>
+Treat the model as an untrusted external service returning JSON.
+•
+•
+•
+•
+Request structured output or tool-use schemas rather than &quot;return JSON&quot; in prose. It removes most, not all,
+malformed output.
+Validate every response against a Pydantic model or JSON Schema before it touches a table. Enum fields
+must be enum-checked; a model will cheerfully invent refund_reason = &quot;other_misc&quot; if your taxonomy
+is awkward.
+Classify failures distinctly: transport error (retry with jitter), rate limit (retry with backoff, respect the
+header), truncated output because max_tokens was hit (retry with a larger budget, do not treat as invalid),
+schema violation (one repair attempt with the validator error appended, then quarantine), and refusal (do
+not retry in a loop; route to a needs_review partition with the refusal text).
+Never silently drop failures. A row that failed goes to a quarantine table with the raw response. Alert on
+quarantine rate, not just job success: the job that &quot;succeeded&quot; with 40 percent of rows unparsed is the worst
+outcome.
+Sort your batch by input length before dispatching, cap concurrency to your rate limit rather than to your
+executor count, and keep the LLM stage out of your Spark executors&#x27; inner loop; a Python UDF making
+network calls with 2-second latency will hold executors idle. Either use an async worker with bounded
+concurrency writing to a staging table, or the provider&#x27;s batch API for anything that tolerates hours.
+905</p></section><section id="page-906"><small>Page 906</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Object storage raw bytes
+Extraction workers OCR
+ASR layout
+Derived text and
+metadata table
+Cache lookup by content
+and prompt and model
+hash
+miss
+LLM batch call with
+bounded concurrency
+hit
+Schema validation and
+enum check
+valid
+invalid or refusal
+Response cache write
+Quarantine table for
+review
+Structured output table
+Evaluation and
+regression suite
+Figure 31.3 — Validation, refusals and malformed output
+Interview probe. Your pipeline calls an LLM to extract fields from invoices. The nightly job partially fails and is re-
+run. What breaks, and how do you make it safe? Strong answer. Non-determinism breaks the idempotency the
+retry assumes: rows processed twice can get different values, so the MERGE rewrites rows that should be un‐
+changed and downstream incremental models see spurious updates. I put a durable response cache keyed on
+the hash of input plus prompt version plus model ID plus decoding parameters in front of every call, so a re-run is
+a cache hit and byte-identical. I also stamp model_id and prompt_version on every output row so an upgrade is
+visible in the data rather than a silent revision of history. Red flag. &quot;Set temperature to zero, that makes it determ‐
+inistic.&quot; It reduces variance and does not survive a provider-side model update, load balancing across hardware,
+or a prompt edit.
+906</p></section><section id="page-907"><small>Page 907</small><p>Chapter 31. Machine Learning and AI Data Engineering
+</p><h3 id="evaluation-data-pipelines-1250">Evaluation data pipelines</h3><p>
+The evaluation set is the highest-value artefact your team will build on an AI feature, and it is an ordinary data
+engineering problem: sampling, labelling, versioning, joins, drift.
+A golden dataset is a versioned table of inputs with human-verified expected outputs, sampled to be repres‐
+entative rather than convenient. Build it by stratified sampling across the dimensions that matter (document
+type, language, customer segment, source system), oversampling the tail, and adding every production failure
+that was escalated. Store it in Iceberg with snapshots so an eval result cites a dataset version. Two to three
+hundred well-chosen examples beat fifty thousand scraped ones.
+The regression suite runs the current pipeline over the golden set on every prompt change, model change, or
+extractor change and diffs the metrics: exact match and field-level F1 for extraction, accuracy and per-class
+recall for classification, and cost and p95 latency alongside, because a change that improves accuracy 1 point
+and doubles cost is a decision, not a win. Gate merges on it exactly as you gate on unit tests.
+LLM-as-judge scales scoring where there is no single correct answer. It works when you give the judge a rubric
+and a reference answer and ask for a discrete label rather than a 1-to-10 score. Its biases are well documented
+and worth naming: position bias in pairwise comparisons (mitigate by running both orders and discarding
+disagreements), verbosity bias toward longer answers, self-preference for outputs from the same model family
+(use a different family as judge), and leniency drift. The judge itself needs calibration against a few hundred
+human labels, and you report that agreement rate as a caveat on every number the judge produces.
+Interview probe. How do you know a prompt change is an improvement? Strong answer. Run it against a ver‐
+sioned golden dataset with human labels and compare field-level F1, per-class recall, cost per row and p95
+latency, with a bootstrap confidence interval so I do not chase noise on 200 examples. Where the answer is open-
+ended I add an LLM judge calibrated against human labels, run pairwise comparisons in both orders to control
+position bias, and report judge-human agreement. Anything that improves the aggregate but regresses a specific
+segment gets blocked until I understand the segment. Red flag. &quot;We tried a few examples in the playground and
+it looked better.&quot; No dataset, no baseline, no cost dimension.
+</p><h3 id="operating-ai-features-1251">Operating AI features</h3><p>
+When product ships an AI feature, the observability of it lands on the data team. The minimum:
+•
+•
+•
+•
+Prompt and response logging to an append-only table: request ID, feature, user or tenant hash, model ID,
+prompt version, token counts in and out, cached-token counts, latency, finish reason, error class, and the
+content itself subject to retention and redaction policy. This is the table that answers every incident
+question and the source of your next golden dataset.
+Cost attribution: tokens are cheap to log and impossible to reconstruct later. Attribute by feature, team
+and tenant, because unattributed AI spend becomes a finance escalation within one quarter.
+Latency monitoring at p50, p95 and p99 with time-to-first-token separated from total, split by cache hit
+and miss, because a good cache hit rate hides a degrading tail.
+Privacy: what leaves your perimeter, under which data processing agreement, with what retention on the
+provider side and whether it can be used for training. Field-level classification on the input, redaction of
+direct identifiers before the call, a regional endpoint where residency requires one, and an approved-
+models list. If a candidate cannot articulate this, they will not be trusted with the AI roadmap.
+SELECT
+feature_name,
+owning_team,
+907</p></section><section id="page-908"><small>Page 908</small><p>Chapter 31. Machine Learning and AI Data Engineering
+DATE_TRUNC(&#x27;day&#x27;, request_ts) AS day,
+COUNT(*) AS calls,
+SUM(input_tokens) / 1e6 * 3.00
++ SUM(output_tokens) / 1e6 * 15.00 AS usd_estimated,
+AVG(CASE WHEN cache_hit THEN 1 ELSE 0 END) AS cache_hit_rate,
+APPROX_PERCENTILE(latency_ms, 0.95) AS p95_latency_ms
+FROM ops.llm_request_log
+WHERE request_ts &gt;= CURRENT_DATE - INTERVAL &#x27;30&#x27; DAY
+GROUP BY 1, 2, 3;
+</p><h3 id="agentic-systems-and-the-data-they-need-1252">Agentic systems and the data they need</h3><p>
+An agent is a loop that reads, decides, calls a tool and repeats. From a data perspective it produces one new
+dataset and demands one new interface.
+The dataset is the tool and query log: every tool invocation with arguments, the SQL it generated, rows re‐
+turned, bytes scanned, latency, error, and the trace ID linking the steps of one session. Without it you cannot
+debug a wrong answer, attribute cost (an agent that retries a full-table scan four times is a five-figure day), or
+build the eval set. Treat it as a first-class fact table with a session dimension.
+The interface is the semantic layer. A text-to-SQL agent pointed at raw tables will find orders_v2_final, fil‐
+ter on a status code whose meaning changed in 2024, miss the is_test_account exclusion everyone knows
+about, and confidently report revenue that is 6 percent wrong. Worse, it will happily read the columns your
+access policy assumed nobody would join. Point it instead at governed metric and entity definitions with
+declared joins, filters and grain: the agent selects a metric and dimensions, the semantic layer compiles the
+SQL. You get correctness (one revenue definition), governance (row and column policies enforced below the
+agent), and a bounded surface you can evaluate. Add a read-only role, a bytes-scanned quota, statement
+timeouts, and a mandatory LIMIT on exploratory queries.
+Interview probe. Product wants a chat interface where anyone can ask questions of the warehouse. What do you
+push back on? Strong answer. Not on the idea, on the surface area. Exposing raw tables to an agent is both an
+accuracy problem and a governance incident: the agent cannot know which table is canonical or which filters are
+implied, and its service account becomes an unaudited path around row-level policies. I would expose a semantic
+layer over certified models only, run the agent under a per-user identity so existing policies apply, log every
+generated query, cap bytes scanned, and evaluate against a golden set of question-to-SQL pairs before it goes
+near finance numbers. Red flag. Candidate grants the agent a broad read role over the warehouse and relies on
+the prompt to tell it which tables are safe.
+</p><h3 id="what-generative-ai-changes-about-your-own-workflow-1253">What generative AI changes about your own workflow</h3><p>
+Stated without hype. It is genuinely good at scaffolding a DAG or a dbt model from a spec, translating SQL
+dialects, writing the boilerplate of a Spark job, generating test cases and edge-case fixtures from a schema,
+drafting column descriptions, and giving a fast first-pass code review that catches the obvious. That is a real
+productivity gain on the mechanical half of the job.
+It is unreliable and must be verified in specific places: window function semantics and frame clauses, NULL be‐
+haviour in NOT IN and outer joins, timezone and DST arithmetic, anything requiring knowledge of your actual
+data distribution or grain, cost implications of a join it just wrote, and API surfaces of fast-moving libraries
+where it will invent a plausible parameter. It writes tests that assert what the code does rather than what the
+requirement says, which is worse than no test. And it never knows that dim_customer has 40 million duplicate
+908</p></section><section id="page-909"><small>Page 909</small><p>Chapter 31. Machine Learning and AI Data Engineering
+rows from a 2023 backfill. The verification loop is the job: run it, check the row counts and the plan, diff
+against the existing implementation on real data.
+The skills that appreciate are the ones an LLM cannot do for you: data modelling and choosing grain, data
+contracts and interface design, quality and correctness reasoning, cost engineering, governance and privacy,
+and debugging distributed systems. The ones that commoditise are boilerplate translation, first-draft SQL, and
+remembering syntax. Say exactly that in an interview, and pair it with an example of a time the generated
+code was subtly wrong and how you caught it.
+</p><h3 id="interview-questions-on-ml-and-ai-data-engineering-1254">Interview questions on ML and AI data engineering</h3><p>
+Q. Why is the metadata table, not the object store, the real dataset for an unstructured corpus?
+Because everything downstream joins on it: business keys, extraction status and version, quality signals, PII
+classification, retention class. The bytes are immutable inputs addressed by hash. Governance, incremental
+logic, deletion and lineage all operate on rows.
+Q. Your OCR vendor releases a better model. How do you roll it out?
+Add a new extractor_version, run it over a stratified sample first and compare field-level accuracy against
+the golden set, then backfill in bounded batches while keeping both versions&#x27; outputs. Cut downstream readers
+over by pointing at the version column, and keep the old derived files until the eval and a period of production
+use confirm the improvement.
+Q. What makes an LLM call non-idempotent, and does temperature 0 fix it?
+Sampling variance, provider-side model updates behind an alias, load balancing across hardware, and any
+prompt or parameter change. Temperature 0 reduces variance only. Idempotency comes from a durable cache
+keyed on input hash plus prompt version plus dated model ID plus decoding parameters.
+Q. How do you compute whether an LLM step is affordable?
+Estimate input and output tokens per row from a sample, multiply by published per-million prices, multiply by
+row volume and refresh frequency, and compare to the cheaper alternatives: a fine-tuned small model, a rules-
+plus-escalation hybrid, or doing it once and caching. Include the backfill as a one-off line item.
+Q. A model returns valid JSON but an invented category. How does that get caught?
+Enum validation at write time against the taxonomy table, with violations quarantined rather than dropped,
+plus a monitor on category distribution shift so a slow drift toward a new label is visible even when each row
+passes.
+Q. Where do you put the LLM call in a Spark job?
+Usually not inside one. Network-bound calls with second-scale latency starve executors. Use an async worker
+with bounded concurrency writing to a staging table, or a provider batch API for non-urgent work, then join
+the results back in Spark.
+Q. How do you build a golden dataset when you have no labels?
+Stratified sample across the dimensions that drive variance, label a few hundred examples with domain
+experts, measure inter-annotator agreement to see whether the task is even well defined, then grow it
+continuously from production failures and escalations. Version it in Iceberg so every eval result cites a snap‐
+shot.
+Q. What are the failure modes of LLM-as-judge?
+909</p></section><section id="page-910"><small>Page 910</small><p>Chapter 31. Machine Learning and AI Data Engineering
+Position bias in pairwise setups, verbosity bias, self-preference for the same model family, and poor calibration
+on fine distinctions. Mitigate with order randomisation, a rubric with discrete labels, a judge from a different
+family, and a reported agreement rate against human labels.
+Q. How do you attribute AI cost to teams?
+Require every call to carry a feature and team tag, log token counts and cache hits per request, and price them
+in a daily rollup table. Reconcile monthly against the provider invoice; a persistent gap means untagged traffic,
+which is itself the finding.
+Q. What is the privacy review for sending customer text to a third-party model?
+Classify the fields, redact direct identifiers, confirm the contractual terms on retention and training use, choose
+a regional endpoint if residency applies, restrict to an approved-models list, log what was sent, and make sure
+deletion requests reach the prompt log too.
+Q. Why is a semantic layer the right interface for a text-to-SQL agent?
+It reduces an unbounded schema-guessing problem to selecting governed metrics and dimensions, enforces
+one definition of each metric, keeps row and column policies below the agent, and gives you a small enough
+surface to evaluate exhaustively.
+Q. Which of your skills does generative AI make less valuable, and which more?
+Less: boilerplate, dialect translation, syntax recall, first-draft code. More: modelling and grain decisions,
+contracts, correctness and quality reasoning, cost engineering, governance, and debugging distributed systems.
+The bottleneck moves from writing code to verifying it.
+</p><h3 id="chapter-31-checklist-1255">Chapter 31 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Feature stores exist to kill training-serving skew; point-in-time correct joins are the mechanism.
+Label leakage is the most common modelling bug a data engineer can prevent at the pipeline level.
+Store an unstructured corpus as hash-addressed objects plus a metadata table; the table is the dataset.
+Extraction quality caps every downstream metric; sample extracted text against source documents first.
+Key incremental extraction on content hash plus extractor version, never on a bucket listing.
+Treat an LLM call as an expensive non-deterministic external service: batch, cache, validate, quarantine.
+Restore idempotency with a durable cache keyed on input hash, prompt version, dated model ID and
+decoding parameters.
+Stamp model_id and prompt_version on every generated row; a model upgrade rewrites history other‐
+wise.
+Do the cost-per-row arithmetic before designing, and compare against a fine-tuned small model.
+The versioned golden dataset is the most valuable asset on an AI feature; grow it from production failures.
+Log prompts, responses, tokens, latency and cache hits; attribute cost by feature and team from day one.
+Give agents a semantic layer and a per-user identity, never raw tables and a shared read role.
+910</p></section><footer><a href="../chapter-30-architecture-patterns-and-trade-offs/">← Previous chapter</a><a href="../chapter-32-emerging-technology-and-staying-current/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

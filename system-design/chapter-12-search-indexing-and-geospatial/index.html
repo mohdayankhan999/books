@@ -1,0 +1,703 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 12. Search, Indexing and Geospatial</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">System Design · All chapters</a><h1>Chapter 12. Search, Indexing and Geospatial</h1><a href="../../The-System-Design-Interview-Guide.pdf#page=264">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-inverted-index-341">The inverted index</a><a href="#a-worked-index-size-estimate-342">A worked index-size estimate</a><a href="#text-analysis-343">Text analysis</a><a href="#query-execution-344">Query execution</a><a href="#ranking-345">Ranking</a><a href="#index-architecture-346">Index architecture</a><a href="#reindexing-without-downtime-347">Reindexing without downtime</a><a href="#deep-pagination-348">Deep pagination</a><a href="#vector-and-hybrid-search-349">Vector and hybrid search</a><a href="#typeahead-the-requirement-shape-350">Typeahead: the requirement shape</a><a href="#start-with-the-query-that-works-then-say-why-it-breaks-351">Start with the query that works, then say why it breaks</a><a href="#the-weighted-trie-with-top-k-at-each-node-352">The weighted trie with top-k at each node</a><a href="#two-pragmatic-alternatives-you-should-mention-353">Two pragmatic alternatives you should mention</a><a href="#ranking-decay-personalisation-typos-354">Ranking, decay, personalisation, typos</a><a href="#the-update-path-355">The update path</a><a href="#debouncing-and-edge-caching-with-the-arithmetic-356">Debouncing and edge caching, with the arithmetic</a><a href="#geospatial-indexing-357">Geospatial indexing</a><a href="#why-a-b-tree-loses-on-two-dimensions-358">Why a B-tree loses on two dimensions</a><a href="#geohash-359">Geohash</a><a href="#quadtrees-s2-and-h3-360">Quadtrees, S2 and H3</a><a href="#the-two-query-shapes-361">The two query shapes</a><a href="#moving-objects-362">Moving objects</a><a href="#practical-options-363">Practical options</a></nav></details></aside><article><section id="page-264"><small>Page 264</small><p>Chapter 12. Search, Indexing and Geospatial
+Chapter 12. Search, Indexing and Geospatial
+Search is the one subsystem where candidates routinely say &quot;we put it in Elasticsearch&quot; and stop. That answer
+survives about ninety seconds. This part gives you the inverted index, the analysis chain, query execution,
+ranking and the index topology in enough depth to answer three follow-ups on each.
+</p><h3 id="the-inverted-index-341">The inverted index</h3><p>
+The simplest thing that works for search is a scan: SELECT * FROM docs WHERE body LIKE &#x27;%payment
+failed%&#x27;. On 50,000 rows that is fine. At 50 million documents averaging 2 KB of text, that is 100 GB read
+per query — roughly 50 seconds off local NVMe at 2 GB/s, and it cannot rank. The fix is to invert the
+mapping. Instead of document to terms, store term to documents.
+An inverted index has two halves. The term dictionary maps each distinct term to a pointer, and is held in
+memory or as a memory-mapped finite state transducer so lookup is . The postings list for a
+term is the sorted list of document IDs containing it, plus per-document payload.
+Component of a posting Typical encoded size Needed for
+Document ID, delta-encoded 1.0 to 1.5 bytes any retrieval
+Term frequency in document 0.5 to 1 byte TF-IDF and BM25 scoring
+Positions list ~1 byte per occurrence phrase and proximity queries
+Offsets, character start and end ~2 bytes per occurrence highlighting
+Payload, arbitrary per-position bytes varies rarely used, safe to skip
+Doc IDs are stored as gaps rather than absolute values — a postings list [7, 9, 14, 90] becomes [7, 2, 5,
+76] — then packed with a block codec such as FOR or PForDelta over blocks of 128 doc IDs. Common terms
+get small gaps and compress to under a byte each; rare terms compress badly but are short.
+Skip lists make intersection cheap. Each postings list stores, every 128 entries, the doc ID at that block
+boundary and the byte offset of the block. To intersect payment (8 million postings) with refund (40,000
+postings), you iterate the short list and, for each doc ID, skip forward in the long list block by block instead of
+decoding all 8 million. Cost of the skip data is about 1% of postings size; benefit is that intersection is
+rather than .
+</p><h3 id="a-worked-index-size-estimate-342">A worked index-size estimate</h3><p>
+Assume 50 million documents, 2 KB of text each, so 100 GB of raw text. Assume 320 tokens per document
+after analysis, of which 190 are distinct.
+•
+•
+•
+Postings entries: . At 1.6 bytes each for doc ID plus frequency, that is 15 GB.
+Positions: 320 per document, 1 byte each after delta encoding, so bytes, 16 GB.
+Term dictionary: roughly 8 million distinct terms including names and IDs, ~40 bytes each with FST shar‐
+ing, 0.3 GB.
+•
+Doc values for sorting and faceting on 6 numeric or keyword fields: 4 GB.
+264</p></section><section id="page-265"><small>Page 265</small><p>Chapter 12. Search, Indexing and Geospatial
+Total about 35 GB, or 35% of the raw text, and about 19 GB if you drop positions. If you also store the
+original document for retrieval, add 100 GB compressed to perhaps 30 GB, and the index becomes 65% of the
+corpus.
+Rule of thumb. An inverted index with positions runs 30 to 40% of the size of the analysed text; add stored
+originals and it lands near 60 to 80%. If a candidate says &quot;the index is 10x the data&quot;, they are guessing.
+</p><h3 id="text-analysis-343">Text analysis</h3><p>
+Analysis is the function from a raw string to a token stream. It runs at index time on the document field and at
+query time on the query string, and it must be the same function on both sides. If the indexer stems run‐
+ning to run and the query analyser does not, the query running matches nothing. This is the single most
+common cause of &quot;search returns zero results&quot; bugs, and it is a fair interview question.
+The chain, in order:
+1.
+2.
+3.
+4.
+5.
+6.
+7.
+Character filters. Strip HTML, normalise Unicode to NFKC, fold fi to fi.
+Tokenisation. Whitespace and punctuation splitting works for English. It fails for Chinese, Japanese and
+Thai, which need dictionary or model-based segmentation, and it mangles C++, iPhone 15 Pro and
+user@example.com unless you keep a keyword field alongside.
+Lowercasing and accent folding. Café and cafe should match. The cost is that you lose the ability to
+distinguish IT the department from it.
+Stop words. Dropping the top 30 English words used to cut postings volume by 30 to 40%. That mattered
+when disks were 100 MB. It is now unfashionable because it breaks to be or not to be, The Who and
+vitamin A, and because BM25 already gives near-zero weight to terms appearing in 90% of documents.
+Modern practice: keep stop words in the index, and let IDF handle them. Remove them only for a specific
+measured index-size problem.
+Stemming versus lemmatisation. A stemmer is a rule cascade — Porter turns organization into organ,
+which is wrong but consistent, and consistency is what matters for matching. A lemmatiser uses a
+dictionary and part-of-speech tagging to map better to good and ran to run. Lemmatisation is more ac‐
+curate and roughly 10x slower per token; stemming is what production lexical search almost always uses.
+Index both a stemmed and an unstemmed field if you want exact-form matches to rank higher.
+N-grams. Character n-grams support substring and typo matching. Edge n-grams of search are s, se,
+sea, sear, searc, search and are the standard way to do search-as-you-type: index edge n-grams, query
+with a plain analyser. Cost is index size — edge n-grams up to length 20 multiply postings for that field by
+roughly 8 to 15x, so apply them to titles, not bodies.
+Synonyms. Expand at query time if the list changes often, at index time if query latency matters. Query-
+time expansion of tv to tv, television, telly triples the term count for that clause. Index-time expan‐
+sion is free at query time but requires a reindex to change.
+</p><h3 id="query-execution-344">Query execution</h3><p>
+Boolean retrieval answers &quot;which documents match&quot; before anything is scored. AND is a postings intersection
+with skips, OR is a merge, NOT is a filtered pass over the left side. Filters that do not affect score — tenant_id
+= 42, status = active, a date range — should run as cached bitsets, not as scoring clauses. A 50-million-
+document bitset is 6.25 MB and intersects at billions of bits per second, so a cached filter is effectively free
+after the first use.
+265</p></section><section id="page-266"><small>Page 266</small><p>Chapter 12. Search, Indexing and Geospatial
+Two evaluation orders:
+Term-at-a-time Document-at-a-time
+Loop struc‐
+ture
+for each term, walk its whole postings list,
+accumulate into a score map
+advance all postings in lockstep, finish each document
+before moving on
+Memory accumulator array or map sized by candidate
+documents, tens of MB
+a heap of size , kilobytes
+Early termina‐
+tion
+hard, scores incomplete until the last term natural, you always know the current top- threshold
+Used by some academic systems, wildcard expansion Lucene, and therefore Elasticsearch and OpenSearch
+Document-at-a-time wins because it enables top- pruning. WAND is the canonical algorithm: precompute,
+per term, the maximum score contribution it can ever make. Keep a min-heap of the current best results; its
+lowest score is the threshold . Sort the term iterators by current doc ID and add up their maximum contribu‐
+tions in that order until the running sum reaches — the document at that point is the pivot. Every document
+before the pivot is provably unable to enter the top , so skip straight to the pivot. Block-max WAND refines
+this using per-block maxima instead of per-term maxima. On a three-term query over a 50-million-document
+index, this typically decodes 5 to 20% of the postings that a full scan would, cutting p99 from ~90 ms to ~15
+ms. The cost: scores are exact for the returned top but total hit counts become approximate, which is why
+modern search APIs report total: 10000+ rather than a number.
+Phrase queries use positions. &quot;payment failed&quot; intersects the two postings lists, then for each surviving
+document checks whether some position of failed equals a position of payment plus one. Proximity queries
+relax +1 to a slop window, so &quot;payment failed&quot;~3 allows up to three intervening tokens. Phrase queries cost
+2 to 5x a term query because positions must be decoded, so avoid making every user query an implicit phrase;
+use it as a rescoring signal instead.
+Interview probe. A user searches for a quoted phrase and gets results in 400 ms, while the same words
+unquoted return in 30 ms. Why? Strong answer. The unquoted query is a boolean OR with WAND pruning, so
+most postings are skipped. The phrase query must decode positions for every document that contains all terms,
+and positions are the largest part of the postings, so there is no pruning and 10x more bytes are read. The fixes
+are to run the phrase only as a rescore over the top 1,000 boolean hits, or to index a shingle field of two-word
+tokens so the phrase becomes a single-term lookup. Red flag. Candidate says the phrase query &quot;does a regex
+over the text&quot;.
+</p><h3 id="ranking-345">Ranking</h3><p>
+TF-IDF is two intuitions multiplied. Term frequency: a document mentioning refund nine times is more about
+refunds than one mentioning it once. Inverse document frequency: a term in 40,000 of 50 million documents
+is far more discriminating than one in 8 million. Raw TF is wrong in two ways — the tenth occurrence tells
+you much less than the second, and a 5,000-word document wins on raw counts merely by being long.
+BM25 fixes both. IDF is
+and the term-frequency component saturates: with to 9 adds almost nothing, and the value asymptotes at , going from 1 to 2 occurrences adds a lot, from 8
+. Length normalisation divides by the document&#x27;s
+266</p></section><section id="page-267"><small>Page 267</small><p>Chapter 12. Search, Indexing and Geospatial
+normalises fully.
+, so ignores length entirely and are good enough that tuning them is rarely the highest-value work.
+length relative to the average, weighted by Defaults of and On top of the lexical score:
+•
+•
+•
+•
+Field boosting. A match in title is worth more than in body. Boosts of title 3.0, tags 2.0, body 1.0 are a
+reasonable start. BM25F normalises length per field so a 6-word title is not unfairly punished.
+Freshness. A decay function on age — for a news index, multiply by with a half-life of 24 hours;
+for documentation, 180 days. State the half-life, because &quot;add recency&quot; without a number is not an answer.
+Popularity. Click-through rate, purchase rate or inbound links, smoothed so a document with 1 click out of
+2 impressions does not outrank one with 400 out of 1,000. Popularity signals create feedback loops:
+whatever ranks first gets clicked, which makes it rank first. Mitigate with position-bias correction or a small
+exploration budget of 1 to 2% of traffic.
+Learning to rank as a reranker. Train LambdaMART or a small gradient-boosted tree on 30 to 100 fea‐
+tures per query-document pair and apply it only to the top 100 to 500 candidates. Scoring 500 documents
+at 0.05 ms each is 25 ms; scoring 8 million is not an option. This is why reranking is a separate stage rather
+than a replacement for BM25.
+The standard pipeline:
+267</p></section><section id="page-268"><small>Page 268</small><p>Chapter 12. Search, Indexing and Geospatial
+User query
+Analyser and query
+rewriting
+Retrieval per shard top
+1000
+Filters and access
+control bitsets
+BM25 with field boosts
+Coordinator merge to top
+100
+Learning to rank rerank
+Business rules and
+diversity
+Top 10 response
+Figure 12.1 — Ranking
+Mid-level candidates describe retrieval. Senior candidates draw this four-stage split and explain why each
+stage narrows the candidate set. Staff candidates also say how they would measure it: offline NDCG@10 on a
+judged set of 2,000 queries, then an online A/B test on session success rate, with the honest note that offline
+and online metrics disagree perhaps a third of the time.
+268</p></section><section id="page-269"><small>Page 269</small><p>Chapter 12. Search, Indexing and Geospatial
+</p><h3 id="index-architecture-346">Index architecture</h3><p>
+Start with one index on one node. A 35 GB index on a 64 GB machine serves a few hundred QPS at p99 under
+50 ms. It breaks when the index exceeds RAM — page-fault-driven queries go from 20 ms to 300 ms — or
+when a single node&#x27;s CPU saturates.
+Shard by document. Each shard is a self-contained inverted index over a subset of documents, routed by
+hash(doc_id) % N. A query is scatter-gather: the coordinator sends it to all shards, each returns its local
+top with scores, and the coordinator merges. Sharding by document means every shard sees every query, so
+per-shard work shrinks but request fan-out grows. The tail latency consequence is unavoidable: with 20 shards
+and a per-shard p99 of 40 ms, the probability that at least one shard is slow is , so the request
+p99 is closer to the shard p99.9. Keep shard counts as low as the data allows — 20 to 50 GB per shard is the
+usual target — and use adaptive replica selection plus a per-shard timeout with partial results.
+Sharding by term is the alternative: each shard owns some terms, so a query touches only the shards for its
+terms. It sounds better and is almost never used, because multi-term queries need cross-shard postings transfer
+and load skews brutally on common terms. Name it and move on.
+Replicas multiply query throughput linearly and give you failover. They cost write amplification: every
+document is indexed once per replica, so two replicas triple indexing CPU.
+Segments and merges. Writes go to an in-memory buffer plus a durable translog. A refresh turns the buffer
+into a new immutable segment, which is when documents become searchable. Deletes are tombstones. Every
+search must touch every segment, so 3,600 one-second segments per hour would be fatal; a tiered merge
+policy continuously merges roughly 10 similar-sized segments into one, which is also when deletes are
+reclaimed. Merging is background I/O and CPU — a large merge can consume 200 MB/s of disk and visibly
+raise query p99.
+Refresh interval Visibility lag Indexing throughput per node Query p99
+1 s, default under 1 s ~3,500 docs/s 45 ms, many small segments
+5 s under 5 s ~6,000 docs/s 38 ms
+30 s under 30 s ~8,000 docs/s 33 ms
+refresh disabled during bulk load none until enabled ~14,000 docs/s not served
+Numbers are illustrative for 1 KB documents on an 8-core node with local NVMe; the shape is what general‐
+ises. The tension is direct: near-real-time visibility costs indexing throughput and creates segment churn that
+costs query latency.
+Interview probe. Your product team wants a user&#x27;s edit visible in search within 200 ms. What do you tell them?
+Strong answer. A 200 ms refresh interval is technically possible but roughly halves indexing throughput and
+creates five segments a second for the merger to clean up. I would keep the index at a 1 s refresh and serve the
+editing user&#x27;s own view from the primary datastore, so they get read-your-own-writes without the whole index
+paying for it. If the requirement is global, I would ask what breaks at one second before spending the throughput.
+Red flag. Candidate promises synchronous indexing on the write path, coupling the write API&#x27;s availability to the
+search cluster.
+269</p></section><section id="page-270"><small>Page 270</small><p>Chapter 12. Search, Indexing and Geospatial
+</p><h3 id="reindexing-without-downtime-347">Reindexing without downtime</h3><p>
+Mappings and analysers are largely immutable — changing a stemmer or adding an edge n-gram field means
+rebuilding. The pattern is an alias swap: the application only ever queries the alias products, which points at
+products_v7. Build products_v8 in the background, dual-write new changes to both, verify document counts
+and run a query-diff on a sample of 1,000 production queries, then atomically repoint the alias. Rollback is
+one more atomic repoint.
+The arithmetic: 50 million documents, six data nodes, measured 5,000 docs/s per node with replicas set to
+zero and refresh disabled gives 30,000 docs/s, so 1,670 seconds — about 28 minutes — plus roughly 15
+minutes to enable one replica and copy 35 GB across the network. That full-throttle rebuild will push query
+p99 from 45 ms to well over 200 ms. Throttling to 10,000 docs/s makes it 83 minutes with query latency
+largely intact. Say both numbers in an interview and let the interviewer pick the trade-off.
+</p><h3 id="deep-pagination-348">Deep pagination</h3><p>
+from=10000&amp;size=10 looks harmless. With 20 shards, each shard must produce its own top 10,010 hits and
+ship them to the coordinator, which sorts 200,200 entries and discards 200,190 of them. At ~100 bytes per hit
+that is 20 MB of coordinator garbage per request; 50 concurrent deep-page requests is a gigabyte and a
+garbage-collection pause. Cost grows linearly with the offset, which is why engines cap it at 10,000 by default.
+The fix is search-after, a keyset cursor. Sort by a total order — for example score then document ID, or (cre‐
+ated_at, id) — and pass the sort values of the last hit as the starting point. Each shard then seeks directly
+and returns exactly 10 hits, so page 1,000 costs the same as page 1. The costs: you cannot jump to an arbitrary
+page number, only forwards and backwards, and the cursor&#x27;s meaning drifts as documents are inserted unless
+you pin a point-in-time snapshot, which holds segments from being merged away and consumes disk. For full
+exports, scroll or point-in-time search is the right tool, not pagination.
+</p><h3 id="vector-and-hybrid-search-349">Vector and hybrid search</h3><p>
+Lexical search fails on vocabulary mismatch: a query for laptop wont charge does not match a document
+saying notebook battery not receiving power. An embedding model maps both into a vector where cosine
+similarity is high. Assume 768 dimensions, float32, so 3,072 bytes per vector; 50 million documents is 154 GB
+before any index structure — vectors are typically 4 to 5x the size of the inverted index over the same corpus.
+Exact k-nearest-neighbour search is a full scan: 50 million dot products of 768 dimensions is tiply-adds, about 1 to 2 seconds per query per core. Hence approximate nearest neighbour.
+mul‐
+Approach How it works Memory over raw
+vectors
+Re‐
+call@10
+Query
+cost
+Best for
+Flat exact scan everything none 1.00 ~1 s per
+50 M
+under 1 M vectors, or a
+filtered subset
+HNSW layered proximity graph,
+greedy descent
++20 to 30% for 0.95 to
+0.99
+1 to 5 ms latency-sensitive serving
+IVF cluster into lists, probe the
+nearest few
++2 to 5% 0.90 to
+0.97
+5 to 20 ms very large sets, memory-
+bound
+IVF plus product
+quantisation
+as above with compressed
+vectors
+8 to 32x smaller 0.80 to
+0.92
+3 to 10 ms billions of vectors on one
+machine
+270</p></section><section id="page-271"><small>Page 271</small><p>Chapter 12. Search, Indexing and Geospatial
+HNSW builds a multi-layer graph where each node keeps neighbours — 16 is a good default, 32 for higher
+recall. Search starts at the top layer, greedily walks to the closest node, drops a layer and repeats, keeping a
+candidate list of size efSearch. efSearch is the recall dial: 50 might give recall@10 of 0.93 at 1.5 ms, 200
+gives 0.98 at 4 ms, 800 gives 0.995 at 14 ms. Build cost is real — indexing is 5 to 20x slower than lexical, and
+deletes are tombstoned rather than removed, so a high-churn corpus needs periodic rebuilds. IVF partitions
+into roughly lists for 50 million vectors; nprobe = 32 scans about 0.5% of vectors, or 230,000
+comparisons.
+Interview probe. Vector search returns semantically related results but the user&#x27;s exact product code XR-4410
+ranks fifth. What do you do? Strong answer. Run both retrievers and fuse. Embeddings are poor at exact identifi‐
+ers because rare tokens get averaged away, while BM25 nails them via IDF. I would issue a BM25 query and an
+ANN query in parallel, take the top 100 from each, and combine with reciprocal rank fusion — score a document
+as the sum over lists of — which needs no score calibration between two incomparable scales.
+Then rerank the fused top 100 with a cross-encoder or a learning-to-rank model. Red flag. Candidate normalises
+BM25 scores and cosine similarities onto the same scale and adds them, without noticing that BM25 is
+unbounded and query-dependent.
+Reciprocal rank fusion&#x27;s constant of 60 is the published default and flattens the contribution of top ranks;
+smaller values trust rank 1 more heavily. The cost of hybrid search is that you now run two retrieval systems
+with two failure modes, two capacity plans and roughly 5x the memory footprint, plus an embedding model
+on the query path adding 5 to 20 ms. For a corpus of well-written product titles with users who type product
+names, lexical alone often wins. Say that out loud — knowing when not to add vectors is a senior signal.
+</p><h3 id="typeahead-the-requirement-shape-350">Typeahead: the requirement shape</h3><p>
+Autocomplete is asked as its own 45-minute problem and it also shows up as a deep dive inside search, maps
+and e-commerce designs. The requirement shape is unusual enough that candidates who treat it as &quot;search
+with a LIKE query&quot; get stuck immediately.
+Functional. Given a prefix of 1 to 20 characters, return the top 5 to 10 completions ranked by likelihood.
+Suggestions come from the aggregated query log, not from the document corpus. No pagination, no filters, no
+boolean operators.
+Non-functional. The suggestion list must be on screen before the user types the next character. A fast typist
+emits a keystroke every 120 to 180 ms, so the end-to-end budget is about 100 ms at p99 and the server slice of
+that is 10 ms. Staleness is cheap: a suggestion index that is an hour old is fine for 99% of queries. Availability
+matters more than freshness — an empty suggestion box is a degraded search page, not an outage, so this
+service should fail open.
+Budget line Assumption Cost
+Client debounce wait for typing to pause 40 ms
+Network round trip mobile LTE, same region 40 ms
+Edge cache hit CDN or regional proxy 2 ms
+Origin service p99 on cache miss 10 ms
+Render JS list update 5 ms
+Total on miss ~95 ms
+271</p></section><section id="page-272"><small>Page 272</small><p>Chapter 12. Search, Indexing and Geospatial
+That table is the whole reason the design looks the way it does. There is no room for a subtree scan, a
+database round trip and a ranking pass. The ranking must already be done before the request arrives.
+</p><h3 id="start-with-the-query-that-works-then-say-why-it-breaks-351">Start with the query that works, then say why it breaks</h3><p>
+The simplest thing is one table suggestions(query TEXT PRIMARY KEY, score BIGINT) with an index on
+query, and:
+SELECT query FROM suggestions WHERE query LIKE &#x27;piz%&#x27; ORDER BY score DESC LIMIT 10;
+A B-tree makes LIKE &#x27;piz%&#x27; a range scan, which is genuinely fast. It breaks on the ORDER BY. With 10M dis‐
+tinct queries in the log and a Zipfian distribution, the prefix p matches roughly 400k rows; the database must
+fetch and sort all of them to find the top 10. That is 20 to 80 ms of CPU per request, and at 20k QPS you need
+hundreds of cores to do work you could have done once, offline. This is the moment to introduce precomputa‐
+tion, and saying it in exactly those terms — &quot;the fix is to move the ranking from query time to build time&quot; — is
+what the interviewer is listening for.
+</p><h3 id="the-weighted-trie-with-top-k-at-each-node-352">The weighted trie with top-k at each node</h3><p>
+A trie keyed on characters gives navigation to the node representing prefix . The completions live in
+the subtree below it. Store at every node the top completions of that node&#x27;s prefix, already sorted, and the
+query becomes: walk pointers, return a preformatted list. No scan, no sort.
+Memory arithmetic, stating every assumption. Start from 100M distinct strings in a year of query logs, then
+prune to those seen at least 50 times: that is about 10M queries, and it discards a long tail nobody will ever
+benefit from. Average length 20 characters. Only materialise top-k lists for prefixes up to 8 characters, because
+by the ninth character the exact-prefix result set is already small enough to filter from the depth-8 node.
+Distinct prefixes of length over that corpus, with heavy sharing, come to roughly 20M nodes.
+Component Per node 20M nodes
+Top-10 list as 4-byte string id plus 4-byte score 80 B 1.6 GB
+Children as a compact sorted array, 1.3 children average 30 B 0.6 GB
+Node header and allocator overhead 24 B 0.5 GB
+Shared string blob, 10M strings at 21 B — 0.2 GB
+Total ~134 B ~2.9 GB
+Three GB fits in RAM on a single node with room to spare, which is the point: typeahead is one of the few
+systems where the honest senior answer is &quot;it fits on one machine, replicate it 6 times for QPS and availability
+and stop there&quot;. If it did not fit, shard by the first two characters into 16 partitions and route on them — the
+prefix property makes that routing trivial and every query touches exactly one shard.
+Say the cost out loud: precomputation means the index is immutable. You cannot increment a score in place,
+because a changed score may need to propagate into the top-k list of up to 8 ancestors. You rebuild instead.
+from __future__ import annotations
+from dataclasses import dataclass, field
+Entry= tuple[float, str] # score, term
+@dataclass(slots=True)
+272</p></section><section id="page-273"><small>Page 273</small><p>Chapter 12. Search, Indexing and Geospatial
+class Node:
+children: dict[str, &quot;Node&quot;] = field(default_factory=dict)
+top: list[Entry] = field(default_factory=list) # descending by score
+def _merge(top: list[Entry], score: float, term: str, k: int) -&gt; list[Entry]:
+&quot;&quot;&quot;Insert or update one term in a node&#x27;s top-k list.&quot;&quot;&quot;
+out = [e for e in top if e[1] != term]
+out.append((score, term))
+out.sort(key=lambda e: (-e[0], e[1])) # score desc, then term for determinism
+return out[:k]
+class WeightedTrie:
+def __init__(self, k: int = 10, max_prefix: int = 8) -&gt; None:
+self.root = Node()
+self.k = k
+self.max_prefix= max_prefix
+def insert(self, term: str, score: float) -&gt; None:
+node = self.root
+node.top= _merge(node.top, score, term, self.k)
+for ch in term[: self.max_prefix]:
+node = node.children.setdefault(ch, Node())
+node.top= _merge(node.top, score, term, self.k)
+def suggest(self, prefix: str) -&gt; list[str]:
+node = self.root
+for ch in prefix[: self.max_prefix]:
+nxt = node.children.get(ch)
+if nxt is None:
+return []
+node = nxt
+if len(prefix) &lt;= self.max_prefix:
+return [t for
+_, t in node.top]
+# Deeper than we materialised: filter the depth-8 list.
+return [t for
+_, t in node.top if t.startswith(prefix)]
+if __name__ == &quot;__main__&quot;:
+trie = WeightedTrie(k=3)
+for term, score in [
+(&quot;pizza near me&quot;, 9_100.0),
+(&quot;pizza hut&quot;, 7_400.0),
+(&quot;pizza dough recipe&quot;, 3_050.0),
+(&quot;pizzeria&quot;, 900.0),
+(&quot;pineapple&quot;, 4_200.0),
+]:
+trie.insert(term, score)
+print(trie.suggest(&quot;p&quot;)) print(trie.suggest(&quot;piz&quot;)) # pizza near me, pizza hut, pineapple
+# pizza near me, pizza hut, pizza dough recipe
+Build cost is per term, so 10M terms at and is a few minutes single-threaded and un‐
+der a minute sharded by first character. The max_prefix truncation has a real failure mode worth naming: a
+query longer than 8 characters whose completions all fall outside the depth-8 top-10 returns fewer than res‐
+ults. In practice 90%+ of suggestion accepts happen at 6 characters or fewer, so this is the right trade.
+273</p></section><section id="page-274"><small>Page 274</small><p>Chapter 12. Search, Indexing and Geospatial
+Interview probe. Why not just walk the subtree at query time and take the top 10 with a heap? Strong answer.
+Because the subtree under a one-character prefix has hundreds of thousands of terms, and a heap pass over it is
+tens of milliseconds of CPU per request against a 10 ms budget. Precomputing the top-k costs about 80 bytes
+per node — 1.6 GB for 20M nodes — and converts the query into a pointer walk. I am trading memory and rebuild
+latency for query CPU, which is exactly the right direction when reads outnumber writes by a million to one. Red
+flag. Candidate proposes caching subtree scans without noticing that the cache key space is the same size as
+the trie, so the cache is just the precomputed index with worse tail latency.
+</p><h3 id="two-pragmatic-alternatives-you-should-mention-353">Two pragmatic alternatives you should mention</h3><p>
+A prefix-keyed key-value store. Skip the trie entirely: key = prefix, value = the serialised top-10 response.
+20M keys at about 200 bytes of JSON is 4 GB in Redis or a few shards of DynamoDB. Lookup is one GET, sub-
+millisecond, and you get replication, eviction and operations for free instead of writing a memory-mapped trie
+loader. Cost: you lose the ability to answer prefixes deeper than what you materialised, rebuilds write 20M
+keys — at 50k writes/s per Redis shard that is 400 s on one shard, so pipeline it or use a second keyspace and
+flip an alias — and you cannot do prefix ranges for anything else. For most interviews this is the answer to
+give after describing the trie, because it is what you would actually ship.
+An edge-n-gram index. If you already run Elasticsearch or OpenSearch, index the suggestion field with an
+edge_ngram analyser, min 1 max 20. The index stores every prefix as a term, inflating that field by roughly 8x,
+and a lookup is an ordinary term query with the score coming from a rank_feature on popularity. You get fil‐
+tering by locale, market and language, plus fuzzy matching, for free. Cost: p99 lands at 20 to 50 ms rather
+than 2 ms, and every suggestion request now hits your search cluster, so a typeahead traffic spike becomes a
+search outage. Isolate it in its own cluster or accept the coupling explicitly.
+</p><h3 id="ranking-decay-personalisation-typos-354">Ranking, decay, personalisation, typos</h3><p>
+Popularity alone makes the index a museum of last year&#x27;s queries. Score with exponential time decay over
+hourly or daily counts: with a 7-day half-life, where is the count in bucket and its age
+in days. A query that got 10,000 hits 21 days ago scores 1,250; one with 2,000 hits today scores 2,000 and
+wins. Half-life is the tuning knob: 1 day for news, 30 days for e-commerce catalogues where seasonality
+matters more than novelty.
+Two more signals interviewers expect you to name. Acceptance rate, not impressions — a suggestion shown
+1M times and clicked 400 times is noise. And negative filtering: an allowlist-plus-blocklist pass on the aggreg‐
+ated queries before build, because the query log contains slurs, personal data and typos of your competitors&#x27;
+names. Say that you run this offline; nobody wants a moderation call in the 10 ms path.
+Personalisation is where candidates over-build. Do not build a per-user trie. Keep the user&#x27;s last 50 accepted
+queries in a small Redis hash, 500 bytes per user, and merge them into the global top-k in the application tier,
+boosting an exact prefix match to the front. The cost is stated as a caching cost: the moment the response
+depends on the user id, your edge cache hit rate collapses. So keep the cacheable global response as the
+network payload and do the merge on the client, or in the app tier with a Vary-free public segment plus a tiny
+private segment.
+Typo tolerance costs 10x to 30x the candidate expansion, so gate it. Only attempt fuzzy matching when the
+exact prefix returns fewer than results, only from the third character onward, and allow edit distance 1 for
+prefixes of 4 to 7 characters and 2 for 8 or more. The cheap implementation is a precomputed deletion index
+(the SymSpell trick): store every string with up to characters deleted as a key pointing back to the original.
+At and average length 20 that multiplies the key count by 21, so 10M terms becomes 210M keys — real
+money, which is why most teams cap this at over only the top 1M terms.
+274</p></section><section id="page-275"><small>Page 275</small><p>Chapter 12. Search, Indexing and Geospatial
+</p><h3 id="the-update-path-355">The update path</h3><p>
+Rebuild, do not mutate.
+Search query log events
+Kafka topic
+Hourly aggregate by
+query string
+Score with time decay
+and filters
+Build trie shards
+offline
+Snapshot in object
+storage
+Typeahead nodes load
+snapshot
+Edge cache
+Figure 12.2 — The update path
+Nodes poll for a new snapshot, load it into a second trie, then flip an atomic pointer — 3 GB resident becomes
+6 GB during the swap, which is the memory you must budget for. Hourly is the default cadence. If the inter‐
+viewer pushes on trending queries during a live event, add a small second-tier trie built every 60 seconds from
+the last 15 minutes of log, holding maybe 50k terms and 50 MB, and merge its results with the main one. That
+is a genuinely different index with a different freshness contract, and saying so beats claiming the main
+pipeline can run every minute.
+275</p></section><section id="page-276"><small>Page 276</small><p>Chapter 12. Search, Indexing and Geospatial
+</p><h3 id="debouncing-and-edge-caching-with-the-arithmetic-356">Debouncing and edge caching, with the arithmetic</h3><p>
+Debounce on the client at 40 to 50 ms with request cancellation. A user typing &quot;pizza near me&quot; emits 13
+keystrokes; debouncing collapses that to 3 or 4 requests. That is a 70% reduction in QPS for free, before any
+server-side work. Also stop issuing requests below 2 characters and cache the last 20 responses in the client so
+backspacing is free.
+Now the cache arithmetic that makes typeahead cheap. Short prefixes are few and hot: 26 single letters, 676
+pairs, and realistically about 300k distinct prefixes of length carry 65% of traffic. For a prefix receiving
+requests per second with a TTL of seconds, the miss rate is one per seconds, so the hit rate is prefix at /s with s hits 99.97% of the time. Even a lukewarm prefix at /s with . A
+s hits
+89%.
+Concrete: 100k peak QPS, 300k cacheable prefixes at 2 KB each is 600 MB per edge location — trivial.
+Blended hit rate at a 10-minute TTL lands around 92%, so origin sees 8k QPS. At 10 ms p99 on 16 cores with
+a 2 ms mean, one node serves roughly 4,000 QPS, so 3 nodes plus 3 for redundancy and region spread. The
+cost of the TTL is staleness on top of the hourly rebuild: worst case a suggestion is 70 minutes old. For
+autocomplete that is invisible.
+Rule of thumb. If a read-only response depends on nothing but a short string from a small key space, it belongs
+in an edge cache, and the hit rate is . Quote that formula in the interview; it converts &quot;we&#x27;ll add a CDN&quot; into
+a defensible number.
+</p><h3 id="geospatial-indexing-357">Geospatial indexing</h3><p>
+</p><h3 id="why-a-b-tree-loses-on-two-dimensions-358">Why a B-tree loses on two dimensions</h3><p>
+A composite index on (lat, lon) orders rows by latitude first. A bounding-box query is lat BETWEEN a AND
+b AND lon BETWEEN c AND d. The B-tree can seek to a and scan to b, but the longitude predicate is a residual
+filter applied to every row in that latitude band — the band wraps the entire planet.
+Numbers: 10M points worldwide, a 5 km radius query. The latitude window is 0.09°, which is 0.05% of the
+180° range, so the scan touches about 5,000 rows. Of those, the ones also inside the 0.09°-wide longitude
+window are roughly on a uniform distribution — but real data is clustered, so in Manhat‐
+tan you fetch 5,000 rows to return 50. That is 100x read amplification, and it gets worse as the dataset grows
+because the band grows with it. The fix is always the same idea: map two dimensions onto one, preserving
+locality, so a range scan on the single dimension is a range scan in space.
+</p><h3 id="geohash-359">Geohash</h3><p>
+Interleave the bits of latitude and longitude, base-32 encode the result. Two properties matter. First, the prefix
+property: two points sharing a -character prefix are in the same cell at precision , so &quot;everything near here&quot;
+becomes WHERE geohash LIKE &#x27;9q8yy%&#x27;, which is one B-tree range scan — and works in any database you
+already have, including a plain relational primary key. Second, cells are rectangles whose size you pick by
+prefix length.
+276</p></section><section id="page-277"><small>Page 277</small><p>Chapter 12. Search, Indexing and Geospatial
+Precision Cell width x height at the equator Typical use
+3 156 km x 156 km country-scale bucketing
+4 39 km x 19.5 km metro area
+5 4.9 km x 4.9 km city district, delivery zone
+6 1.2 km x 0.61 km neighbourhood, driver matching
+7 153 m x 153 m street block
+8 38 m x 19 m building
+9 4.8 m x 4.8 m GPS noise floor
+Cells shrink toward the poles as in the longitude direction; at 60° north a precision-6 cell is 1.2 km by
+0.3 km. Do not quote equator numbers as if they were global.
+The boundary problem is the follow-up you will get. Two points 10 m apart can sit in different cells and share
+no prefix — the worst case is right at the prime meridian, where neighbouring points differ from the first
+character. So a single-cell lookup silently misses close-by results. The fix is to query the cell plus its 8
+neighbours: compute them arithmetically from the decoded cell bounds, or use a library&#x27;s neighbors(). That
+is 9 range scans instead of 1, and you then filter by exact haversine distance. Choose the precision so the cell is
+about the same size as your query radius: with a 1 km radius and precision 6, the 3x3 block covers 3.6 km by
+1.8 km, so you over-fetch about 4x and reject the rest. Under-size the cell and you need a 5x5 or 7x7 block;
+over-size it and you scan a whole city.
+Interview probe. Your geohash lookup returns 9 cells. A restaurant 50 m from the user is missing. Why? Strong
+answer. Either I queried only the containing cell, or I used a precision whose cell is much smaller than my radius
+so the 3x3 block does not cover it. Both are cured by choosing precision from the radius and always expanding to
+the neighbour ring, then filtering on true distance. The residual cost is that I fetch roughly 4x the rows I return,
+which I accept because each fetch is a sequential B-tree scan. Red flag. Candidate says geohash prefix length
+determines distance, so a longer shared prefix always means closer — it does not, and the meridian case
+disproves it.
+</p><h3 id="quadtrees-s2-and-h3-360">Quadtrees, S2 and H3</h3><p>
+A quadtree recursively splits a cell into four until each leaf holds at most points. That makes it density-ad‐
+aptive: rural Nevada is one leaf, Manhattan is 12 levels deep, and every leaf lookup returns a bounded can‐
+didates, so query cost is uniform where geohash cost is not. Cost: it is a mutable tree. Inserting a point into a
+full leaf splits it and redistributes; a delete may merge siblings. Under a write-heavy load you either lock
+subtrees or rebuild periodically, and it does not shard on a prefix as cleanly as geohash because leaf depth
+varies. Quadtrees are the right answer for a mostly-static POI set of 100M places, and the wrong answer for
+1M moving vehicles.
+S2 projects the sphere onto the six faces of a cube and runs a Hilbert curve over each face, producing 64-bit
+cell ids at 31 levels. The Hilbert curve has better locality than geohash&#x27;s Z-order — fewer long jumps — and
+S2&#x27;s region coverer will approximate a circle or arbitrary polygon with a handful of variable-level cells,
+typically 8 to 20, rather than a fixed grid block. That is the machinery you want for &quot;which cells cover this
+delivery polygon&quot;.
+H3 uses hexagons. Every neighbour of a hexagon shares an edge and sits at a uniform centre-to-centre
+distance, whereas a square cell has 4 edge neighbours and 4 diagonal ones at 1.41x the distance. That makes
+gridDisk rings a clean approximation of a circle and makes hexagons much better for spatial aggregation,
+277</p></section><section id="page-278"><small>Page 278</small><p>Chapter 12. Search, Indexing and Geospatial
+heatmaps and flow analysis. The catch, and the thing to say if asked: hexagons do not tile hierarchically, so an
+H3 parent does not exactly contain its children. Roll-ups across resolutions are approximate.
+Tech‐
+nique
+Radius search k-nearest neigh‐
+bours
+Update cost Boundary behaviour Library maturity
+Geohash prefix scan of 9 cells,
+filter by distance
+expand precision out‐
+ward until found
+one string write,
+index-friendly
+worst case, meridian
+splits neighbours
+trivial, every lan‐
+guage, plain SQL
+Quadtree descend to leaves
+overlapping the box
+descend then expand
+to sibling leaves
+split and merge,
+needs locking
+good, adaptive leaves usually hand-rolled
+S2 region coverer yields
+8 to 20 cells
+ring of cells at chosen
+level
+one 64-bit write good, Hilbert locality strong in C++, Go,
+Java, Python
+H3 gridDisk ring at
+chosen resolution
+expanding rings, uni‐
+form distances
+one 64-bit write best, uniform neigh‐
+bours
+strong, plus a
+Postgres extension
+For interviews: geohash is the default and is always accepted. Mention S2 or H3 in one sentence to show you
+know the boundary and locality issues have better answers, and pick H3 if the problem involves aggregation
+over cells. Do not spend five minutes on Hilbert curves.
+</p><h3 id="the-two-query-shapes-361">The two query shapes</h3><p>
+Radius search — &quot;everything within 2 km&quot; — is answered by covering the circle with cells, fetching all points
+in those cells, and filtering by exact distance. Cost is dominated by the over-fetch ratio: cell area covered
+divided by circle area. Tune the level so that ratio is 2x to 4x.
+k-nearest neighbours — &quot;the 5 closest drivers, however far&quot; — has no radius, so you cannot pick a level up
+front. Start at a level where the containing cell typically holds a few times , and expand outward one ring at
+a time until you have candidates and the next ring&#x27;s minimum possible distance exceeds your current -th
+distance. Skipping that second condition is a real correctness bug: a driver in the next ring can be closer than
+one in the far corner of your current ring. In practice most products convert kNN into radius search with a cap
+— &quot;the 20 nearest within 5 km, else none&quot; — because an unbounded kNN has unbounded latency.
+</p><h3 id="moving-objects-362">Moving objects</h3><p>
+Driver locations invert the workload. Assume 1M concurrently active drivers pinging every 4 seconds: that is
+250k writes/s, each about 60 bytes, so 15 MB/s and 1.3 TB/day if you keep every ping. Reads are far fewer —
+maybe 10k rider searches/s.
+A PostGIS table with a GiST index handles roughly 5k to 20k index updates per second per node, because
+every position change rewrites an index entry and generates WAL. To absorb 250k writes/s you need 15 to 50
+shards of a database whose entire content is overwritten every 4 seconds and has no durability value:
+yesterday&#x27;s driver position is worthless. That is the argument for keeping it in memory.
+An in-memory grid keyed by cell id is a hash map from cell to a map of driver id to position. An upsert is:
+compute the new cell, remove from the old cell&#x27;s bucket if it changed, insert. That is 2 to 3 hash operations,
+roughly 200 to 500 ns, so a single core absorbs over 1M updates/s and the whole workload fits on one process
+with 8 lock stripes to avoid contention. Resident size is 1M drivers times about 120 bytes for the position plus
+map overhead, so 150 to 250 MB. Replicate by having each driver&#x27;s ping fan out to 2 nodes, or rebuild from
+the ping stream in 4 seconds after a crash — the fastest recovery story you will ever get to offer. Durable
+history goes to Kafka and then to cold storage on a separate path, decoupled from the serving grid.
+278</p></section><section id="page-279"><small>Page 279</small><p>Chapter 12. Search, Indexing and Geospatial
+Rider nearby query
+Driver position ping
+Fan out to cells
+covering radius
+Router hashes cell id Kafka for trip history
+Grid shard one in memory Grid shard two in memory
+Cell 9q8yy bucket of
+driver ids
+Merge and filter by
+exact distance
+Cell 9q8yz bucket of
+driver ids
+Top twenty drivers
+Figure 12.3 — Moving objects
+import math
+from collections import defaultdict
+METERS_PER_DEG_LAT= 111_320.0
+class DriverGrid:
+&quot;&quot;&quot;Cell-bucketed in-memory index. One shard; shard by cell id for scale.&quot;&quot;&quot;
+def __init__(self, cell_deg: float = 0.01) -&gt; None: # ~1.11 km tall
+self.cell = cell_deg
+self.cells: dict[tuple[int, int], dict[str, tuple[float, float, int]]] = defaultdict(dict)
+self.home: dict[str, tuple[int, int]] = {}
+def _key(self, lat: float, lon: float) -&gt; tuple[int, int]:
+return (math.floor(lat / self.cell), math.floor(lon / self.cell))
+def upsert(self, driver_id: str, lat: float, lon: float, ts: int) -&gt; None:
+key= self._key(lat, lon)
+old = self.home.get(driver_id)
+if old is not None and old != key:
+self.cells[old].pop(driver_id, None)
+self.cells[key][driver_id] = (lat, lon, ts)
+self.home[driver_id] = key
+def nearby(self, lat: float, lon: float, radius_m: float, limit: int = 20) -&gt; list[tuple[float,
+str]]:
+m_per_deg_lon= METERS_PER_DEG_LAT * max(math.cos(math.radians(lat)), 1e-6)
+lat_span= math.ceil(radius_m / (self.cell * METERS_PER_DEG_LAT))
+lon_span= math.ceil(radius_m / (self.cell * m_per_deg_lon))
+ci, cj= self._key(lat, lon)
+found: list[tuple[float, str]] = []
+for i in range(ci- lat_span, ci + lat_span + 1):
+279</p></section><section id="page-280"><small>Page 280</small><p>Chapter 12. Search, Indexing and Geospatial
+for j in range(cj- lon_span, cj + lon_span + 1):
+for did, (dlat, dlon, _ts) in self.cells.get((i, j), {}).items():
+d = math.hypot((dlat- lat) * METERS_PER_DEG_LAT,
+(dlon- lon) * m_per_deg_lon)
+if d &lt;= radius_m:
+found.append((d, did))
+found.sort()
+return found[:limit]
+Note the longitude correction. Treating a degree of longitude as 111 km everywhere is the single most
+common geospatial bug: at 60° north it makes your search box twice as wide as intended, so you scan double
+the drivers and your distance filter rejects half of them.
+Interview probe. Why not just use PostGIS with a GiST index for driver locations? Strong answer. Because 250k
+position updates per second is 15 to 50 database shards of write amplification and WAL for data whose value
+expires in 4 seconds. An in-memory cell grid does the same upsert in about 300 ns, fits in 250 MB for 1M drivers,
+and rebuilds from the ping stream in one ping interval after a crash. What I give up is ad-hoc query power — no
+polygon joins, no SQL, no durability — so anything analytical or historical goes down a separate Kafka path into a
+warehouse. I would use PostGIS for the static side: service areas, geofences, POIs. Red flag. Candidate persists
+every ping to the primary database and then adds a cache in front of it, which caches nothing because every read
+wants the freshest write.
+</p><h3 id="practical-options-363">Practical options</h3><p>
+Option Best at Cost you accept
+PostGIS with GiST polygons, geofences, joins to business
+data, exact distance, static POIs
+5k to 20k geo updates/s per node; heavy for
+moving objects
+Redis GEOADD and GEO‐
+SEARCH
+quick radius and box queries, 100k+ ops/s,
+sorted-set backed geohash
+one key per collection is a hot key and a shard
+boundary; no polygons; memory-priced
+Elasticsearch geo_distance
+and geo_shape
+geo combined with text relevance and
+filters in one query
+20 to 100 ms p99; near-real-time refresh, not read-
+your-own-writes
+Hand-rolled in-memory grid update-heavy moving objects, sub-
+millisecond p99
+you own replication, recovery and rebalancing; no
+query language
+The composition most real systems land on: PostGIS or H3-in-Postgres for the static geometry, an in-memory
+grid for the moving fleet, and Elasticsearch when the query mixes &quot;near me&quot; with &quot;vegetarian, open now, rated
+above 4&quot;. Say that combination explicitly rather than forcing one store to do all three.
+In practice. Uber&#x27;s published designs moved from a geohash-style scheme to H3 precisely because hexagon
+rings gave uniform neighbour distances for surge pricing and supply-demand binning; the H3 library came out of
+that work. Lyft and many delivery companies use S2 for region covering. Both are public, both are current, and
+naming one with the reason — uniform neighbours for aggregation, or polygon covering for zones — is worth
+more than reciting the bit-interleaving algorithm.
+280</p></section><footer><a href="../chapter-11-storage-engines-and-blob-storage/">← Previous chapter</a><a href="../chapter-13-coordination-scheduling-and-background-work/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

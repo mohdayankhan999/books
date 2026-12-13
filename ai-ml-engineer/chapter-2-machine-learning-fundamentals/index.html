@@ -1,0 +1,1010 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 2. Machine Learning Fundamentals</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">AI/ML Engineer · All chapters</a><h1>Chapter 2. Machine Learning Fundamentals</h1><a href="../../The-AI-ML-Engineer-Interview-Guide.pdf#page=61">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#the-learning-problem-stated-precisely-55">The learning problem stated precisely</a><a href="#generalisation-capacity-and-the-modern-complication-56">Generalisation, capacity and the modern complication</a><a href="#the-bias-variance-decomposition-derived-57">The bias-variance decomposition, derived</a><a href="#the-symptom-to-action-table-58">The symptom-to-action table</a><a href="#reading-learning-curves-59">Reading learning curves</a><a href="#regularisation-as-capacity-control-60">Regularisation as capacity control</a><a href="#no-free-lunch-and-inductive-bias-61">No free lunch and inductive bias</a><a href="#the-curse-of-dimensionality-62">The curse of dimensionality</a><a href="#the-metric-is-a-modelling-decision-63">The metric is a modelling decision</a><a href="#metrics-built-from-the-confusion-matrix-64">Metrics built from the confusion matrix</a><a href="#roc-auc-and-what-they-hide-65">ROC, AUC and what they hide</a><a href="#choosing-the-threshold-from-costs-66">Choosing the threshold from costs</a><a href="#calibration-67">Calibration</a><a href="#multi-class-and-multi-label-averaging-68">Multi-class and multi-label averaging</a><a href="#regression-metrics-and-the-loss-they-imply-69">Regression metrics and the loss they imply</a><a href="#ranking-metrics-in-one-pass-70">Ranking metrics in one pass</a><a href="#the-offline-online-gap-71">The offline-online gap</a><a href="#three-splits-three-jobs-72">Three splits, three jobs</a><a href="#choosing-the-resampling-scheme-73">Choosing the resampling scheme</a><a href="#time-series-splitting-in-detail-74">Time-series splitting, in detail</a><a href="#a-taxonomy-of-leakage-75">A taxonomy of leakage</a><a href="#preprocessing-belongs-inside-the-fold-76">Preprocessing belongs inside the fold</a><a href="#class-imbalance-is-a-problem-for-the-loss-not-the-data-77">Class imbalance is a problem for the loss, not the data</a><a href="#distribution-shift-78">Distribution shift</a><a href="#small-data-noisy-labels-and-three-sanity-checks-79">Small data, noisy labels, and three sanity checks</a><a href="#chapter-2-checklist-80">Chapter 2 checklist</a></nav></details></aside><article><section id="page-61"><small>Page 61</small><p>Chapter 2. Machine Learning Fundamentals
+Chapter 2. Machine Learning Fundamentals
+This chapter gives you the vocabulary an interviewer uses to check whether you understand learning rather
+than libraries. Part a states the learning problem formally, derives the bias-variance decomposition from the
+squared-error expectation, and turns it into a diagnostic procedure you can run on a real training job. It then
+covers regularisation as a single idea with many faces, the inductive bias that every architecture smuggles in,
+and what high dimension does to distance. This material is graded because every later decision — which
+model, how much data, why the offline number did not survive contact with production — is an argument
+about generalisation, and candidates who cannot make that argument precisely get filtered at the phone
+screen.
+</p><h3 id="the-learning-problem-stated-precisely-55">The learning problem stated precisely</h3><p>
+There is a distribution over pairs , where is an input and is a label. You never see . You see
+a sample drawn independently from it. You choose a hypothesis class , a set of functions
+that your training procedure can express — all linear maps, all depth-6 trees, all networks of a given
+architecture. You choose a loss that scores one prediction.
+The object you care about is the true risk, the expected loss on fresh data:
+The object you can compute is the empirical risk on your sample:
+Empirical risk minimisation (ERM) returns study of the gap between and , plus the gap between Write for the Bayes risk, the best achievable by any function, and Then the excess risk splits cleanly:
+. The entire theory of supervised learning is the
+and the truth.
+for the best member of your class.
+The first bracket is approximation error — your class is not rich enough, and no amount of data fixes it. The
+second is estimation error — you picked the wrong member of the class because is finite. In practice there
+is a third term, optimisation error, because SGD returns something near a minimiser, not the minimiser. Bias-
+variance is the squared-loss instance of this split, derived below.
+ERM fails in five recognisable ways, and interviewers probe all of them.
+•
+The class is too rich relative to : can be driven to zero by memorising, and the uniform gap
+is large. Note the estimation error is bounded by twice that supremum, so the bound is
+•
+over the whole class, not over the one hypothesis you happened to find.
+The sample is not from : the training log was collected under a previous ranker, or the labels come from a
+different population than the serving traffic. ERM optimises the wrong integral.
+61</p></section><section id="page-62"><small>Page 62</small><p>•
+•
+•
+Chapter 2. Machine Learning Fundamentals
+The loss is a surrogate: you minimise cross-entropy while the business cares about recall at a fixed alert
+budget. Part b of this chapter takes that apart.
+Labels are noisy and the class can fit the noise, so the minimiser of is actively worse than a suboptimal
+point.
+The minimiser is not reachable: non-convexity, bad conditioning, or a learning rate that never let the run
+converge.
+</p><h3 id="generalisation-capacity-and-the-modern-complication-56">Generalisation, capacity and the modern complication</h3><p>
+The generalisation gap is , estimated in practice by validation error minus training error. Capacity
+is a measure of how many distinct labelling patterns can realise on points — VC dimension for binary clas‐
+sifiers, Rademacher complexity for real-valued classes. Classical bounds have the form: with high probability,
+true risk is at most empirical risk plus a term growing with capacity and shrinking like . That produces
+the textbook U-curve: as complexity rises, training error falls monotonically, the gap grows, and total error
+bottoms out somewhere in the middle. To the left you underfit; to the right you overfit.
+That picture is a good default and a bad law. Modern networks with far more parameters than training
+examples fit random labels perfectly — so their capacity in the classical sense is maximal — yet trained on real
+labels they generalise well. The resolved part of the story is that raw parameter count is the wrong complexity
+measure. What controls generalisation is the effective complexity of the solution the optimiser actually selects.
+Gradient descent on separable data converges towards a maximum-margin direction; on underdetermined
+least squares from zero initialisation it converges to the minimum-norm interpolant. Over-parameterisation
+enlarges the set of interpolating solutions, and a larger set means the minimum-norm member of it can be
+smoother, not rougher.
+Double descent is the empirical shape that follows. As you increase model size, test error first descends, then
+rises to a spike at the interpolation threshold — the capacity at which training error just reaches zero — and
+then descends again, sometimes below the classical minimum. The spike has a mechanical explanation: exactly
+at the threshold there is essentially one interpolating solution and no slack to choose a well-conditioned one,
+so the fitted function has enormous norm and the variance term blows up. The same shape appears along two
+other axes: epoch-wise double descent, where test error rises then falls again with longer training, and sample-
+wise, where in a narrow regime adding data moves you towards the threshold and temporarily hurts.
+62</p></section><section id="page-63"><small>Page 63</small><p>Chapter 2. Machine Learning Fundamentals
+Model capacity increases
+Bias squared falls Variance rises
+Irreducible noise term
+Total expected squared
+error
+Classical U shape
+Underfitting region on
+the left
+Overfitting region on
+the right
+Interpolation threshold
+where train error
+reaches zero
+Second descent for
+heavily over
+parameterised models
+Figure 2.1 — Generalisation, capacity and the modern complication
+Interview probe. Deep networks have more parameters than training points and can memorise random labels, yet
+they generalise. Does that falsify the bias-variance trade-off? Strong answer. No — it falsifies parameter count as
+a proxy for capacity. The decomposition itself is an algebraic identity for squared loss and cannot be false. What
+changes is that variance is not monotone in parameter count, because the optimiser plus initialisation plus explicit
+regularisation together select a low-complexity member of a huge interpolating set. I would point to the interpola‐
+tion-threshold spike as the honest boundary of the classical picture, and say that which norm or data-dependent
+measure governs deep networks is still open, and that uniform-convergence bounds have been shown to be
+vacuous in some over-parameterised settings. Red flag. Candidate says double descent means overfitting is not
+real, or that you should always pick the largest model. Sample-wise double descent and the threshold spike both
+say the regime matters, and label noise still degrades the interpolating solution.
+63</p></section><section id="page-64"><small>Page 64</small><p>Chapter 2. Machine Learning Fundamentals
+</p><h3 id="the-bias-variance-decomposition-derived-57">The bias-variance decomposition, derived</h3><p>
+Assume the additive noise model , where is the deterministic target, and independent of and of the training set. Let be a random training set of size and it. Fix a test point and take the expectation over both and the fresh noise at :
+, with
+the model fitted on
+Substitute and expand. Because vanishes, leaving
+is independent of and has mean zero, the cross term
+Now define the average prediction over training sets, maining square. The cross term is , and add and subtract it inside the re‐
+, and the second factor is zero by definition
+of . So
+The three terms are, in order: irreducible noise , which no model can beat and which sets the floor on any
+metric you report; squared bias, how far the average fit is from the truth, driven by the class being too
+restrictive or too heavily penalised; and variance, how much the fit moves when you resample the training
+data, driven by capacity, by being small, and by unstable optimisation.
+Three properties matter for interviews. The identity holds pointwise in ; integrating over the input distribu‐
+tion gives the population version. It is specific to squared loss — for 0-1 loss the analogous split is not additive,
+and bias and variance can interact non-monotonically, which is why an overfit classifier sometimes still has
+good accuracy. And it is an expectation over training sets, an object you never observe once; the empirical
+version below simulates it.
+import numpy as np
+rng = np.random.default_rng(0)
+SIGMA = 0.25 N_TRAIN= 20 N_SETS= 400 # standard deviation of label noise
+# points per simulated training set
+# number of resampled training sets
+def target(x: np.ndarray) -&gt; np.ndarray:
+return np.sin(2.0 * np.pi * x)
+x_eval= np.linspace(0.0, 1.0, 200)
+f_eval= target(x_eval)
+def sample_predictions(degree: int) -&gt; np.ndarray:
+&quot;&quot;&quot;Fit `degree` polynomials on N_SETS independent training sets.&quot;&quot;&quot;
+preds= np.empty((N_SETS, x_eval.size))
+for s in range(N_SETS):
+x = rng.uniform(0.0, 1.0, N_TRAIN)
+y = target(x) + SIGMA * rng.standard_normal(N_TRAIN)
+coef = np.polyfit(x, y, degree) # may warn when ill-conditioned
+preds[s] = np.polyval(coef, x_eval)
+return preds
+for degree in (1, 3, 9, 14):
+preds= sample_predictions(degree)
+64</p></section><section id="page-65"><small>Page 65</small><p>Chapter 2. Machine Learning Fundamentals
+bias2 = float(np.mean((preds.mean(axis=0) - f_eval) ** 2))
+variance = float(np.mean(preds.var(axis=0)))
+total = bias2 + variance + SIGMA ** 2
+print(f&quot;degree {degree:2d} bias2 {bias2:8.4f} var {variance:8.4f} total {total:8.4f}&quot;)
+Run it. Squared bias falls sharply from degree 1 to degree 3 and is negligible by degree 9, because a degree-9
+polynomial can track one sine period. Variance is the opposite: small at low degree, then growing by orders of
+magnitude as the fit chases noise near the interval edges with only 20 points. The total is U-shaped with its
+minimum at low-to-middle degree. Change N_TRAIN to 200 and the whole variance curve collapses — the
+cleanest demonstration that more data is a variance treatment and does nothing for bias.
+</p><h3 id="the-symptom-to-action-table-58">The symptom-to-action table</h3><p>
+This is the table to have memorised. &quot;Gap&quot; means validation error minus training error, on the same metric.
+Symptom Most likely cause Action, in order
+Train error high, val error
+high, gap small
+High bias: class too weak, features unin‐
+formative, over-regularised, or under‐
+trained
+Increase capacity, add or cross features, reduce
+weight decay, train longer, raise learning rate or fix a
+stalled schedule
+Train error near zero, val
+error high, gap large
+High variance: capacity too high for More data, stronger weight decay, dropout, augment‐
+ation, early stopping, smaller model, ensembling
+Both errors low, gap small,
+val plateaued flat with more
+data
+Good fit; bottleneck is now the noise
+floor or the label definition
+Improve label quality, add a new feature source, or
+stop and ship
+Val error below train error
+persistently
+Split or pipeline problem, or regularisa‐
+tion active only at train time
+Check for duplicated or leaked rows and whether
+dropout inflates train loss; see part c
+Val error noisy and non-
+monotone across epochs
+Learning rate too high, batch too small,
+or validation set too small
+Lower the peak learning rate, enlarge the validation
+set, average over several seeds
+Train error will not drop even
+on a 100-example subset
+Optimisation or data bug, not capacity Overfit a tiny batch first; check label alignment,
+normalisation, and that gradients flow
+Offline metric good, online
+metric flat
+Distribution shift or objective mismatch Compare feature distributions train vs serve; revisit
+the surrogate loss
+The &quot;overfit a tiny batch&quot; row is the single most valuable debugging move in applied ML: if a model with a
+working pipeline cannot drive loss to near zero on 100 examples, nothing downstream is worth diagnosing.
+</p><h3 id="reading-learning-curves-59">Reading learning curves</h3><p>
+Plot two curves. The first is training and validation error against training-set size second is training and validation error against epochs at fixed says whether more data would help, the second says when to stop.
+, refitting at each size. The
+. They answer different questions: the first
+Four canonical shapes on the size curve:
+•
+•
+High bias. Both curves rise or fall towards the same high plateau and meet early. Extra data is nearly
+worthless here — the curves have already converged and they converged to a bad number. Buy capacity or
+better features, not labels.
+High variance. Training error stays very low and flat, validation error is far above it and still declining at
+the largest you tried. The gap is the diagnosis and the downward slope is the prescription: extrapolate
+the slope to estimate what doubling the dataset buys before you commission the labelling.
+65</p></section><section id="page-66"><small>Page 66</small><p>Chapter 2. Machine Learning Fundamentals
+•
+•
+Good fit. Small gap, low plateau, validation curve flattening. Remaining error is approximation plus noise.
+Data problem. Validation error below training error, or the curves crossing, or validation error rising with
+more data. That is not a bias-variance situation; it is a pipeline situation.
+On the epoch curve, the classical signature is a monotone training curve with a U-shaped validation curve, and
+the minimum of the U is where early stopping should fire. Two modern caveats: with a warmup-then-decay
+schedule the validation curve often has a bump partway through that resolves after the decay, so do not stop
+on the first uptick; and in the over-parameterised regime you can see epoch-wise double descent, where
+validation error rises after interpolation and then falls again with much longer training.
+Interview probe. Your validation loss is 3x training loss and both are still falling. Do you add data, add
+regularisation, or add capacity? Strong answer. Neither immediately — measure first. A large multiplicative gap
+with both curves still falling means the run is undertrained and high variance, so I would first plot the size curve to
+see whether validation error is still declining in . If it is, more data dominates because it reduces variance without
+paying the bias cost that regularisation charges. If the size curve has flattened, I switch to regularisation and early
+stopping and accept a small bias increase. I would also check that the metric is comparable across the two sets
+before believing the ratio at all. Red flag. Candidate reaches for dropout by reflex, without asking whether the val‐
+idation set is large enough for the gap to be significant.
+</p><h3 id="regularisation-as-capacity-control-60">Regularisation as capacity control</h3><p>
+Every regulariser is the same move: shrink the effective size of regularised objective is
+, trading a little bias for a lot of variance. The
+where penalises complexity and sets the exchange rate.
+Why is sparse and is not is a derivation, not a picture. Take the orthonormal-design case, where the
+problem decouples into scalar subproblems. For a single weight with least-squares target :
+For the derivative is , giving ; for it is , giving . At the sub‐
+gradient of is the interval from $-1$ to $1$, so zero is optimal whenever — a whole interval of data
+values collapses to exactly zero. The solution is the soft-threshold . Replace the penalty
+with and the stationarity condition is , so : proportional shrinkage that reaches
+zero only as . Geometrically, the ball has corners on the axes and a generic elliptical contour touches
+it at a corner; the ball is smooth and has no preferred direction.
+Early stopping is implicit . Run gradient descent on squared loss from zero initialisation. In the eigenbasis
+of with eigenvalue , the coefficient after steps at learning rate is the least-squares solution multi‐
+plied by the filter . Ridge multiplies the same coefficient by . Both are monotone filters
+that suppress low-curvature directions; expanding for small gives versus , so stopping after steps
+behaves like ridge with . Training longer is literally weakening the penalty.
+The Bayesian reading unifies these. Chapter 1 derives maximum a posteriori estimation; the penalty is the
+negative log prior. A zero-mean Gaussian prior on weights contributes a term proportional to , which is
+; a Laplace prior contributes , which is ; and is the ratio of noise variance to prior variance. Regu‐
+larisation is not a hack bolted onto ERM, it is what MAP looks like when you write it as an optimisation.
+66</p></section><section id="page-67"><small>Page 67</small><p>Chapter 2. Machine Learning Fundamentals
+Method Mechanism Cost you pay Use when
+/ weight
+decay
+Shrinks all weights proportionally,
+improves conditioning
+Small uniform bias Almost always the default for
+dense models
+Soft-thresholds weights to exact zero Unstable selection among
+correlated features
+Feature selection or a hard
+sparsity budget matters
+Early stop‐
+ping
+Truncates the optimisation path Needs a trustworthy valida‐
+tion set
+Cheap, always on, pairs with any
+other method
+Data aug‐
+mentation
+Injects known invariances as extra
+samples
+Wrong invariance adds bias The invariance is real for your do‐
+main
+Dropout Randomly zeroes units, approximates an
+ensemble
+Slower convergence, train/
+eval mismatch
+Wide fully connected layers,
+small
+Ensembling Averages decorrelated models, cutting the
+variance term directly
+k times the compute at serve
+time
+Variance dominates and latency
+budget allows
+More data Reduces variance without adding bias Money and time The size learning curve is still
+sloping down
+Ensembling deserves the explicit link: if models have equal variance and pairwise correlation , the
+average has variance . The uncorrelated part vanishes with ; the correlated part does not. That
+single formula explains why bagging different subsamples helps, why ensembling five seeds of the same
+architecture helps less, and why the returns saturate.
+</p><h3 id="no-free-lunch-and-inductive-bias-61">No free lunch and inductive bias</h3><p>
+The no-free-lunch theorem says that averaged uniformly over all possible target functions, every learning
+algorithm has identical expected off-training-set error. Uniformly over all functions is the load-bearing clause:
+it puts most of its mass on functions that are pure noise, where nothing is learnable. The practical content is
+not fatalism, it is that any algorithm that beats chance does so by assuming something about which functions
+are plausible. That assumption is the inductive bias, and picking a model is picking an inductive bias.
+Model What it assumes about the target
+Linear model Effect of each feature is additive and monotone in that feature
+Convolution Statistics are translation-equivariant and informative structure is local, with weights shared across positions
+and a hierarchy of scales
+Decision tree The function is piecewise constant on axis-aligned boxes, so it is invariant to monotone rescaling of any
+single feature and poor at oblique boundaries
+kNN and RBF
+kernels
+Nearby points in the chosen metric have similar labels, so the metric carries all the prior knowledge
+Recurrent net‐
+work
+Sequential Markovian processing with a fixed-size state summarising the past
+Transformer Permutation equivariance over tokens, with position supplied explicitly, and all-pairs interaction so any two
+positions can be compared in one layer
+The transformer row explains a lot of modern practice. Its inductive bias is weak — almost nothing is assumed
+about locality or order beyond what the positional encoding provides — so it needs far more data than a
+67</p></section><section id="page-68"><small>Page 68</small><p>Chapter 2. Machine Learning Fundamentals
+convolutional network to learn the equivalent of translation equivariance, and it repays that data with fewer
+wrong assumptions to unlearn at scale.
+Interview probe. Why is a convolutional network more sample-efficient than a fully connected network on
+images, in bias-variance terms? Strong answer. Weight sharing and locality make the hypothesis class a strict
+subset of the fully connected one, which raises bias only if the true function is not approximately translation-
+equivariant, and images are. Capacity per unit of expressive power drops sharply — a shared kernel has orders of
+magnitude fewer free parameters than an equivalent dense layer — so the variance term falls hard while the bias
+term barely moves. That is the whole trade: correct prior knowledge converts variance into nothing, incorrect prior
+knowledge converts variance into bias. Red flag. Candidate says convolutions are better because they are faster.
+Speed is a consequence of parameter sharing, not the reason it generalises.
+</p><h3 id="the-curse-of-dimensionality-62">The curse of dimensionality</h3><p>
+Take independent coordinates and two random points. Squared distance is a sum of independent terms, so
+by the law of large numbers it concentrates: the mean grows like while the standard deviation grows like
+, and the relative spread shrinks like . Concretely, the ratio of the farthest to the nearest neighbour of
+a query point tends to 1 as grows.
+When that ratio approaches zero, &quot;nearest&quot; stops carrying information.
+import numpy as np
+rng = np.random.default_rng(0)
+n = 2000
+for d in (2, 10, 100, 1000):
+pts= rng.standard_normal((n, d))
+q = rng.standard_normal(d)
+dist = np.linalg.norm(pts- q, axis=1)
+print(f&quot;d={d:5d} contrast={(dist.max() - dist.min()) / dist.min():.3f}&quot;)
+The contrast collapses monotonically as grows. The second effect is sample complexity: to cover the unit
+cube so that every point has a training example within in each coordinate, you need on the order of
+points. At that is — the reason any method that relies on local neighbourhoods, including kNN,
+kernel density estimation and RBF kernels, degrades in raw high-dimensional feature spaces.
+Practically: kNN needs dimensionality reduction or a learned metric, not raw features. k-means inherits the
+same problem because it depends on Euclidean distance, and its clusters become unstable when all pairwise
+distances are similar. Yet embedding search over 768- or 1536-dimensional vectors works well in production,
+and the reason is that the curse is a statement about intrinsic dimension, not nominal dimension: learned
+embeddings concentrate on a low-dimensional, strongly clustered manifold, which is exactly the structure
+approximate-nearest-neighbour indexes exploit. The failure mode to watch for is the opposite case — near-
+uniform embeddings with no cluster structure, where recall of an approximate index degrades towards
+random and the fix is a better encoder, not a bigger index.
+68</p></section><section id="page-69"><small>Page 69</small><p>Chapter 2. Machine Learning Fundamentals
+</p><h3 id="the-metric-is-a-modelling-decision-63">The metric is a modelling decision</h3><p>
+A metric is not a report you produce after the model is trained. It is the objective the whole system is
+optimised against, and it fixes what the model is allowed to be good at. Pick the wrong one and you get the
+single most common failure in applied machine learning: a model that looks excellent on the slide and
+changes nothing in the product.
+The discipline that earns points in an interview is mechanical. Name the decision the model feeds. Name the
+two error types and what each costs, in currency or in user harm. Only then choose the metric, because the
+metric is the scalar summary of that cost structure. A candidate who says &quot;I used because it balances preci‐
+sion and recall&quot; has said nothing; a candidate who says &quot;false positives cost a five-dollar manual review and
+false negatives cost a two-hundred-and-fifty-dollar chargeback, so I optimise expected cost and report recall at
+a fixed review budget&quot; has framed the problem correctly before writing a line of code.
+Everything below is a way of turning that cost structure into a number.
+</p><h3 id="metrics-built-from-the-confusion-matrix-64">Metrics built from the confusion matrix</h3><p>
+For a binary classifier with a threshold cells: true positives , false positives ratio of these four counts.
+applied to a score , false negatives , true negatives , every prediction lands in one of four
+. Every threshold metric is a
+Predicted positive
+Predicted negative
+True positive False positive
+False negative True negative
+Precision is TP over TP
+plus FP
+Recall is TP over TP
+plus FN
+Specificity is TN over
+TN plus FP
+F1 is the harmonic mean
+of precision and recall
+Figure 2.2 — Metrics built from the confusion matrix
+Accuracy is $(TP+TN)/n$. Under class imbalance it is close to useless, and the arithmetic shows why. Take
+one million card transactions with one percent fraud: 10,000 positives, 990,000 negatives. The constant
+predictor &quot;never fraud&quot; scores 990,000 correct out of one million, an accuracy of 99.0 percent, and prevents
+zero fraud. Now take a real model operating at recall 0.60 and precision 0.30: $TP = 6{,}000$, $FN = 4{,}
+000$, $FP = 14{,}000$, $TN = 976{,}000$. Its accuracy is $982{,}000/1{,}000{,}000 = 98.2$ percent —
+worse than the useless model — while it stops six thousand frauds. Accuracy is dominated by the majority
+class, so it measures prevalence more than skill.
+69</p></section><section id="page-70"><small>Page 70</small><p>Chapter 2. Machine Learning Fundamentals
+Precision $= TP/(TP+FP)$ answers &quot;when the model fires, how often is it right&quot;, which is the cost of acting.
+Recall (sensitivity, true positive rate) $= TP/(TP+FN)$ answers &quot;of the things that mattered, how many did
+we catch&quot;, which is the cost of missing. Specificity (true negative rate) $= TN/(TN+FP)$ is recall on the
+negative class, and false positive rate is . Balanced accuracy, the mean of recall and specificity,
+is the honest replacement for accuracy under imbalance because it re-weights the classes to equal importance.
+The score is the harmonic mean of precision and recall :
+The harmonic mean rather than the arithmetic mean because it is dominated by the smaller term: precision
+1.0 with recall 0.01 gives , whereas the arithmetic mean would flatter it at 0.505. The generalisation
+weights recall times as heavily as precision:
+Equivalently is the weighted harmonic mean four times as costly as a false alarm in the when acting wrongly is expensive (auto-blocking, auto-refunds). it survives imbalance where accuracy does not.
+. Use when missing a positive is roughly
+-weighting sense (screening, safety, recall-first triage),
+ignores entirely, which is exactly why
+The critical framing: precision and recall trade off along a threshold, not along a model. Raising can only re‐
+move predicted positives, so and both weakly decrease: precision typically rises, recall necessarily falls.
+Reporting a single precision-recall pair without the threshold that produced it, or comparing two models at
+unequal thresholds, is a category error. Compare curves; choose a point.
+</p><h3 id="roc-auc-and-what-they-hide-65">ROC, AUC and what they hide</h3><p>
+The ROC curve plots true positive rate against false positive rate as sweeps from 1 to 0. Its area, AUC, has an
+exact probabilistic meaning: it is the probability that a uniformly random positive is scored above a uniformly
+random negative,
+This is the normalised Mann-Whitney U statistic, which is why AUC can be computed from ranks in
+without ever choosing a threshold. It measures ranking quality only; it is invariant to any strictly monotone
+transform of the scores, so a model and its temperature-scaled version have identical AUC.
+That invariance is also its weakness. FPR has in the denominator, and under heavy imbalance
+that denominator is enormous. Continue the fraud example at recall 0.60. At FPR $= 0.01$ we get $FP = 9{,}
+900$ and precision $6000/15900 = 0.377$. At FPR $= 0.05$ we get $FP = 49{,}500$ and precision
+$6000/55500 = 0.108$. Precision collapsed by a factor of 3.5 while the ROC curve moved four hundredths of
+a unit along the x-axis — a change that barely dents AUC. ROC space compresses precisely the region an
+imbalanced product lives in.
+The alternative is the precision-recall curve and its summary, average precision:
+70</p></section><section id="page-71"><small>Page 71</small><p>Chapter 2. Machine Learning Fundamentals
+where and are precision and recall after the less of prevalence, but PR-AUC equal to the prevalence baseline: AP of 0.30 is superb at and terrible at .
+-th ranked item. A random classifier has AUC 0.5 regard‐
+, so PR numbers must always be quoted against that
+Guidance: use ROC-AUC when the classes are roughly balanced, when you care about ranking across the
+whole score range, or when you must compare models across populations with different prevalence (ROC is
+prevalence-invariant, PR is not). Use PR-AUC or average precision when positives are rare and you only act on
+the top of the ranking. Report both plus one thresholded operating point; never AUC alone.
+Interview probe. Your fraud model has ROC-AUC 0.97 but the review queue is full of legitimate transactions. How
+is that possible, and what would you report instead? Strong answer. AUC averages over the entire FPR range,
+and at one percent prevalence even FPR 0.01 produces ten thousand false positives for every ten thousand true
+ones, so precision can be near 0.4 with a near-perfect AUC. I would report average precision against the preval‐
+ence baseline, precision at the recall the business needs, and the absolute count of alerts per day against the
+reviewer capacity, because the queue is a hard resource constraint. Red flag. Candidate treats AUC as a single
+quality score, or proposes to fix precision by &quot;retraining with more data&quot; rather than by moving the threshold or
+changing the operating point.
+</p><h3 id="choosing-the-threshold-from-costs-66">Choosing the threshold from costs</h3><p>
+The threshold is a decision-theoretic quantity, not a default. Let be a calibrated probability,
+the cost of acting on a negative and the cost of missing a positive, with correct decisions costing zero.
+Predicting positive has expected cost ; predicting negative has expected cost . Act when the
+former is smaller:
+So the optimal threshold is , and it equals 0.5 only in the special case . With a five-
+dollar manual review and a two-hundred-and-fifty-dollar chargeback, — twenty-five times
+below the default. Concretely, suppose the model at flags 3,000 transactions of which 2,500 are fraud:
+cost $= 500 \times 5 + 7{,}500 \times 250 = $1{,}877{,}500$. At it flags 60,000 of which 8,500
+are fraud: cost $= 51{,}500 \times 5 + 1{,}500 \times 250 = $632{,}500$. Same model, one third the loss.
+The general form with benefits as well as costs is .
+Two practical caveats. The formula assumes is calibrated, which is the next section. And a capacity con‐
+straint often dominates the cost formula: if reviewers can handle 20,000 cases a day, you pick the threshold
+that yields 20,000 alerts and report recall at that budget.
+import numpy as np
+def confusion_at(y: np.ndarray, s: np.ndarray, t: float) -&gt; tuple[int, int, int, int]:
+yhat= s &gt;= t
+tp= int(np.sum(yhat &amp; (y == 1)))
+fp= int(np.sum(yhat &amp; (y == 0)))
+fn = int(np.sum(~yhat &amp; (y == 1)))
+tn = int(np.sum(~yhat &amp; (y == 0)))
+return tp, fp, fn, tn
+def roc_auc(y: np.ndarray, s: np.ndarray) -&gt; float:
+&quot;&quot;&quot;Mann-Whitney U with midranks for ties.&quot;&quot;&quot;
+order = np.argsort(s, kind=&quot;mergesort&quot;)
+ranks = np.empty(len(s), dtype=np.float64)
+base = np.arange(1, len(s) + 1, dtype=np.float64)
+s_sorted, i = s[order], 0
+71</p></section><section id="page-72"><small>Page 72</small><p>Chapter 2. Machine Learning Fundamentals
+while i &lt; len(s):
+j= i
+while j + 1 &lt; len(s) and s_sorted[j + 1] == s_sorted[i]:
+j += 1
+ranks[order[i:j + 1]] = base[i:j + 1].mean()
+i = j + 1
+n_pos = int(y.sum())
+n_neg = len(y) - n_pos
+return float((ranks[y == 1].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
+def average_precision(y: np.ndarray, s: np.ndarray) -&gt; float:
+order = np.argsort(-s, kind=&quot;mergesort&quot;)
+y_sorted= y[order]
+precision= np.cumsum(y_sorted) / np.arange(1, len(y) + 1)
+return float(np.sum(precision * y_sorted) / y.sum())
+def best_cost_threshold(y, s, c_fp: float, c_fn: float) -&gt; tuple[float, float]:
+grid= np.unique(s)
+costs = np.array([c_fp * confusion_at(y, s, t)[1] + c_fn * confusion_at(y, s, t)[2]
+for t in grid])
+k = int(np.argmin(costs))
+return float(grid[k]), float(costs[k])
+</p><h3 id="calibration-67">Calibration</h3><p>
+A score is calibrated if it means what it says: among all examples assigned probability , a fraction are pos‐
+itive.
+You check it with a reliability diagram: bin the predictions, plot mean predicted probability against observed
+positive rate per bin, and compare with the diagonal. The scalar summary is expected calibration error, a
+support-weighted mean gap over bins:
+ECE is sensitive to the binning scheme and is not a proper scoring rule, so pair it with the Brier score
+or log loss, both of which are proper — they are uniquely minimised by the true conditional
+probability — and both of which decompose into a calibration term plus a sharpness or resolution term. That
+decomposition is the reason a perfectly calibrated but useless model (predict for everyone) has zero ECE:
+calibration without sharpness is worthless, so never report ECE alone.
+The two dominant model families are miscalibrated in opposite directions, and the mechanisms are different.
+Bagged tree ensembles are under-confident: each tree is a noisy vote, averaging imperfectly correlated trees
+shrinks predictions towards the base rate, and no leaf is ever unanimous enough to push the mean to 0 or 1,
+so the reliability curve is sigmoid-shaped with predictions compressed towards the middle. Gradient-boosted
+trees fitted with a margin-driven loss show a similar compression away from the extremes. Modern deep
+networks are over-confident: once training accuracy saturates, the only remaining way for cross-entropy to
+fall is to grow logit magnitudes, so an overparameterised network drives softmax outputs towards one-hot
+even on examples near the boundary; the reliability curve sits below the diagonal.
+72</p></section><section id="page-73"><small>Page 73</small><p>Chapter 2. Machine Learning Fundamentals
+Fix Form Paramet‐
+ers
+Needs Use when
+Platt scal‐
+ing
+sigmoid of a linear map of
+the score
+2 small held-out set, a few
+hundred examples
+distortion is sigmoidal, data is scarce,
+binary output
+Isotonic re‐
+gression
+monotone step function fit‐
+ted by pool-adjacent-violat‐
+ors
+non-para‐
+metric
+roughly a thousand or
+more held-out examples
+distortion has an arbitrary monotone
+shape and data is plentiful
+Temperat‐
+ure scaling
+divide all logits by one scalar
+before softmax
+1 one held-out set, multi-
+class friendly
+neural network over-confidence; pre‐
+serves the argmax so accuracy is un‐
+changed
+All three are fitted on held-out data, never on the training set, and all three are monotone, so none of them
+changes AUC or any ranking metric. That is the clean way to state when calibration matters: it matters
+whenever a downstream computation multiplies the probability by something — expected value in an ads
+auction bid , expected loss in risk pricing, the cost-based threshold derived above, combining scores
+from several models in a cascade, or abstention rules. It does not matter when the only consumer is a within-
+request ranking, because ordering is invariant to monotone transforms.
+import torch
+import torch.nn.functional as F
+def fit_temperature(logits: torch.Tensor, targets: torch.Tensor, steps: int = 200) -&gt; float:
+&quot;&quot;&quot;Fit one scalar T on held-out logits by minimising NLL. Accuracy is unchanged.&quot;&quot;&quot;
+log_t= torch.zeros(1, requires_grad=True) # T = exp(log_t), keeps T positive
+opt= torch.optim.LBFGS([log_t], lr=0.1, max_iter=steps)
+def closure() -&gt; torch.Tensor:
+opt.zero_grad()
+loss = F.cross_entropy(logits / log_t.exp(), targets)
+loss.backward()
+return loss
+opt.step(closure)
+return float(log_t.exp().item())
+Interview probe. Your model has strong AUC but the bidder loses money. What do you check first? Strong an‐
+swer. Calibration, because the bid is an expected value and AUC is invariant to any monotone distortion of the
+scores. I would plot a reliability diagram on held-out traffic, compute ECE alongside the Brier score, and check
+whether the mean predicted rate matches the observed base rate overall and per major segment — a global fit
+can hide a segment that is systematically over-predicted. If the shape is a smooth monotone distortion I fit
+temperature or Platt scaling on a held-out slice; if the base rate itself has drifted I recalibrate on recent data rather
+than retraining. Red flag. Candidate proposes to fix calibration by tuning the classification threshold, or evaluates
+calibration on the training set.
+</p><h3 id="multi-class-and-multi-label-averaging-68">Multi-class and multi-label averaging</h3><p>
+With modelling decision.
+classes, per-class precision, recall and must be aggregated, and the choice of aggregation is another
+73</p></section><section id="page-74"><small>Page 74</small><p>Chapter 2. Machine Learning Fundamentals
+Aver‐
+aging
+Computation Behaviour under imbalance Choose when
+Micro pool TP, FP, FN across
+classes, then compute the ra‐
+tio
+dominated by frequent classes; equals
+accuracy for single-label multi-class
+every example matters equally
+Macro compute per class, then take
+the unweighted mean
+every class counts the same, so rare
+classes dominate the score
+rare classes matter as much as common
+ones, for example intent taxonomies
+Weighted per-class scores averaged
+with support as weight
+tracks micro closely, hides rare-class
+failure
+you want per-class scores but example-
+level importance
+Sample compute per example over its
+label set, then average
+multi-label only each item&#x27;s label set is the unit of quality
+The trap is reporting macro- and celebrating: one rare class with twenty examples can move macro- by
+several points on a fifty-class problem, and that movement is noise. Always print the per-class table with
+support counts next to the aggregate. Top- accuracy — the true label appears in the top scores — is the
+right metric when the model&#x27;s output is a shortlist for a human or for a downstream reranker, and should
+equal the size of the shortlist the product actually shows.
+</p><h3 id="regression-metrics-and-the-loss-they-imply-69">Regression metrics and the loss they imply</h3><p>
+The choice of regression metric is a statement about which functional of the conditional distribution you want.
+Minimising squared error over a constant gives , so MSE targets the conditional
+mean. For absolute error the derivative is , so MAE targets the conditional median and
+is therefore robust to outliers. RMSE restores the units of and is always at least MAE, with the gap
+growing with error variance; a large RMSE-to-MAE ratio is a tail diagnostic, not a bug.
+MAPE, the mean of , is undefined at and explodes for small , so a handful of near-zero actuals
+dominate the whole score. It is also asymmetric: under-prediction is capped at 100 percent error while over-
+prediction is unbounded, which systematically biases forecasts low. Prefer weighted absolute percentage error,
+, or scale errors by the error of a naive baseline.
+compares the model with predicting the mean of the evaluation set. Its abuses: comparing
+across datasets with different target variance, using it on time series where the mean is an absurd baseline,
+and forgetting that on held-out data it can be negative. On training data it rises monotonically with feature
+count, which is what adjusted patches.
+When errors are asymmetric, encode that in the loss rather than post-processing. The pinball loss for quantile
+,
+has expected-loss derivative , which vanishes when : the minimiser is
+the conditional -quantile. Inventory forecasting where a stockout costs three times a holding day sets
+and gets a deliberately high forecast, which is the correct answer rather than a bias.
+74</p></section><section id="page-75"><small>Page 75</small><p>Chapter 2. Machine Learning Fundamentals
+</p><h3 id="ranking-metrics-in-one-pass-70">Ranking metrics in one pass</h3><p>
+For ranked output, precision at and recall at evaluate the visible slice; MRR, the mean of of the first
+relevant item, suits known-item search where one right answer exists; MAP averages precision at every
+relevant rank; and NDCG discounts gains by position, , normalised by the ideal ordering,
+which is the standard when relevance is graded rather than binary. Chapter 17 develops these properly,
+including position bias and counterfactual estimation.
+</p><h3 id="the-offline-online-gap-71">The offline-online gap</h3><p>
+An offline improvement is a hypothesis about the online metric, not evidence for it. The standard reasons it
+fails:
+•
+•
+•
+•
+•
+•
+Logging bias. Labels exist only for items the previous policy showed, so the offline set is drawn from the
+old policy&#x27;s distribution and rewards a model that imitates it.
+Proxy mismatch. Click-probability AUC is not session satisfaction; the relation between proxy and business
+metric is monotone only over a narrow range.
+Dilution. A model that touches five percent of sessions turns a ten percent offline gain into a half percent
+online gain, below the experiment&#x27;s detectable effect.
+Train-serve skew. Features computed in batch differ from features computed online, so the served model
+sees inputs the offline evaluation never contained.
+System constraints. Latency budgets force candidate-set truncation or a smaller model than the one evalu‐
+ated.
+Ecosystem effects. Gains cannibalise another surface, or shift the supply side, so the total is flat.
+Interview probe. Your reranker gains four points of offline NDCG and the online experiment is flat. How do you
+diagnose it? Strong answer. I split the question into &quot;is the gain real but invisible&quot; and &quot;is the gain an artefact&quot;.
+For the first I check dilution — the fraction of sessions where the ranking actually changed — and the minimum
+detectable effect of the test. For the second I check train-serve skew by logging served features and replaying
+them offline, and I check logging bias by evaluating on an exploration slice rather than on organic traffic. I also
+segment: a gain concentrated in a rare query class can be genuine and still not move the aggregate. Red flag.
+Candidate concludes the online metric is wrong and asks to ship on the offline number.
+Situation Primary metric Guardrail to report with it
+Rare positives, act on the top of the rank‐
+ing
+average precision, precision at the alert
+budget
+recall at that budget, alerts per day
+Costs of the two errors known and un‐
+equal
+expected cost at the cost-optimal threshold precision and recall at that threshold
+Score feeds an expected-value computa‐
+log loss or Brier, plus ECE tion
+AUC, to confirm ranking did not re‐
+gress
+Balanced classes, model comparison ROC-AUC accuracy at the chosen threshold
+Many classes, rare ones matter macro- per-class table with support
+Shortlist for a human or a reranker top- accuracy or recall at latency at
+Regression with outliers MAE RMSE, to expose the tail
+Regression with asymmetric costs pinball loss at the cost-implied quantile coverage of the predicted quantile
+75</p></section><section id="page-76"><small>Page 76</small><p>Chapter 2. Machine Learning Fundamentals
+</p><h3 id="three-splits-three-jobs-72">Three splits, three jobs</h3><p>
+The training set fits parameters. The validation set fits everything else — architecture, depth, learning rate,
+feature set, threshold, early-stopping epoch. The test set estimates generalisation of the entire procedure, in‐
+cluding all of that selection. Those are three different jobs and one dataset cannot do two of them honestly.
+The reason the test set must be touched once is that every look at it turns it into a validation set. Suppose you
+evaluate candidate models on a held-out set of examples and report the best score. Each measured score is
+the true score plus estimation noise. For accuracy near , the standard error of one measurement is
+For roughly independent candidates the expected maximum of noisy draws sits above the mean by about
+. With , , we get ; with candidates, ,
+so the winner&#x27;s reported accuracy is inflated by roughly $0.020$ — two whole points that do not exist. That is
+the mechanism of validation overfitting, and it does not require any bad intent: a hyperparameter sweep, a
+feature ablation series and a &quot;let me try one more loss&quot; all count towards .
+import numpy as np
+rng = np.random.default_rng(0)
+n, k, p_true= 2000, 100, 0.90
+# k candidates that are all secretly identical in true quality.
+val_scores= rng.binomial(n, p_true, size=k) / n
+winner = int(np.argmax(val_scores))
+test_scores= rng.binomial(n, p_true, size=k) / n # a fresh, untouched set
+print(f&quot;best on val : {val_scores[winner]:.4f}&quot;)
+print(f&quot;same model, test: {test_scores[winner]:.4f}&quot;)
+print(f&quot;selection bias : {val_scores[winner] - p_true:+.4f}&quot;)
+Every model here is equally good. The gap the script prints is pure selection bias, and it is the number your
+launch review will discover the hard way.
+Nested cross-validation is the clean fix when data is scarce. An outer -fold loop estimates generalisation;
+inside each outer training portion, an inner -fold loop does model selection from scratch. The outer fold&#x27;s
+held-out data never influences any choice, so the outer score estimates the performance of the whole pipeline
+including selection, not of one hand-picked configuration. The cost is fits for a grid : with ,
+and 40 configurations that is 1000 fits. Worth it for tabular models on tens of thousands of rows, for
+medical or scientific datasets, and any time a stakeholder will act on the absolute number. Not worth it when
+you have a large natural time-ordered holdout — there, a single train, validation and final test-once split is
+both cheaper and more faithful to deployment.
+Interview probe. Your validation AUC improved from 0.81 to 0.84 over a week of tuning. How much of that do
+you believe? Strong answer. Depends on the validation set size and how many configurations I tried. I would
+compute the standard error of the AUC on that set, compare the delta to roughly two standard errors, and check
+whether the ranking of the top few models is stable across folds or seeds. If the improvement is inside the noise
+band of the number of trials I ran, I treat it as unproven and confirm on a fresh holdout or a later time period before
+shipping. Red flag. Candidate reports a three-point gain from a 500-row validation set without a single word
+about variance or the number of trials.
+76</p></section><section id="page-77"><small>Page 77</small><p>Chapter 2. Machine Learning Fundamentals
+</p><h3 id="choosing-the-resampling-scheme-73">Choosing the resampling scheme</h3><p>
+The split must break the same dependence that production will break. If rows in your dataset are not ex‐
+changeable — they share a user, a session, a device, a time — a uniformly random split leaves near-copies of
+validation rows in the training set and the model gets credit for memorising them.
+Scheme Use when Failure it prevents Main cost
+k-fold, random Rows are independent and plentiful Nothing beyond a single split&#x27;s
+variance
+K fits
+Stratified k-fold Class imbalance or small folds Folds with zero or few positives,
+unstable metrics
+Same as k-fold
+Group or subject-
+wise
+Rows share an entity: user, patient,
+document, machine
+Group leakage, inflated offline
+scores
+Fewer effective samples,
+higher variance
+Time-series forward
+chaining
+Any temporal ordering or drift Leaking the future into the past Later folds train on more data,
+so folds differ
+Leave-one-out Tiny datasets, cheap models Wasting data on the holdout N fits, high-variance estimate
+Leave-one-out is nearly unbiased for the risk at sample size , but its variance is bad: the training sets
+overlap in points, so the fold errors are highly correlated and averaging them barely reduces variance.
+For a discrete metric like accuracy each fold contributes a 0 or 1, and for unstable learners the estimate swings
+hard. Prefer 5- or 10-fold, repeated with different seeds if you need a tighter estimate.
+The grouped case deserves a concrete example. Take 1,000 patients with 10 chest X-rays each, 10,000 rows,
+and a random 90/10 split. On average, for a patient with a validation image, about nine of that patient&#x27;s other
+images are in the training set. A convolutional network learns patient-identifying anatomy — rib geometry, an
+old implant, a scanner artefact — and maps it to that patient&#x27;s label. Random-split AUC 0.95, patient-grouped
+AUC 0.72, production performance closer to 0.72 because the hospital sends you patients you have never seen.
+The rule: the split must be at the granularity of the unit you will be asked to generalise to.
+</p><h3 id="time-series-splitting-in-detail-74">Time-series splitting, in detail</h3><p>
+Any random split of temporal data leaks the future. Training on Thursday to predict Wednesday is not a task
+you will ever be asked to do in production, and it is easier than the real one because the model sees the
+outcome of trends it must otherwise anticipate, plus rows contemporaneous with the validation rows that
+share a promotion, an outage or a seasonal spike.
+Forward chaining fixes the direction. Sort by time, then generate folds where the validation window always
+follows the training window. An expanding window keeps all history and is right when older data still carries
+signal; a sliding window of fixed length is right when the process drifts and stale data actively hurts. Run both
+and compare — the answer tells you the drift rate of your problem.
+Between train and validation you need a gap, for two reasons. First, label delay: if the label is &quot;churned within
+30 days of &quot;, then a training row at time is only labelled at , and its label was determined by events
+overlapping the validation window. Purge training rows whose label horizon extends into the validation
+period. Second, feature windows: a 7-day rolling aggregate computed at the fold boundary straddles it. The
+gap must be at least the label horizon plus the longest backward feature window.
+77</p></section><section id="page-78"><small>Page 78</small><p>Chapter 2. Machine Learning Fundamentals
+Train weeks 1 to 8
+Purge gap week 9
+Validate week 10
+Train weeks 1 to 10
+Purge gap week 11
+Validate week 12
+Train weeks 1 to 12
+Purge gap week 13
+Validate week 14
+Final test weeks 15 to
+16 scored once
+Figure 2.3 — Time-series splitting, in detail
+import numpy as np
+def forward_chain(t: np.ndarray, n_folds: int, gap: float, expanding: bool = True):
+&quot;&quot;&quot;Yield train and validation index arrays ordered in time, with a purge gap.&quot;&quot;&quot;
+order = np.argsort(t, kind=&quot;stable&quot;)
+edges= np.quantile(t[order], np.linspace(0.5, 1.0, n_folds + 1))
+for i in range(n_folds):
+v_start, v_end= edges[i], edges[i + 1]
+tr = t[order] &lt;= v_start- gap
+if not expanding:
+tr &amp;= t[order] &gt; v_start- gap- (v_end- v_start) * 4
+78</p></section><section id="page-79"><small>Page 79</small><p>Chapter 2. Machine Learning Fundamentals
+va = (t[order] &gt; v_start) &amp; (t[order] &lt;= v_end)
+yield order[tr], order[va]
+Two more rules. Weight the most recent fold most heavily when you choose a model, because it is the closest
+analogue of production. And keep the final, never-touched test period as the latest slice of data, not a random
+one; a model selected to be good on 2024 and tested on 2023 tells you nothing about next month.
+Interview probe. Your fraud model scores 0.97 AUC offline and 0.71 in the first week live. What do you check
+first? Strong answer. Splitting and leakage before anything about the model. I would re-run evaluation with a
+strictly time-ordered split with a purge gap equal to the chargeback delay, then group by card or account so the
+same entity is not on both sides, then audit each feature for whether its value could be computed at scoring time.
+A 26-point drop is almost always a feature that encodes the outcome or a split that lets the model memorise entit‐
+ies. Red flag. Candidate immediately proposes a bigger model or more regularisation.
+</p><h3 id="a-taxonomy-of-leakage-75">A taxonomy of leakage</h3><p>
+Leakage is any information in training that will not be available, in that form, at prediction time. It always
+presents the same way: an offline metric that is suspiciously good, and often a single feature that dominates
+importance.
+Leak type Mechanism How it presents Prevention
+Target leakage Feature computed after or be‐
+cause of the label event
+One feature dominates; near-
+perfect metric
+For every feature ask: what
+timestamp is this available at
+Train-test con‐
+tamination
+Duplicate or near-duplicate rows
+across the split
+Test score tracks train score too
+closely
+Deduplicate by content hash before
+splitting
+Preprocessing
+leakage
+Scaler, imputer, encoder or se‐
+lector fit on all data
+Small but consistent optimism;
+worse with few rows
+Fit every transform inside the
+training fold
+Temporal leak‐
+age
+Random split of time-ordered
+data
+Offline good, online bad, degrad‐
+ing over time
+Forward chaining plus purge gap
+Group leakage Same entity on both sides of the
+split
+Score collapses on genuinely
+new entities
+Group-wise split at the entity level
+Identifier leak‐
+age
+An ID or hash correlates with the
+label by construction
+A meaningless column has high
+importance
+Drop raw IDs; verify any ID-derived
+feature
+Target leakage is the most embarrassing. A churn model with days_since_last_login computed as of extrac‐
+tion date rather than as of the prediction date; a hospital readmission model with discharge_disposition; a
+loan default model with collections_call_count. Each is causally downstream of the label. The test is a
+single question asked per feature: at scoring time in production, with only data timestamped before the
+prediction, could this value be computed? If the answer needs a &quot;well, mostly&quot;, it leaks.
+Identifier leakage is the sneakiest. If negatives were exported from one system and positives from another,
+record IDs are ordered by class; a model that reads row_id gets a free lunch. Sorting-order artefacts do the
+same thing. The tell is a feature with no semantic content sitting at the top of the importance list.
+The checklist to run before trusting any result: deduplicate on a content hash and count collisions across the
+split; confirm the split key matches the generalisation unit; confirm every transform is fit inside the fold; sort
+by time and re-evaluate; rank feature importances and justify the top five out loud; drop the single strongest
+feature and see whether the metric collapses to something plausible; and run the shuffled-label control
+described below.
+79</p></section><section id="page-80"><small>Page 80</small><p>Chapter 2. Machine Learning Fundamentals
+</p><h3 id="preprocessing-belongs-inside-the-fold-76">Preprocessing belongs inside the fold</h3><p>
+Fitting a scaler on the full dataset lets the validation fold&#x27;s mean and variance influence the training
+representation. The bias is small with 100,000 rows and large with 300, and it is enormous for supervised
+steps — univariate feature selection or target encoding fit on all data can manufacture signal from noise
+outright. Here is the difference in code.
+# WRONG: the scaler and the selector have seen every fold&#x27;s data.
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score, StratifiedKFold
+X_s= StandardScaler().fit_transform(X)
+X_s= SelectKBest(f_classif, k=20).fit_transform(X_s, y) print(cross_val_score(LogisticRegression(), X_s, y, cv=5).mean())
+# y leaks into selection
+# RIGHT: the pipeline refits every step on each training fold only.
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+pipe= Pipeline([
+(&quot;impute&quot;, SimpleImputer(strategy=&quot;median&quot;)),
+(&quot;scale&quot;, StandardScaler()),
+(&quot;select&quot;, SelectKBest(f_classif, k=20)),
+(&quot;clf&quot;, LogisticRegression(max_iter=1000, class_weight=&quot;balanced&quot;)),
+])
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=0)
+print(cross_val_score(pipe, X, y, cv=cv, scoring=&quot;roc_auc&quot;).mean())
+The pipeline is not a style preference; it is the abstraction that makes the leak structurally impossible. Any
+resampling step must live inside it too. The same discipline applies to PyTorch: compute normalisation
+statistics from the training split, store them with the checkpoint, and apply the stored values at inference.
+</p><h3 id="class-imbalance-is-a-problem-for-the-loss-not-the-data-77">Class imbalance is a problem for the loss, not the data</h3><p>
+Imbalance is not intrinsically pathological. A well-specified model trained on data with a 0.1 percent positive
+rate can be perfectly calibrated and useful. The problems are three: the average loss is dominated by the
+majority class so gradients barely move the decision boundary near the rare class; the default 0.5 threshold is
+meaningless when the base rate is 0.001; and with few positives the variance of any positive-class metric is
+large. Rank the interventions by how often they are the correct first move.
+1.
+2.
+3.
+Change the metric and the threshold. Precision-recall behaviour at the operating point, not accuracy.
+Then choose the threshold to hit the business constraint. This costs nothing, breaks nothing, and resolves
+most &quot;imbalance problems&quot; outright.
+Class weighting in the loss. Multiply each example&#x27;s loss by , typically and base rate . In PyTorch this is pos_weight in BCEWithLogitsLoss or weight in CrossEntropyLoss.
+Cheap, keeps every row, no synthetic data.
+Resampling. Undersample the majority when you have abundant negatives and want faster training; over‐
+sample or SMOTE the minority when positives are truly few. SMOTE interpolates between a minority point
+and one of its minority neighbours. It cannot create information, it produces off-manifold points in high
+dimensions, it is meaningless for one-hot categoricals, and in overlapping regions it interpolates across the
+boundary and manufactures label noise. Use it inside the fold, on training data only.
+for
+80</p></section><section id="page-81"><small>Page 81</small><p>Chapter 2. Machine Learning Fundamentals
+4.
+Anomaly-detection framing. When positives are in the tens, stop pretending it is supervised classification.
+Model the negative class density and score by unlikelihood, or use a one-class or reconstruction-error
+method, and keep the labelled positives for threshold selection and evaluation.
+The critical consequence, and a favourite probe: weighting and resampling shift the prior, so the model&#x27;s
+output probabilities are no longer calibrated. The derivation is short. Let the true base rate be and sup‐
+pose you keep positives with rate and negatives with rate . Class-conditional densities are untouched, so
+by Bayes the training odds are
+In logit space that is an additive constant, so the correction is a single intercept shift:
+Concretely, with and undersampling of negatives to reach a balanced training set, , so the model&#x27;s odds are inflated by a factor of 99 and you subtract and
+from
+every logit. Class weighting with requires exactly the same subtraction. Ranking metrics such as
+AUC are invariant to this shift; anything that consumes a probability — expected-value thresholds, calibration
+plots, downstream cost models — is not.
+import numpy as np
+def decalibrate_fix(logits: np.ndarray, r1: float, r0: float) -&gt; np.ndarray:
+return logits- np.log(r1 / r0)
+z = np.array([0.0, 2.0,
+-1.0]) p_bad= 1 / (1 + np.exp(-z)) p_ok= 1 / (1 + np.exp(-decalibrate_fix(z, 1.0, 1 / 99)))
+print(np.round(p_bad, 4), np.round(p_ok, 4)) # trained on a balanced resample
+# 0.500, 0.881, 0.269
+# 0.0101, 0.0695, 0.0037
+Interview probe. You undersampled negatives 100 to 1 and your model now predicts a 40 percent fraud rate. Is it
+broken? Strong answer. It is miscalibrated, not broken. Undersampling multiplies the odds by the sampling ratio,
+which is an additive shift of log 100 in logit space, so I subtract that constant, or refit a calibration map such as
+Platt scaling or isotonic regression on a holdout that preserves the true base rate. Ranking is unaffected, so AUC
+never revealed the problem. Red flag. Candidate says a 40 percent predicted rate means the model found a lot of
+fraud.
+</p><h3 id="distribution-shift-78">Distribution shift</h3><p>
+Write the joint as and ask which factor moved.
+Shift What moves Detection Response
+Covariate
+shift
+Input marginal changes, con‐
+ditional label distribution fixed
+Domain classifier separating recent in‐
+puts from training inputs; per-feature di‐
+vergence
+Importance weighting, retrain on re‐
+cent inputs, widen coverage
+Label shift Class prior changes, class-
+conditional inputs fixed
+Compare predicted positive rate against
+a labelled audit sample
+Intercept shift by the log prior ratio, or
+EM prior estimation
+Concept
+drift
+The conditional itself changes Metric decay on delayed labels; residuals
+trending with time
+Retrain on recent data, shorten the
+retraining cadence, sliding-window
+training
+81</p></section><section id="page-82"><small>Page 82</small><p>Chapter 2. Machine Learning Fundamentals
+The domain classifier is the practical detector: label training rows 0 and last week&#x27;s production rows 1, fit a
+gradient-boosted tree, and read its AUC. Near 0.5 means the input distributions are indistinguishable. Well
+above 0.5 means shift, and the feature importances name the culprit — often an upstream logging change
+rather than genuine drift. Label shift correction reuses the intercept-shift derivation above with replaced
+by the ratio of new to old class priors. Concept drift admits no reweighting fix, because the function you are
+approximating has changed; only fresh labels help.
+</p><h3 id="small-data-noisy-labels-and-three-sanity-checks-79">Small data, noisy labels, and three sanity checks</h3><p>
+With a few thousand rows, use repeated stratified k-fold and report the mean with its standard error, prefer
+regularised linear models and gradient-boosted trees over deep networks, and cut the hyperparameter grid,
+since selection bias scales with . With noisy labels, measure inter-annotator agreement first: if two
+annotators agree 85 percent of the time, no model reaches 95 percent accuracy against that label, and a model
+that appears to is fitting annotator identity or leaking.
+Three checks catch most disasters before they reach a review.
+•
+•
+•
+A baseline. Majority class, a single strong feature, or last week&#x27;s value. If your model does not clearly beat
+it, nothing else you report matters.
+A shuffled-label control. Permute , re-run the entire pipeline end to end, and confirm the metric col‐
+lapses to chance. If a shuffled-label run still scores well, the pipeline itself leaks — duplicates across folds,
+preprocessing outside the fold, or a selection step that saw all the labels.
+Look at the examples. Print the twenty highest-loss and twenty highest-confidence-correct rows. Highest-
+loss rows reveal label noise; highest-confidence rows reveal leakage, because the reason the model is
+certain is usually a feature it should never have seen.
+Interview probe. Your text classifier hits 0.99 F1 on a 4,000-row dataset. What do you do before telling anyone?
+Strong answer. Deduplicate on normalised text and check for near-duplicates across the split, run the shuffled-
+label control, inspect the highest-confidence predictions for a giveaway token such as a template phrase or a
+source marker, and check whether the split respects document or author grouping. At 0.99 on 4,000 rows my
+prior is a leak, not a breakthrough. Red flag. Candidate proposes hyperparameter tuning to reach 0.995.
+</p><h3 id="chapter-2-checklist-80">Chapter 2 checklist</h3><p>
+•
+•
+•
+•
+•
+•
+The test set is scored once; every extra look converts it into a validation set and inflates the winner by
+about one standard error times the square root of twice the log of the number of trials.
+Nested cross-validation estimates the pipeline including selection; use it on small data, skip it when a large
+time-ordered holdout exists.
+Split at the granularity you must generalise to: group-wise for shared entities, stratified for imbalance,
+forward-chained for time.
+Leave-one-out is nearly unbiased but high variance because the training sets overlap almost completely;
+prefer repeated 5- or 10-fold.
+Time-series folds need a purge gap at least as long as the label horizon plus the longest backward feature
+window, and the final test period must be the most recent slice.
+For every feature ask whether it could be computed at scoring time from data timestamped before the
+prediction; if not, it is target leakage.
+82</p></section><section id="page-83"><small>Page 83</small><p>•
+Chapter 2. Machine Learning Fundamentals
+Fit scalers, imputers, encoders and feature selectors inside the training fold only, enforced by a pipeline ob‐
+•
+•
+•
+•
+•
+ject.
+For imbalance, change the metric and threshold first, then class weights, then resampling, then an
+anomaly-detection framing.
+Resampling and class weighting multiply the odds by the sampling ratio; subtract the log of that ratio from
+the logits or recalibrate, since AUC will never reveal the problem.
+Covariate shift is reweightable, label shift is an intercept correction, concept drift needs fresh labels; detect
+the first with a domain classifier.
+Always run three checks: a baseline, a shuffled-label control, and a manual read of the highest-loss and
+highest-confidence examples.
+A suspiciously good offline number is a leak hypothesis until you have disproved it.
+83</p></section><footer><a href="../chapter-1-mathematics-for-machine-learning/">← Previous chapter</a><a href="../chapter-3-classical-machine-learning-algorithms/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>

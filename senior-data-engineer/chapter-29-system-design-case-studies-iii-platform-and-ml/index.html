@@ -1,0 +1,1989 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 29. System Design Case Studies III: Platform and ML</title><link rel="stylesheet" href="../../reader.css"><header><a href="../../index.html">Ayan Khan / Books</a><label>Palette <select><option value="paper">Paper</option><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="plum">Plum</option><option value="night">Night</option></select></label></header><main><a href="../">Senior Data Engineer · All chapters</a><h1>Chapter 29. System Design Case Studies III: Platform and ML</h1><a href="../../The-Senior-Data-Engineer-Interview-Guide.pdf#page=819">View original PDF layout</a><hr><div class="layout"><aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav><a href="#design-a-feature-store-for-60-machine-learning-teams-1128">Design a feature store for 60 machine-learning teams</a><a href="#requirements-and-clarifying-questions-1129">Requirements and clarifying questions</a><a href="#scale-estimate-1130">Scale estimate</a><a href="#high-level-design-1131">High-level design</a><a href="#data-model-and-contracts-1132">Data model and contracts</a><a href="#deep-dive-1133">Deep dive</a><a href="#failure-modes-and-operations-1134">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1135">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1136">What the interviewer is listening for</a><a href="#design-an-ml-training-data-platform-1137">Design an ML training-data platform</a><a href="#requirements-and-clarifying-questions-1138">Requirements and clarifying questions</a><a href="#scale-estimate-1139">Scale estimate</a><a href="#high-level-design-1140">High-level design</a><a href="#data-model-and-contracts-1141">Data model and contracts</a><a href="#deep-dive-1142">Deep dive</a><a href="#failure-modes-and-operations-1143">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1144">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1145">What the interviewer is listening for</a><a href="#design-1-a-subject-deletion-service-for-a-6-pb-lakehouse-1146">Design 1: A subject-deletion service for a 6 PB lakehouse</a><a href="#requirements-and-clarifying-questions-1147">Requirements and clarifying questions</a><a href="#scale-estimate-1148">Scale estimate</a><a href="#high-level-design-1149">High-level design</a><a href="#data-model-and-contracts-1150">Data model and contracts</a><a href="#deep-dive-1151">Deep dive</a><a href="#failure-modes-and-operations-1152">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1153">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1154">What the interviewer is listening for</a><a href="#design-2-a-lineage-and-catalog-service-for-a-20-000-table-estate-1155">Design 2: A lineage and catalog service for a 20,000-table estate</a><a href="#requirements-and-clarifying-questions-1156">Requirements and clarifying questions</a><a href="#scale-estimate-1157">Scale estimate</a><a href="#high-level-design-1158">High-level design</a><a href="#data-model-and-contracts-1159">Data model and contracts</a><a href="#deep-dive-1160">Deep dive</a><a href="#failure-modes-and-operations-1161">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1162">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1163">What the interviewer is listening for</a><a href="#design-an-a-b-experimentation-analytics-platform-1164">Design an A/B experimentation analytics platform</a><a href="#requirements-and-clarifying-questions-1165">Requirements and clarifying questions</a><a href="#scale-estimate-1166">Scale estimate</a><a href="#high-level-design-1167">High-level design</a><a href="#data-model-and-contracts-1168">Data model and contracts</a><a href="#deep-dive-1169">Deep dive</a><a href="#failure-modes-and-operations-1170">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1171">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1172">What the interviewer is listening for</a><a href="#design-1-the-data-pipeline-behind-an-enterprise-rag-assistant-1173">Design 1: The data pipeline behind an enterprise RAG assistant</a><a href="#requirements-and-clarifying-questions-1174">Requirements and clarifying questions</a><a href="#scale-estimate-1175">Scale estimate</a><a href="#high-level-design-1176">High-level design</a><a href="#data-model-and-contracts-1177">Data model and contracts</a><a href="#deep-dive-1178">Deep dive</a><a href="#failure-modes-and-operations-1179">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1180">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1181">What the interviewer is listening for</a><a href="#design-2-a-data-quality-and-observability-service-for-20-000-tables-1182">Design 2: A data quality and observability service for 20,000 tables</a><a href="#requirements-and-clarifying-questions-1183">Requirements and clarifying questions</a><a href="#scale-estimate-1184">Scale estimate</a><a href="#high-level-design-1185">High-level design</a><a href="#data-model-and-contracts-1186">Data model and contracts</a><a href="#deep-dive-1187">Deep dive</a><a href="#failure-modes-and-operations-1188">Failure modes and operations</a><a href="#trade-offs-and-alternatives-1189">Trade-offs and alternatives</a><a href="#what-the-interviewer-is-listening-for-1190">What the interviewer is listening for</a><a href="#chapter-29-checklist-1191">Chapter 29 checklist</a></nav></details></aside><article><section id="page-819"><small>Page 819</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Chapter 29. System Design Case Studies III:
+Platform and ML
+This chapter works through platform designs: systems whose users are other engineers inside your company
+rather than customers outside it. That changes the interview. A consumer-facing pipeline is graded on
+throughput, latency and correctness; a platform is graded on those plus adoption, self-service, migration and
+the blast radius of a bad tenant. Interviewers use these questions to find out whether you have run something
+that other teams depend on, because the failure modes are political as much as technical. Each design follows
+the same eight-part structure so you can rehearse the shape and then vary the content.
+</p><h3 id="design-a-feature-store-for-60-machine-learning-teams-1128">Design a feature store for 60 machine-learning teams</h3><p>
+The brief: a company with roughly 60 ML teams wants one feature platform. An offline store feeds training.
+An online store serves inference with a 10 ms p99 read. Training data must be point-in-time correct.
+</p><h3 id="requirements-and-clarifying-questions-1129">Requirements and clarifying questions</h3><p>
+Functional requirements. Engineers define a feature once, in code, and get it in both stores. They fetch a
+named set of features for one entity at inference time. They build a training set by joining labels to features as
+of the label timestamp. They backfill a new feature over history. They discover, version and deprecate features
+across teams.
+Non-functional requirements. Online read p99 under 10 ms at the gateway for a multi-feature request;
+freshness contracts per feature ranging from 24 hours to a few seconds; offline correctness guaranteed by
+construction, not by convention; and no tenant able to degrade another.
+The questions I would ask:
+•
+•
+•
+•
+•
+•
+•
+What is the peak inference QPS across all teams, and how many distinct features does a typical model
+request in one call? This decides whether the online store is a key-value cache or a real database.
+Is 10 ms measured at the feature gateway or end to end from the model server? The difference is a
+network hop and 2-3 ms of budget.
+What is the entity cardinality, and how many entity types? One hot entity like user_id is a different sizing
+problem from forty entity types.
+Which teams already have features in production, and what are they using today? Migration, not
+greenfield, is the real work.
+Is there a regulatory requirement to explain which feature values produced a given prediction? That forces
+a served-feature log, which is expensive but also solves skew detection.
+Who owns a feature when the defining team reorganises? This is the governance question in disguise.
+Do any features need request-time inputs, such as the current basket contents? That determines whether
+on-demand transformations are in scope for v1.
+Assumptions I would then state: peak 84,000 inferences/sec across the fleet; a model requests on average 3.4
+feature views, about 40 scalar features; primary entity user_id with roughly 410M lifetime and 47M thirty-
+day-active; 384 feature views at steady state, of which 216 are online-enabled; one cloud region for serving
+with cross-region async replication for disaster recovery.
+819</p></section><section id="page-820"><small>Page 820</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="scale-estimate-1130">Scale estimate</h3><p>
+Ingestion. Source events average 148,000/sec. 148,000 x 86,400 = 1.28e10 events/day. At 265 bytes per
+event in Avro, that is 3.39 TB/day raw; landed in Iceberg with zstd at roughly 4.6:1, about 737 GB/day.
+Materialised feature values. Roughly 6.1e9 feature rows change per day across all views, at about 340 bytes
+uncompressed per row, so 2.07 TB/day; columnar with zstd at about 5.2:1 gives 398 GB/day in the offline
+store.
+Served-feature log. Average 31,000 inferences/sec, so 2.68e9 vectors/day. Sampling 4% gives 107M vectors/
+day at about 1.6 KB, 171 GB/day raw, roughly 38 GB/day compressed.
+Total landing: 737 + 398 + 38 = about 1.17 TB/day, so 427 TB/year, plus roughly 90 TB/year of pinned
+training sets teams materialise for reproducibility. Call it 517 TB/year.
+Online store. 216 online views x an average of 47M live entities per view is not the right arithmetic, because
+most views cover a slice; measured differently, the live working set is about 1.0e10 feature-view rows at 340
+bytes, so 3.45 TB logical. With RF=3 and 30% headroom, 13.5 TB on NVMe.
+Peak-to-average. Reads: 84,000 peak against 31,000 average, 2.7:1. Ingest: 640,000/sec during a product drop
+against 148,000 average, 4.3:1. Size the streaming tier for the ingest peak; size the online store for the read
+peak plus a materialisation write burst landing at the same time.
+Cost order of magnitude, monthly: online store 18 NVMe nodes at roughly $9,000; Flink for streaming
+features about 240 vCPU at roughly $7,500; Spark batch materialisation about 8,400 vCPU-hours/day on spot
+at roughly $4,900; serving gateway 45 pods at roughly $5,600; object storage averaging roughly $5,600 in
+year one at $0.021/GB-month; registry, metadata database and observability roughly $1,200. Total near
+$34,000/month, so low single-digit hundreds of thousands of dollars a year. Say this out loud in the interview:
+the infrastructure is cheap compared with 60 teams each rebuilding the same pipeline, and that ratio is the
+entire business case.
+820</p></section><section id="page-821"><small>Page 821</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="high-level-design-1131">High-level design</h3><p>
+Source events on Kafka Feature registry from
+Git
+Raw and curated Iceberg
+tables
+Flink streaming
+transforms Spark batch transforms
+Online store on NVMe
+wide-column
+Feature serving gateway
+on gRPC
+Model servers for 60
+teams Served feature log topic
+Offline feature tables
+on Iceberg
+Training set builder
+with as-of join
+Figure 29.1 — High-level design
+The write path: a merge to main in the feature repo publishes an immutable definition to the registry; the
+planner compiles it into a Flink job, a Spark job, or both; each materialisation run writes the same rows to the
+offline table and to the online store, tagged with the definition hash it was produced by. The read path: a
+model server sends one gRPC request naming a feature service and an entity key; the gateway resolves the
+service to a set of online keys, issues a batched multi-key get, applies any on-demand transformation, returns
+the vector, and asynchronously samples it into the served-feature log. The training path: a user supplies a
+spine of entity keys and label timestamps; the builder resolves each requested feature to its offline table and
+performs an as-of join.
+</p><h3 id="data-model-and-contracts-1132">Data model and contracts</h3><p>
+The registry is the contract. Three objects: an entity (a join key and its type), a feature view (a transforma‐
+tion, a source, an entity, a schema, a freshness tier and a TTL), and a feature service (the exact list of feature
+references a model consumes, which is what a model version pins).
+821</p></section><section id="page-822"><small>Page 822</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+from datetime import timedelta
+from featurestore import BatchSource, Entity, Feature, FeatureView, Float32, Int32
+user = Entity(name=&quot;user_id&quot;, join_key=&quot;user_id&quot;, value_type=&quot;STRING&quot;)
+user_txn_velocity= FeatureView(
+name=&quot;user_txn_velocity&quot;,
+version=2,
+owner=&quot;risk-platform@example.com&quot;,
+entities=[user],
+ttl=timedelta(days=3),
+freshness_tier=&quot;streaming&quot;, source=BatchSource(
+table=&quot;lakehouse.payments.transactions&quot;,
+timestamp_field=&quot;authorized_at&quot;, stream_topic=&quot;payments.transactions.v3&quot;,
+# emits a materialisation SLO of 30 s
+# event time, never ingestion time
+),
+schema=[
+Feature(&quot;txn_count_1h&quot;, Int32),
+Feature(&quot;txn_amount_sum_1h&quot;, Float32),
+Feature(&quot;distinct_merchants_24h&quot;, Int32),
+],
+transformation=&quot;&quot;&quot;
+SELECT user_id,
+authorized_at AS event_timestamp,
+COUNT(*) OVER w1h AS txn_count_1h,
+SUM(amount_usd) OVER w1h AS txn_amount_sum_1h,
+APPROX_COUNT_DISTINCT(merchant_id) OVER w24h AS distinct_merchants_24h
+FROM transactions
+WINDOW w1h AS (PARTITION BY user_id ORDER BY authorized_at RANGE BETWEEN INTERVAL 1 HOUR
+PRECEDING AND CURRENT ROW),
+w24h AS (PARTITION BY user_id ORDER BY authorized_at RANGE BETWEEN INTERVAL 24 HOURS
+PRECEDING AND CURRENT ROW)
+&quot;&quot;&quot;,
+)
+Offline grain: one row per (entity_key, event_timestamp), append-only, never updated in place. Physical
+layout in Iceberg: partition by days(event_timestamp) with bucket(64, user_id) as a secondary partition
+field, sorted within files by (user_id, event_timestamp) so the as-of join is a merge, not a shuffle-heavy
+range join. Every row carries created_timestamp (when the value became computable) alongside
+event_timestamp (when the fact happened); the difference is the materialisation lag, and it is what makes
+leakage auditable.
+Online grain: one row per (entity_type, entity_id) per serving group, holding the current value only,
+with the value packed as a protobuf blob plus a computed_at field and the definition hash.
+</p><h3 id="deep-dive-1133">Deep dive</h3><p>
+Definitions as versioned code, and the registry. Features live in a Git repo, one directory per team, reviewed
+like any other code. CI validates the schema, runs the transformation against a sample, and computes a
+definition hash over the normalised SQL, the source table, the entity and the window. The registry stores
+definitions keyed by that hash and is append-only: you never mutate a published definition, you publish a new
+one. Two consequences that interviewers look for. First, a training set can record the exact hashes it was built
+from, so a model is reproducible. Second, the online value and the offline value can be compared by hash,
+which is how you prove they came from the same logic.
+One transformation, two stores. This is where feature stores die. The naive shape is a Spark job for training
+data and a hand-written Flink or service-side implementation for serving, and within a quarter they disagree
+on how nulls are handled or what timezone the day boundary uses. The fix is that the transformation is a
+822</p></section><section id="page-823"><small>Page 823</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+single artefact and the planner compiles it: for a batch tier, into a Spark job; for a streaming tier, into a Flink
+job over the same logical SQL. Where the engines cannot be unified, keep the boundary narrow and test it.
+The strongest control is a continuous shadow job that recomputes the last hour of streaming features in batch
+and asserts equality on a sample; a mismatch rate above roughly 0.1% pages the platform team, not the ten‐
+ant.
+Interview probe. Your streaming feature and your batch backfill for the same feature view disagree by 2%. Why,
+and how would you find out? Strong answer. Almost always late and out-of-order data. The Flink job used a wa‐
+termark with a bounded delay of 60 seconds and dropped events that arrived later; the batch backfill reads the full
+partition and sees everything. Detect it by exporting numLateRecordsDropped per operator and joining it to the
+mismatch rate by hour; the correlation is immediate. Fix by choosing which one is canonical: either allow lateness
+in the stream and accept updates, or make the batch job apply the same 60-second cutoff so training reflects
+what serving actually sees. The second is usually right, because training on data that serving cannot observe is
+leakage. Red flag. Candidate says &quot;we would reconcile nightly&quot; without naming a mechanism, or treats 2% as
+acceptable noise.
+Point-in-time correctness. The rule: a training row labelled at time T may only contain feature values that
+were computable strictly before T. The bug it prevents, concretely. A fraud model has label rows for card
+authorisations. Feature distinct_merchants_24h is materialised daily at 00:10 UTC. A naive join picks, for a
+label at 2026-03-14 09:41:12, the latest available feature row, which is the one written at 2026-03-15 00:10
+covering all of 14 March. That row already counts the burst of merchants the fraudster hit at 09:55, ten
+minutes after the label. The feature has partially memorised the label. Offline AUC comes out at 0.97;
+production AUC is 0.71 and nobody can explain it.
+The correct join takes, for each label, the newest feature row whose event_timestamp &lt;= label_timestamp
+and whose created_timestamp &lt;= label_timestamp, and rejects it entirely if it is older than the view&#x27;s TTL.
+WITH spine AS (
+SELECT auth_id, user_id, authorized_at AS label_timestamp, is_fraud
+FROM lakehouse.risk.fraud_labels
+WHERE authorized_at &gt;= TIMESTAMP &#x27;2024-01-01 00:00:00&#x27;
+),
+joined AS (
+SELECT s.auth_id, s.user_id, s.label_timestamp, s.is_fraud,
+f.txn_count_1h, f.distinct_merchants_24h, f.event_timestamp,
+ROW_NUMBER() OVER (
+PARTITION BY s.auth_id
+ORDER BY f.event_timestamp DESC
+) AS rn
+FROM spine s
+JOIN feature_store.risk.user_txn_velocity_v2 f
+ON f.user_id= s.user_id
+AND f.event_timestamp &lt;= s.label_timestamp
+AND f.created_timestamp &lt;= s.label_timestamp
+AND f.event_timestamp &gt; s.label_timestamp- INTERVAL &#x27;3&#x27; DAY -- the view TTL
+)
+SELECT * EXCEPT (rn) FROM joined WHERE rn = 1
+At scale that inequality join is the expensive part. Three things make it tractable. Prune the feature table to the
+spine&#x27;s time range plus the TTL before joining, using the Iceberg partition predicate. Bucket both sides on the
+join key so the join is per-bucket and local. Then, instead of ROW_NUMBER over a Cartesian-ish product, union
+the spine and the feature rows into one stream with a source flag, sort by (user_id, timestamp, flag) in‐
+side each bucket, and forward-fill the last feature value onto each spine row with LAST_VALUE(...) IGNORE
+NULLS OVER (PARTITION BY user_id ORDER BY timestamp ROWS BETWEEN UNBOUNDED PRECEDING AND
+CURRENT ROW). That is one sort per bucket, linear in the union size, and it is what production as-of joins
+823</p></section><section id="page-824"><small>Page 824</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+actually do. With 40 features from 8 views you run 8 such passes and join the results on the spine key, which is
+a plain equi-join.
+Freshness tiers. Three tiers, declared per view: batch (materialised on a schedule, SLO measured in hours),
+streaming (Flink, SLO in tens of seconds), and request-time (computed in the gateway from request payload
+plus fetched features, SLO in microseconds). A single feature service mixes them freely, and this is normal: a
+ranking model uses a batch embedding of the user refreshed nightly, a streaming count of clicks in the last five
+minutes, and a request-time ratio of the current basket value to the batch-computed average order value. The
+rule that keeps it correct is that a request-time transformation is also a registered definition, so the training
+pipeline applies the identical function to the historical inputs rather than someone reimplementing it in the
+notebook.
+The online store and the single round trip. 10 ms p99 at the gateway means roughly 4 ms of store budget
+after serialisation, gateway overhead and the model server hop. The key design is what buys it. Do not store
+one row per feature. Store one row per (entity_id, serving_group) where a serving group is a set of fea‐
+ture views a feature service consumes together, value-packed as protobuf. A request for 40 features across 3.4
+views becomes 1-2 keyed gets, not 40. Co-locate the groups for one entity on the same shard by making the
+partition key entity_id and the clustering key the group name, so a single-partition read returns everything
+for that entity in one round trip. The store itself is a wide-column NVMe database with local reads and RF=3
+at consistency ONE for reads: features are idempotent overwrites of a current value, so eventual consistency
+across replicas costs you at most one materialisation cycle of staleness, which is already inside the freshness
+contract.
+Interview probe. How do you keep a 10 ms p99 when one team&#x27;s model requests 300 features? Strong answer.
+Bound it at admission. The registry rejects a feature service above a configured budget of keyed gets and total
+payload bytes, and the gateway enforces per-tenant concurrency limits so a fan-out request cannot consume the
+whole connection pool. For a genuinely large vector, pack it into a single serving group so it stays one partition
+read, and accept a larger value blob rather than more round trips. Also measure the right thing: p99 per feature
+service, not a global p99 that hides one bad tenant. Red flag. Candidate reaches for &quot;add a cache in front&quot;
+without noticing the store is already the cache and that the miss path is the problem.
+Backfilling two years. A newly defined feature is useless until it has history, because models train on history.
+The backfill runs the same compiled transformation in batch mode over the raw event tables, chunked by
+month and run oldest-first so that partial history is already usable. Three traps. Stateful windows must be
+seeded: a 24-hour window at the start of a chunk needs the preceding day&#x27;s events, so each chunk reads one
+TTL of overlap and discards the warm-up output. Source schemas drift over two years, so the backfill must
+apply the historical schema mapping rather than assuming today&#x27;s columns exist in 2024. And the backfill
+must write only to the offline store; the online store gets only the final chunk, because loading two-year-old
+values into serving is both pointless and a write storm. Budget it: 24 monthly chunks, each a few thousand
+vCPU-hours on spot, run at a bounded parallelism of two or three chunks so the backfill cannot starve daily
+materialisation. Register the backfill as a job whose output rows carry created_timestamp equal to the time
+the value would have been computable, not the time the backfill ran, or every point-in-time join against
+backfilled history silently breaks.
+Versioning and deprecation. Additive changes (a new feature column in a view) do not bump the version.
+Any change to the meaning of an existing value does: a new window length, a different null handling, a source
+table swap. user_txn_velocity_v1 and v2 then coexist as separate tables and separate online serving groups.
+Deprecation is driven by telemetry, not by asking nicely: the gateway records feature-service reads by model
+version, so the registry can answer &quot;which production models still read v1&quot;. The workflow is mark deprecated,
+notify owners with the actual list of dependent models, freeze new adopters at CI time, and only delete when
+824</p></section><section id="page-825"><small>Page 825</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+the read count has been zero for a defined window such as 30 days. Keep the offline table longer than the
+online group; a model retrained six months from now may need the old history.
+Training and serving skew. Sample served vectors into a Kafka topic, land them in Iceberg, and run two
+comparisons daily. First, distributional: per feature, compare the served distribution against the distribution in
+the most recent training set using population stability index, alerting above roughly 0.2 and paging above 0.3.
+Second, and more valuable, exact replay: take a sample of served vectors, rebuild the same features through
+the offline point-in-time path for the same entity and timestamp, and count exact mismatches. Distributional
+drift tells you the world changed; replay mismatch tells you your platform is wrong. Also alert on the boring
+signals, which catch more incidents than PSI does: null rate per feature, and now() - computed_at at read
+time exposed as a per-view freshness histogram.
+Interview probe. A model&#x27;s online precision drops overnight but the offline evaluation is unchanged. Where do
+you look first? Strong answer. Feature freshness and null rate at serving, before anything about the model. The
+common cause is a materialisation job that failed or ran late, so the online store is serving values from 30 hours
+ago while the TTL check is either absent or fails open, and the model receives stale or default-imputed inputs.
+Confirm with the freshness histogram per feature view and the served-feature log for that model&#x27;s traffic. Recover
+by rerunning materialisation for the affected views and, if the feature is critical, having the gateway return an
+explicit staleness flag so the model server can fall back to a simpler model rather than scoring on defaults. Red
+flag. Candidate starts retraining the model.
+Governance across 60 teams. The namespace is project.feature_view.version, and a project maps to a
+team with an owning group in the identity system. Entities are the shared surface and therefore centrally
+reviewed: if every team invents its own user_id semantics, nothing joins. Enforce four things in CI and in the
+registry: a required owner and on-call rotation per view, a required description and freshness tier, a per-project
+quota on online storage bytes and materialisation vCPU-hours with cost showback, and a promotion gate so
+nothing reaches the online store without a load test against the serving budget. Discovery matters as much as
+control; a searchable catalogue showing each view&#x27;s owner, freshness, cost, and the models consuming it is
+what stops team 47 from building the ninth version of &quot;user seven-day spend&quot;.
+</p><h3 id="failure-modes-and-operations-1134">Failure modes and operations</h3><p>
+Failure Detection Recovery
+Batch materialisation
+late or failed
+Freshness histogram per view breaches
+SLO; job SLA miss in the scheduler
+Rerun the view for the missed window; gateway flags
+staleness so consumers can degrade
+Streaming job re‐
+starts with state loss
+Checkpoint age metric; sudden drop in
+feature magnitude
+Restore from the last checkpoint; if unrecoverable, replay from
+Kafka with a bounded window and let batch shadow reconcile
+Online store hot par‐
+tition
+Per-shard p99 divergence; one shard at
+high CPU
+Salt the key for the offending entity, or move that serving
+group to its own keyspace
+Definition and mater‐
+ialisation drift
+Definition hash on served rows differs
+from the registry head
+Block reads on the stale hash; rerun materialisation
+Bad backfill over‐
+writes good history
+Iceberg snapshot diff and row-count
+guard in the backfill job
+Roll back to the pre-backfill snapshot with ROLLBACK TO SNAP‐
+SHOT and rerun
+Tenant fan-out satur‐
+ates the gateway
+Per-tenant QPS and concurrency met‐
+rics
+Shed that tenant&#x27;s load at the limiter; the budget check should
+have caught it at registration
+The backfill story doubles as the recovery story: because offline tables are append-only on Iceberg with
+snapshot history, any correctness incident is fixed by rolling back to a snapshot and replaying the compiled
+825</p></section><section id="page-826"><small>Page 826</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+transformation over the affected partitions, then re-materialising the current values into the online store from
+the offline table&#x27;s latest rows per key.
+</p><h3 id="trade-offs-and-alternatives-1135">Trade-offs and alternatives</h3><p>
+Option rejected Why What would flip it
+Buy a managed feature store
+rather than build
+60 teams with existing pipelines need custom mi‐
+gration paths and cost attribution the vendor does
+not model
+Fewer than about 10 teams, or no plat‐
+form team to run it: then buy, always
+In-memory key-value store for
+online serving
+13.5 TB of working set in RAM is roughly an order
+of magnitude more expensive than NVMe for a 4 ms
+budget
+Working set under a terabyte or a sub-1
+ms p99 requirement
+Managed serverless key-
+value store
+Per-request pricing at 84,000 QPS with multi-key
+gets becomes the largest single line item
+Traffic is spiky and low average, or the
+team has no database operators
+One row per feature in the
+online store
+Turns a 40-feature read into 40 gets and destroys
+the latency budget
+Features are read in wildly different com‐
+binations per request and payloads are
+large
+Precomputed daily training
+snapshots instead of as-of
+joins
+Cheap and fast, but hard-codes one label cadence
+and leaks whenever a label lands mid-day
+Labels genuinely arrive once a day at a
+fixed boundary, as in some credit-risk
+settings
+Let each team define its own
+entities
+Zero coordination cost up front Never: this is the failure that makes the
+platform a file server with extra steps
+Streaming for every feature Flink state and operational cost for features nobody
+needs fresh
+Cost of the batch tier exceeds the
+streaming tier, which happens only at low
+cardinality
+</p><h3 id="what-the-interviewer-is-listening-for-1136">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you say &quot;one transformation definition, two execution targets&quot; before they ask, and that you name the
+shadow-comparison job that proves the two agree.
+That point-in-time correctness is explained with a leakage example and a created_timestamp, not just the
+phrase &quot;as-of join&quot;.
+That the 10 ms number drives a specific key design, and that you can state the round-trip budget break‐
+down.
+That backfill, versioning and deprecation are treated as first-class features of the platform, because in a
+multi-tenant system those are most of the operational load.
+That governance appears as enforceable mechanisms in CI and the registry, not as a wiki page of conven‐
+tions.
+</p><h3 id="design-an-ml-training-data-platform-1137">Design an ML training-data platform</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1138">Requirements and clarifying questions</h3><p>
+The ask: one platform that produces reproducible, versioned, labelled datasets for roughly 200 production
+models, built from raw event streams, transactional CDC, and human labelling, where the largest datasets are
+tens of terabytes.
+826</p></section><section id="page-827"><small>Page 827</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Functional requirements. A team declares a dataset as code (entities, feature columns, label definition, time
+range, sampling, splits). The platform materializes it, assigns an immutable version, and hands training jobs a
+path plus a manifest. Datasets refresh on a schedule and on demand. Any past version can be re-materialized
+bit-for-bit or, failing that, proved identical to what was used. Labels come from three sources: deterministic
+outcome events, delayed outcome events, and a human labelling queue.
+Non-functional. Daily refresh of the top twelve datasets inside a six-hour window. Ad-hoc dataset build for a
+new experiment in under ninety minutes for a 200 GB dataset. Read throughput high enough to keep a 64-
+GPU job fed, which in practice means multiple GB/s of sustained sequential object-storage reads. Full audit
+trail from a deployed model to the rows it saw. PII handled under purpose-binding, not just table ACLs.
+The questions I would ask, and the assumptions I would then state out loud:
+•
+•
+•
+•
+•
+•
+•
+What is the longest label maturation horizon across the 200 models? Assume 120 days, driven by card
+chargebacks; most models are under 14 days.
+Do labels ever get revised after first observation? Assume yes: chargebacks are reversed, human labels are
+re-adjudicated. This forces a bitemporal label store.
+Are features shared across models, and is there a feature store with historical values? Assume yes, and
+assume it exposes point-in-time-correct snapshots. This design consumes it and does not rebuild it.
+What is the regulatory posture? Assume at least one model is in scope for a regime that requires answering
+&quot;was this subject&#x27;s data used to train the model that made this decision&quot; within days.
+Do models train on raw payloads such as images or documents, or only on tabular features? Assume 90
+percent tabular, 10 percent tabular plus blob pointers.
+What is the acceptable staleness of the training set relative to production? Assume the recency cut is a per-
+dataset parameter, defaulting to the label horizon.
+Who owns dataset definitions, and can the platform break them? Assume dataset specs are owned by ML
+teams, reviewed in git, and that the platform guarantees old versions stay readable for 13 months.
+</p><h3 id="scale-estimate-1139">Scale estimate</h3><p>
+Ingest. 26 billion events per day across clickstream, app telemetry, and payment authorizations. 26e9 / 86,400
+= 301,000 events/sec average. Diurnal peak is 3.2x average, so about 963,000 events/sec, and the weekly
+promotional spike adds another 1.4x on top, call it 1.35 million/sec design point. At 900 bytes per event on
+the wire, that is 26e9 x 900 = 23.4 TB/day landed raw. Curated Iceberg tables in Parquet with Zstd compress
+roughly 5:1 against the wire format, giving 4.7 TB/day, or 4.7 x 365 = 1.7 PB/year of curated history. Raw
+bronze is kept 30 days: 23.4 x 30 = 702 TB standing.
+Datasets. The flagship risk-ranking dataset covers 90 days of decisions at 100 million scoreable decisions per
+day = 9e9 candidate rows, 380 feature columns, about 2.4 KB per row after encoding and compression, so
+9e9 x 2.4 KB = 21.6 TB materialized. That is the &quot;tens of terabytes&quot; case. The other 199 split roughly as 11
+more large datasets averaging 8 TB, 60 medium at 200 GB, and 128 small at 20 GB: 21.6 + 88 + 12 + 2.6 =
+about 124 TB per full generation of everything. Retaining six versions of the large ones and three of the rest
+gives roughly 6 x 110 + 3 x 15 = 705 TB standing, call it 0.8 PB with indexes and manifests.
+Cost order of magnitude. Storage at $0.021/GB-month on infrequent-access object storage: 800,000 GB x
+0.021 = about $17,000/month. Compute for the point-in-time join is shuffle-bound; assume 8 MB/s per core
+sustained for a wide ASOF join with a 3x read amplification over the output, so the flagship dataset processes
+21.6 TB x 3 = 65 TB, and 65e12 / 8e6 = 8.1e6 core-seconds = about 2,250 core-hours per full build. Twelve
+large datasets is 27,000 core-hours, roughly $950 at $0.035 spot core-hour. Daily incremental builds touch
+about a ninetieth of the window plus label revisions, so budget 5 percent of a full build per day across the
+827</p></section><section id="page-828"><small>Page 828</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+fleet. Rolled up with the medium and small tier, compute lands near $30,000-45,000/month, and the whole
+platform is low seven figures a year, dominated by egress-free compute rather than storage.
+The peak-to-average ratio that actually hurts is not the event stream. It is the definition change: one upstream
+semantic change can trigger a rebuild of 140 datasets in a week, which is 40x a normal day&#x27;s compute
+compressed into a few days.
+</p><h3 id="high-level-design-1140">High-level design</h3><p>
+Event streams on Kafka
+OLTP change data capture
+Bronze Iceberg tables
+Silver entity and
+decision tables
+Human labelling queue
+Delayed outcome events
+Feature snapshots with
+valid
+from and
+_
+available
+at
+_
+Bitemporal label store
+Dataset builder
+Write once Parquet
+shards
+Manifest and version
+registry
+Training jobs
+Model registry pinning
+dataset version
+Figure 29.2 — High-level design
+The data path. Events land in bronze Iceberg tables partitioned by hour, deduplicated on producer event id.
+Silver builds the decision spine: one row per scoreable moment, with the entity keys and the exact de‐
+cision_ts at which the model ran or would have run. That spine is the backbone of every dataset, because it
+is the only place that records what the model could have known and when. Feature values arrive from the
+828</p></section><section id="page-829"><small>Page 829</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+feature store as an SCD2-shaped history with both valid_from and available_at. Labels arrive independ‐
+ently and asynchronously into the label store. The dataset builder takes a spec, resolves it to concrete input
+snapshots, performs the point-in-time join, applies sampling and splitting, writes immutable Parquet shards,
+and registers a manifest. Training jobs never reference a path directly; they reference a dataset version, and
+the registry resolves it.
+</p><h3 id="data-model-and-contracts-1141">Data model and contracts</h3><p>
+The decision spine, grain one row per model-scoreable event:
+CREATE TABLE silver.payment_decision (
+decision_id STRING NOT NULL, -- deterministic hash of auth_id
+user_id BIGINT NOT NULL,
+merchant_id BIGINT NOT NULL,
+decision_ts TIMESTAMP NOT NULL, -- when the model ran or would run
+amount_minor BIGINT NOT NULL,
+ingest_ts TIMESTAMP NOT NULL
+) USING iceberg
+PARTITIONED BY (days(decision_ts), bucket(64, user_id));
+The label store is bitemporal, grain one row per label observation, never updated in place:
+CREATE TABLE labels.payment_fraud (
+decision_id STRING NOT NULL,
+label_value TINYINT NOT NULL, -- 1 fraud, 0 legitimate
+label_source STRING NOT NULL, -- &#x27;chargeback&#x27; | &#x27;analyst&#x27; | &#x27;issuer_feed&#x27;
+event_ts TIMESTAMP NOT NULL, -- when the outcome occurred
+observed_at TIMESTAMP NOT NULL, -- when we learned it
+revision_of STRING, -- prior observation superseded
+annotator_id STRING, confidence DOUBLE
+) USING iceberg
+PARTITIONED BY (days(observed_at));
+Partitioning by observed_at rather than event_ts is deliberate: every incremental build reads &quot;labels learned
+since my last run&quot;, which is a partition prune, and every reproducible build reads &quot;labels known as of cut&quot;,
+which is a partition filter. Feature snapshots carry entity_key, feature_group, valid_from, valid_to,
+available_at, payload STRUCT, partitioned by day of valid_from and bucketed on entity key so the join is a
+bucketed sort-merge with no shuffle on the feature side.
+The dataset spec is the contract:
+dataset: payment_fraud_ranker
+grain: decision_id
+spine: silver.payment_decision
+label:
+table: labels.payment_fraud
+horizon_days: 120 # maturation window
+default_when_absent: 0 # only legal for matured rows
+features:
+- user_velocity_v7
+- merchant_risk_v3
+window: {start: &quot;2026-03-01&quot;, end_rule: &quot;matured_only&quot;}
+sampling: {negatives: {rate: 0.025, strata: [decision_date, region]}}
+splits: {method: temporal_grouped, group_key: user_id, embargo_days: 120}
+829</p></section><section id="page-830"><small>Page 830</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="deep-dive-1142">Deep dive</h3><p>
+Versioning and why &quot;the query that produced it&quot; is not reproducibility. Candidates reach for storing the
+SQL. It is insufficient for four independent reasons: upstream tables mutate under you through late-arriving
+rows, restatements, and deletion requests; the label store legitimately changes as outcomes mature; library
+and UDF versions change tokenization or hashing behaviour; and the query itself may be non-deterministic
+through current_date, unseeded sampling, or row_number over ties. Reproducibility is the tuple of the
+snapshot IDs of every input table, the git SHA of the transform plus a lockfile hash of the runtime, the resolved
+parameter set including seeds and the as_of cut, and the output snapshot. Content-hash that tuple and you
+have the dataset version id.
+from dataclasses import dataclass, asdict
+import hashlib, json
+@dataclass(frozen=True, slots=True)
+class DatasetManifest:
+dataset: str
+input_snapshots: dict[str, int] code_sha: str
+runtime_lock_sha256: str
+params: dict[str, str | int] row_count: int
+output_location: str
+# iceberg table -&gt; snapshot_id
+# includes as_of_cut and sampling_seed
+def version_id(self) -&gt; str:
+body= {k: v for k, v in asdict(self).items()
+if k not in (&quot;row_count&quot;, &quot;output_location&quot;)}
+payload= json.dumps(body, sort_keys=True, separators=(&quot;,&quot;, &quot;:&quot;))
+return &quot;dsv_&quot; + hashlib.sha256(payload.encode()).hexdigest()[:20]
+Output is write-once under s3://tds/&lt;dataset&gt;/&lt;version_id&gt;/ and tagged as an Iceberg branch so reten‐
+tion and time travel apply. Deletion requests are honoured through a tombstone overlay evaluated at read
+time, so an erasure never rewrites a version and never silently changes what a pinned model would re-read.
+Interview probe. Two runs of the same dataset spec, same day, produce different row counts. Where do you look
+first? Strong answer. Diff the manifests. Almost always it is an input snapshot id that advanced between the runs,
+most often the label table absorbing late chargebacks, or a spine partition backfilled by a replay. If snapshots
+match, suspect non-determinism in the job: unseeded sampling, current_timestamp in a predicate, or a broad‐
+cast-vs-sort-merge plan change producing different tie-breaks in a dedup. Red flag. Candidate says &quot;add ORDER
+BY so it is deterministic&quot;. Ordering the output does not make row membership deterministic and costs a full sort.
+Late labels and how the horizon defines the dataset. A chargeback can be filed 120 days after the authoriz‐
+ation. A churn label is only knowable 30 days after the last session. A delivery outcome settles in 3 to 14 days.
+If you build a dataset with a recency cut of yesterday and fill absent labels with zero, every slow positive
+becomes a false negative, and they are not random: the slowest-to-surface frauds are the sophisticated ones.
+The model learns to under-predict exactly the segment you care about, and offline metrics look fine because
+the test set is censored the same way.
+The rule: a row is eligible only when its label window has closed, decision_ts &lt;= as_of_cut - horizon.
+That costs 120 days of recency on the fraud model, which is real, so the practical answer is a two-track
+dataset. The matured track trains the model. A fresh track, built with a short proxy label such as issuer decline
+or analyst queue disposition, is used only for drift monitoring and for a recency-weighted fine-tune whose loss
+is downweighted to reflect label noise. State the split explicitly; interviewers want to hear that you did not
+silently mix them.
+830</p></section><section id="page-831"><small>Page 831</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Negative sampling and imbalance. Positive rate is about 0.12 percent, so 9e9 rows carry roughly 11 million
+positives. Keep every positive, sample negatives at 2.5 percent stratified by decision date and region so the
+temporal and geographic mix is preserved. The sample decision must be deterministic and stable:
+pmod(xxhash64(decision_id, sampling_seed), 1000) &lt; 25, not a random number generator, so re-materi‐
+alization selects the same rows and so a row&#x27;s membership does not flip between versions. Carry a
+sample_weight column of 40.0 on negatives and 1.0 on positives, and record the sampling rate in the
+manifest so downstream calibration can subtract ln(0.025) from the logit intercept. Post-sampling the dataset
+is 9e9 x 0.025 + 11e6 = about 236 million rows, which is what makes a 21.6 TB spine tractable to train on re‐
+peatedly.
+The point-in-time join, worked. A transaction at 2026-03-04T10:15Z is charged back on 2026-04-20. The
+feature user_chargeback_count_90d computed on 2026-08-01 reads 3 for that user. Join naively on user_id
+against the current feature table and the model sees the consequence of the label as an input. Offline AUC
+comes in at 0.99, online at 0.61, and the gap is entirely leakage. Worse, the leakage is concentrated on
+positives, so precision at the operating threshold collapses.
+The correct join uses two clocks. valid_from is when the fact became true; available_at is when the plat‐
+form could have served it. Serving reads a nightly-computed aggregate, so a feature whose valid_from is
+09:00 but whose available_at is 03:00 the next day must not be visible to a 10:15 decision.
+SELECT d.decision_id, d.decision_ts,
+f.payload.chargeback_count_90d,
+f.payload.distinct_merchants_7d,
+l.label_value,
+CASE WHEN l.label_value= 1 THEN 1.0 ELSE 40.0 END AS sample_weight
+FROM silver.payment_decision d
+JOIN features.user_velocity_v7 f
+ON f.user_id= d.user_id
+AND f.valid_from &lt;= d.decision_ts
+AND f.valid_to &gt; d.decision_ts
+AND f.available_at &lt;= d.decision_ts -- the clock most people forget
+LEFT JOIN (
+SELECT decision_id, label_value,
+ROW_NUMBER() OVER (PARTITION BY decision_id
+ORDER BY observed_at DESC) AS rn
+FROM labels.payment_fraud
+WHERE observed_at &lt;= TIMESTAMP &#x27;2026-09-01 00:00:00&#x27; -- as_of cut
+) l ON l.decision_id= d.decision_id AND l.rn = 1
+WHERE d.decision_ts &lt; TIMESTAMP &#x27;2026-09-01 00:00:00&#x27;- INTERVAL 120 DAYS
+AND d.decision_ts &gt;= TIMESTAMP &#x27;2026-03-01 00:00:00&#x27;;
+Both feature and spine are bucketed on user_id, so this is a sort-merge join with no shuffle on the probe side;
+the interval predicate is a range filter inside the merge rather than a cross product.
+Interview probe. Your offline AUC is 0.94 and production AUC is 0.71. Give me your three hypotheses in order.
+Strong answer. Leakage through a feature computed after the decision, checked by diffing feature available_at
+against decision_ts; a random split that put the same user or session in train and test, checked by intersecting
+entity keys across splits; and training-serving skew where the offline feature is computed by a different code path
+than the online one, checked by logging served feature vectors and replaying them through the offline transform.
+Red flag. Candidate jumps to model capacity or regularization before checking the data path.
+Splitting. A random split silently inflates metrics for two reasons that stack: it distributes future information
+into training, and it separates near-duplicates such as a retried card authorization or three page views in one
+session into different splits, so memorization scores as generalization. The gap is not subtle; a temporal split
+on a fraud model typically reads 0.10 to 0.15 AUC lower than a random one on the same data.
+831</p></section><section id="page-832"><small>Page 832</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Split strategy Correct when Failure it causes elsewhere
+Random row-wise Rows are exchangeable and entity-independent,
+which is rare
+Leaks future and duplicates across splits
+Temporal cut Any model scoring a live stream None, but the test set is small and season‐
+al
+Grouped by entity hash Repeated observations per user or device Ignores drift if used alone
+Temporal plus grouped plus
+embargo
+Time-series with repeated entities, the default
+here
+Costs horizon days of usable data at
+each boundary
+Rolling-origin backtest Model selection where one cut is too noisy Multiplies build cost by the number of folds
+The embargo matters and candidates miss it. If training ends at t1 and validation starts at t1, a training row at
+t1 minus 10 days has a label observed at t1 plus 110 days, which is inside the validation feature window.
+Insert a gap equal to the label horizon between train and validation and between validation and test.
+Quality gates specific to training data. Row-count band and null rates are table stakes. The gates that catch
+real incidents are: label positive-rate drift versus the previous version, blocking above 20 percent relative
+change; per-feature coverage per split, because a feature that is 98 percent populated in train and 40 percent
+in test means an upstream job partially failed; duplicate-key leakage, asserting the intersection of entity-key
+hashes across splits is empty; a leakage sentinel that trains a 50-tree gradient-boosted model on the dataset
+and flags any single feature with permutation importance above roughly 0.6 of total gain; and a future-
+timestamp assertion that no contributing feature has available_at after decision_ts.
+Layout for shuffled reads. Write pre-shuffled: sort by xxhash64(decision_id, epoch_salt) at write time so
+physical order is already close to random with respect to label and time. Target 384 MB files with 128 MB row
+groups, about 620 files for a 236-million-row materialization. Readers shuffle the file list per epoch, read four
+to eight files concurrently, and pass rows through a 100,000-row shuffle buffer, roughly 240 MB of host
+memory, which is enough to break residual local correlation. One file per example is the pathological
+alternative: 236 million GET requests at $0.0004 per thousand is about $94 per epoch in requests alone, plus
+tens of milliseconds of per-object latency that no prefetch depth hides, plus a catalog that cannot list the
+directory. Large binaries stay out of Parquet entirely; store them content-addressed and keep the key plus a
+byte range in the row.
+Interview probe. Your GPU utilization sits at 35 percent and the data loader is the suspect. What do you meas‐
+ure? Strong answer. Bytes per second per reader versus the theoretical object-storage ceiling, decode CPU per
+worker, and the ratio of row-group bytes read to bytes needed. Common causes are too few concurrent file read‐
+ers, row groups small enough that decode overhead dominates, and column projection not being pushed down
+so the reader materializes all 380 columns when the model uses 90. Red flag. Candidate proposes copying the
+whole dataset to local NVMe without checking it fits or that the copy is not itself the bottleneck.
+PII, lineage, and the cost of a definition change. Direct identifiers are tokenized before they reach any
+dataset; the re-identification map lives in a separate account reachable only by a deletion service. A dataset
+version inherits the maximum sensitivity of its columns, and the ACL attaches to the version, not the prefix, so
+a newly added sensitive column cannot leak through a stale grant. Training jobs get short-lived credentials
+scoped to one version id, and the grant records a declared purpose, so &quot;fraud model training&quot; cannot quietly
+become &quot;marketing analysis&quot;.
+Lineage from a deployed model back to its rows is the manifest plus the row-selection predicate, which is
+compact and enough to re-enumerate. For models in regulatory scope that is not fast enough, so also persist a
+832</p></section><section id="page-833"><small>Page 833</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+roaring bitmap of the integer surrogate keys per shard, roughly 1 to 2 GB for 236 million dense keys, which
+answers subject-inclusion in milliseconds.
+When an upstream definition changes, say the sessionization gap moves from 30 to 25 minutes, the lineage
+graph identifies the affected datasets. If 140 of 200 depend on it, a blind rebuild is roughly 90 TB of output,
+on the order of 100,000 core-hours, and several days of the standing pool. The controls: old versions remain
+valid and pinned models keep training on the old definition; the transform is semantically versioned so both
+definitions coexist as session_v3 and session_v4; rebuilds are lazy and tiered, triggered by a dataset&#x27;s next
+scheduled training run rather than all at once; and the real bill is not compute but revalidating 140 models, so
+the change is negotiated with a rollout calendar, not shipped as a pull request.
+</p><h3 id="failure-modes-and-operations-1143">Failure modes and operations</h3><p>
+The failure that costs the most is silent. A feature group&#x27;s upstream job fails for six hours, the feature snapshot
+has a gap, the ASOF join finds no valid row, and the join emits nulls that the model treats as a legitimate
+signal. Detect it with per-feature coverage per partition compared against a seven-day baseline, not against
+zero, and fail the build rather than the training job. A partial write is prevented by writing to a staging prefix
+and committing the manifest last; a version with no manifest is invisible and garbage-collected after 48 hours.
+Label store corruption from a duplicated issuer feed shows up as a positive-rate step change; because the store
+is append-only and bitemporal, recovery is to insert superseding revisions and rebuild with a later as_of cut,
+never to delete. Skewed keys in the spine, typically a bot user with 40 million decisions, blow up one join task;
+salt the top keys and let Adaptive Query Execution split the skewed partitions.
+The backfill story: because every build is parameterized by as_of and input snapshot ids, a backfill is just a
+build with a historical cut, running on a separate queue at lower priority with a concurrency cap so it cannot
+starve the daily refresh. Backfills write new version ids, never mutate existing ones, and a reconciliation job
+diffs old versus new row counts and label rates before anything is promoted.
+</p><h3 id="trade-offs-and-alternatives-1144">Trade-offs and alternatives</h3><p>
+Option rejected Why rejected here What would flip the decision
+Store the SQL as the ver‐
+sion
+Upstream mutation and library drift break repro‐
+ducibility
+Fully immutable, append-only upstreams with
+pinned runtimes
+Delta Lake instead of Ice‐
+berg
+Branch and tag semantics plus catalog-level par‐
+tition evolution fit versioned datasets better here
+An existing all-Databricks estate where Unity
+Catalog governance is already the control
+plane
+Materialize nothing, build a
+view per training run
+Non-reproducible, and re-reads 65 TB per epoch Datasets under about 100 GB with cheap,
+stable inputs
+One file per example, Web‐
+Dataset tar shards
+Request cost and metadata overhead for tabular
+data
+Predominantly image, audio, or document pay‐
+loads
+Random split with a duplic‐
+ate filter
+Still leaks future information Genuinely non-temporal problems such as
+static image classification
+Rebuild everything on
+definition change
+100,000 core-hours and 140 model revalidations A small fleet where consistency across models
+outweighs rebuild cost
+</p><h3 id="what-the-interviewer-is-listening-for-1145">What the interviewer is listening for</h3><p>
+•
+That you separate valid_from from available_at and can explain the leakage each clock prevents, with
+a concrete example rather than the phrase &quot;point-in-time correctness&quot;.
+833</p></section><section id="page-834"><small>Page 834</small><p>•
+•
+•
+•
+Chapter 29. System Design Case Studies III: Platform and ML
+That reproducibility means snapshot pointers plus code version plus seeds, and that you can say precisely
+why the query text alone fails.
+That the label horizon is a first-class parameter of the dataset definition, and that you handle late and
+revised labels without mutating history.
+That you choose splits and embargoes for the data&#x27;s actual dependence structure, and can quantify roughly
+how much a random split inflates the metric.
+That you cost the platform, including the day a shared definition changes, and propose lazy tiered rebuilds
+instead of a heroic full regeneration.
+</p><h3 id="design-1-a-subject-deletion-service-for-a-6-pb-lakehouse-1146">Design 1: A subject-deletion service for a 6 PB lakehouse</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1147">Requirements and clarifying questions</h3><p>
+Functional: accept an erasure request keyed by a verified subject, find every location that subject&#x27;s personal
+data lives, delete or render it irrecoverable, propagate to 40 downstream systems and a set of third-party
+processors, and emit an audit artefact that survives a regulator&#x27;s inspection three years later.
+Non-functional: 30 calendar days from request receipt to completion (GDPR Article 12 allows an extension,
+but design to 30). Deletion must not require a full rewrite of 6 PB. The service must be idempotent and
+replayable, because deletion jobs will fail halfway.
+The questions I would ask:
+•
+•
+•
+What is the legal definition of &quot;complete&quot; here — physical erasure, or &quot;put beyond use&quot;? This single answer
+changes the mechanism.
+Is there a canonical subject identifier, or do systems key on email, device ID and a hashed cookie independ‐
+ently?
+Which tables have a legal-hold or statutory-retention exemption (tax, fraud, AML)? Those are refusals, not
+deletions.
+•
+•
+•
+•
+What is the backup restore RTO and who owns the restore runbook?
+Are third-party processors under a DPA that obliges them to acknowledge deletion, and in what format?
+Do we have to delete from derived aggregates, or only from row-level data?
+What is the volume: DSARs only, or account closure also triggers erasure?
+Assumptions I then state: 180M accounts, of which about 40M are EU subjects; account closure triggers
+erasure; there is a stable internal subject_id and a resolution service mapping alternate identifiers to it;
+backups are immutable and expire at 90 days.
+</p><h3 id="scale-estimate-1148">Scale estimate</h3><p>
+Pure DSARs are tiny — roughly 0.5 requests per 1,000 subjects per year, so 40M × 0.0005 = 20,000/year,
+about 55/day. Closure-driven erasure dominates: at 0.6% annual churn, 180M × 0.006 = 1.08M/year =
+2,960/day, roughly 0.034 requests/second. Peak-to-average is about 8x — a privacy story in the press or a
+botched app update produces a one-day closure spike.
+The subject location index is the real object. At 180M subjects × an average of 61 (table, partition) locations
+= 11.0B rows. Packed as (subject_hash 8B, table_id 2B, partition_id 4B) plus Iceberg/Parquet overhead, call it
+18 bytes on disk after compression: 11.0e9 × 18 = 198 GB. Rebuilt weekly from a full scan of the subject-
+bearing subset.
+834</p></section><section id="page-835"><small>Page 835</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Deletion IO is where the money is. 6 PB at a 256 MB average file is 6.0e15 / 2.68e8 ≈ 22.4M files. Copy-on-
+write removal of one row rewrites the whole file, so a naive per-request run costs (read + write) 512 MB per
+touched file. 2,960 requests/day × 61 files × 0.5 GB = 90 TB/day of IO, and most of those files are rewritten
+again tomorrow for a different subject. Batching 14 days of requests — 41,400 subjects — collapses that: the
+union of touched files is bounded by the subject-bearing hot set, roughly 12% of the lake, so 720 TB read +
+720 TB written = 1.44 PB per run. At 2,000 cores sustaining ~70 MB/s each of effective CoW throughput,
+that is 1.44e15 / 1.4e11 = 10,300 s ≈ 2.9 hours, or ~5,800 core-hours. At about $0.045/core-hour spot,
+~$260 per run plus roughly $40 of S3 PUT/LIST. Two runs a month is ~$600; the daily variant is ~$18,000/
+month for a strictly worse SLA position. That is the batching argument in one line.
+The 30-day budget: identity verification ≤ 3 days, batch cutoff every 14 days (worst-case wait 14), deletion
+run 1 day, downstream fan-out SLA 7 days, verification and artefact 2 days. Total worst case 27 days, 3 days of
+slack. A 21-day window would leave zero slack and no room for one failed run, which is why 14 is the answer
+and not 25.
+</p><h3 id="high-level-design-1149">High-level design</h3><p>
+DSAR intake and identity
+verification
+Erasure request ledger
+Batch scheduler with 14
+day cutoff
+Subject location index Deletion event topic
+Lakehouse eraser jobs
+40 downstream systems Search index and cache
+tier
+Third party processors
+Iceberg maintenance and
+snapshot expiry
+Receipt collector
+Verification job and
+audit artefact
+Figure 29.3 — High-level design
+A request lands in the ledger with a state machine: RECEIVED → VERIFIED → BATCHED → EXECUTING →
+PROPAGATED → VERIFIED_COMPLETE, or REFUSED with a statutory reason. The ledger is the system of record
+and is itself exempt from erasure — you must keep proof that you deleted, which means keeping a hashed
+subject identifier forever. Say that out loud in the interview; it is a nice signal.
+835</p></section><section id="page-836"><small>Page 836</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="data-model-and-contracts-1150">Data model and contracts</h3><p>
+The location index is the contract between discovery and execution:
+CREATE TABLE privacy.subject_locations (
+subject_hash BINARY, -- HMAC-SHA256 of subject_id, truncated to 8 bytes
+table_id SMALLINT,
+partition_spec STRING, -- &quot;event_date=2026-07-14/region=eu&quot;
+id_column STRING, -- which column carries the subject
+last_seen_at TIMESTAMP
+) USING iceberg
+PARTITIONED BY (bucket(512, subject_hash))
+TBLPROPERTIES (&#x27;write.distribution-mode&#x27;=&#x27;hash&#x27;, &#x27;format-version&#x27;=&#x27;3&#x27;);
+Grain is one row per subject per table per partition. Bucketing on subject_hash means a batch of 41,400 sub‐
+jects touches all 512 buckets but reads them once, and a single-subject lookup for verification is one bucket.
+The downstream contract is a Kafka event on privacy.erasure.v2 with request_id, subject_hash, identi‐
+fiers[], deadline_ts, legal_basis, and a required receipt back on privacy.erasure.receipt.v2 carrying
+system_id, request_id, mechanism, records_affected, completed_at, evidence_ref.
+</p><h3 id="deep-dive-1151">Deep dive</h3><p>
+Discovery, and why the manual list dies. The registry of &quot;tables containing personal data&quot; that someone
+curated in a spreadsheet is complete on the day it is written and about 85% complete a quarter later, because a
+lakehouse gains tables faster than a human updates a list. In a 20,000-table estate with ~5% monthly table
+churn, 1,000 new tables appear per month and a meaningful fraction are CTAS copies of subject-bearing tables
+made by an analyst. Discovery must be derived, from three signals combined: column-level lineage (any table
+downstream of a known subject-bearing column inherits the classification — this is the strongest signal and it
+is why Design 2 exists), a classifier scanning sampled values for identifier patterns, and the schema registry&#x27;s
+declared PII tags. Then close the loop: any table that a classifier flags but lineage does not explain is an alert,
+not a silent addition, because it usually means an undeclared ingestion path.
+Interview probe. Your PII registry is maintained by data owners in a wiki. Why will your erasure SLA be breached
+within two quarters, and how would you detect it before the regulator does? Strong answer. Table creation out‐
+paces curation, and CTAS/ SELECT * copies propagate subject columns into tables nobody registers. Detect it
+with a reconciliation job that runs the value classifier over a random sample of every table weekly and diffs the
+result against the registry; report registry coverage as a percentage per domain, and page when a newly-classified
+table has no lineage explanation. Red flag. Candidate proposes quarterly owner attestation as the control and
+never mentions automated discovery or a coverage metric.
+The three mechanisms.
+Mechanism Latency to
+effect
+Cost per erasure
+batch
+Compliance strength Fails when
+Physical rewrite
+(copy-on-write)
+Hours,
+batched
+High: 1.44 PB IO/run Strongest — the bytes are
+gone after snapshot expiry
+Cold historical partitions where
+rewriting is uneconomic
+Deletion vectors
+(merge-on-read)
+Minutes Near zero at write,
+paid at compaction
+Weak alone — data is still on
+disk
+Auditor asks &quot;where are the
+bytes?&quot;; readers that ignore DVs
+Crypto-shredding,
+per-subject DEK
+Seconds Key destruction only Strong if key management is
+provably one-way
+Key material recoverable from a
+KMS backup or an escrow
+My recommendation is layered, and the layering is the answer: crypto-shred the immutable raw/bronze zone
+and anything inside backups; use deletion vectors in curated tables for immediate read-path effect; and let
+836</p></section><section id="page-837"><small>Page 837</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+scheduled compaction convert those vectors into physical rewrites inside the 14-day window so the terminal
+state is physical erasure. The compliance argument for crypto-shredding rests on Recital 26 — data is
+anonymous when re-identification is not possible by means reasonably likely to be used. A per-subject
+AES-256 data key, wrapped by an HSM-backed KEK, destroyed with an audited KMS ScheduleKeyDeletion
+and no escrow copy, makes the ciphertext unreadable to you and to anyone who compels you. The caveat you
+must volunteer: if the key store is itself backed up on a longer horizon than the data, you have shredded
+nothing. Key backups must have strictly shorter retention than the data they protect.
+Time travel is the trap. You rewrote the files and the current snapshot is clean; the previous snapshot still
+points at the old data files, and SELECT * FROM orders FOR SYSTEM_VERSION AS OF 1029384 returns the de‐
+leted subject. Erasure is not complete until snapshot expiry and orphan cleanup have run:
+CALL catalog.system.expire_snapshots(
+table =&gt; &#x27;silver.orders&#x27;,
+older_than =&gt; TIMESTAMP &#x27;2026-08-18 00:00:00&#x27;,
+retain_last =&gt; 1);
+CALL catalog.system.remove_orphan_files(
+table =&gt; &#x27;silver.orders&#x27;,
+older_than =&gt; TIMESTAMP &#x27;2026-08-18 00:00:00&#x27;);
+The silent killers are tagged snapshots and branches with max-ref-age-ms set to never (a quarter-close audit
+tag pinning data from March), history.expire.min-snapshots-to-keep overriding your age policy, and
+Delta&#x27;s delta.deletedFileRetentionDuration defaulting to 7 days so a VACUUM you never scheduled leaves
+everything. Enforce a global maximum time-travel horizon of 7 days for subject-bearing tables, and make any
+tag on such a table require a policy exception ticket.
+Backups and the documented exception. You do not rewrite 90 days of immutable backups per request, and
+supervisory authorities do not expect you to. The accepted position: personal data in backups may persist to
+the end of the documented backup cycle provided the data is not used, and the erasure is re-applied on
+restore. Implement it concretely — the erasure ledger is never restored from backup, it is authoritative and
+forward-only; the restore runbook has a mandatory gate that replays the ledger against restored tables before
+any consumer is repointed; the 90-day horizon and the re-application control are written into the Article 30
+record and the privacy notice. Test the gate quarterly in a game day, because an untested restore gate is a find‐
+ing.
+Propagation and proof. Fan-out is a Kafka topic plus a receipt requirement, not a set of point-to-point calls.
+Each of the 40 systems registers a handler and an SLA; the receipt collector tracks per-request, per-system
+state and escalates at day 21 with 9 days left. Third-party processors that cannot consume Kafka get a signed
+daily manifest over SFTP and must return a countersigned receipt; a processor that misses twice becomes a
+contract issue, and the ledger records &quot;escalated&quot; rather than pretending completion. The search index gets a
+delete-by-query on subject_hash plus a forced segment merge, because a Lucene delete is a tombstone until
+the segment merges. The cache tier gets explicit key invalidation by subject prefix; do not argue &quot;TTL is 15
+minutes so it self-heals&quot; — that is a valid engineering answer and a bad compliance answer, so do both.
+The verification job runs 48 hours after the batch and is deliberately independent of the eraser: it re-derives
+locations from lineage rather than reading the index, samples every subject in the batch across every classified
+table, queries the search index and the cache directly, and asserts zero hits including through the retained
+time-travel horizon. Output is a signed JSON artefact per request — tables checked, mechanism used, receipts
+collected, exceptions claimed — stored WORM with object-lock for 6 years.
+A subject inside an aggregate. Aggregates that cannot re-identify anyone are anonymous data and out of
+scope; a daily count of purchases by country is not the subject&#x27;s personal data. The exceptions are real, though:
+aggregates keyed by subject ( user_lifetime_value) are personal data and go into the location index like any
+837</p></section><section id="page-838"><small>Page 838</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+other table; and small-cell aggregates where k=1 effectively republish the row. The policy is a k-threshold —
+cells with fewer than 10 contributing subjects are suppressed at build time, which removes the whole class of
+problem — and for subject-keyed rollups, delete the row and recompute only the retained serving window
+rather than three years of history, documenting the choice.
+</p><h3 id="failure-modes-and-operations-1152">Failure modes and operations</h3><p>
+The eraser job dying mid-batch is the normal case, and it is safe because each table&#x27;s MERGE is a single atomic
+Iceberg commit and the batch is a set of independent per-table tasks with a checkpoint per table. Re-running is
+idempotent: the subject is already gone, the MERGE matches nothing, the commit is a no-op. The dangerous
+failures are quieter. A subject whose alternate identifiers were never resolved (an old device ID) is deleted
+from 58 of 61 locations and the verification job passes because it uses the same broken resolution — mitigate
+by having verification resolve identifiers independently from the raw identity graph. A downstream system
+acknowledging without acting is caught by spot-audits: the verification job queries three downstream systems
+directly per batch rather than trusting receipts. Detection is three SLOs: requests within 5 days of deadline
+(page), receipt completion rate per system (ticket), and registry coverage percentage (weekly review). The
+backfill story is the ugly one — when discovery finds a table that has been holding subject data for 14 months,
+you re-run every completed request in the ledger against that one table, which is a full-history replay of 1.3M
+subjects and takes a dedicated run; budget a week and notify the DPO, because completed requests were
+reported complete.
+Interview probe. A regulator asks you to prove that subject 7f3c is gone. What do you show them? Strong an‐
+swer. The ledger entry with timestamps and state transitions, the signed verification artefact listing every table
+checked and the mechanism used, the receipts from all 40 systems and the processors, the KMS key-destruction
+audit record, the snapshot-expiry log proving no time-travel path exists, and the documented backup exception
+with the restore-gate test evidence. Red flag. Candidate shows a Spark job log and says the DELETE ran suc‐
+cessfully.
+</p><h3 id="trade-offs-and-alternatives-1153">Trade-offs and alternatives</h3><p>
+Option rejected Why Condition that flips it
+Per-request immediate deletion ~30x the compute for no SLA benefit Regulator or contract requires sub-72-hour
+erasure
+Deletion vectors as the terminal
+state
+Bytes remain; weak audit position Legal counsel accepts &quot;put beyond use&quot; and
+readers all honour DVs
+Crypto-shred everything, includ‐
+ing curated tables
+Per-subject key on hot read paths costs
+latency and complicates joins
+Data volume makes rewrite genuinely uneco‐
+nomic, e.g. 60 PB not 6 PB
+Manually curated PII registry Decays measurably per quarter Estate is under ~300 stable tables with
+change control
+Point-to-point deletion APIs to 40
+systems
+O(n) integrations, no receipt uniformity Fewer than about 5 consumers
+</p><h3 id="what-the-interviewer-is-listening-for-1154">What the interviewer is listening for</h3><p>
+•
+That you batch, and can defend the window arithmetic against the 30-day clock with slack for one failed
+run.
+•
+That you name time travel, snapshot tags and orphan files unprompted.
+838</p></section><section id="page-839"><small>Page 839</small><p>•
+•
+•
+Chapter 29. System Design Case Studies III: Platform and ML
+That you separate the mechanism (how bytes stop being readable) from the proof (the audit artefact), and
+that verification is independent of execution.
+That you know the backup exception exists and what conditions make it defensible.
+That you treat discovery as a derived, continuously-reconciled property, not a list.
+</p><h3 id="design-2-a-lineage-and-catalog-service-for-a-20-000-table-estate-1155">Design 2: A lineage and catalog service for a 20,000-table estate</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1156">Requirements and clarifying questions</h3><p>
+Functional: for any table or column, return upstream and downstream dependencies to arbitrary depth;
+answer &quot;what breaks if I change this&quot;; support search over tables, columns, owners and descriptions; expose
+lineage in CI so a pull request can fail on a breaking change.
+Non-functional: p95 under 400 ms for a 3-hop table traversal, freshness within one orchestration cycle (under
+1 hour), and — the requirement people skip — a measurable coverage percentage, because lineage that is
+60% complete and does not say so is worse than none.
+Questions: How many engines write data (Spark, dbt on Snowflake, Flink, ad-hoc Python)? Do we have ware‐
+house query logs with object-level access history? Is the BI layer in scope, and can it emit lineage? Do
+consumers exist outside the warehouse (reverse ETL, exports to vendors)? Is there an existing ownership
+source of truth, e.g. CODEOWNERS? Who is on the hook when lineage is wrong?
+Assumptions: 20,000 tables, ~55 columns average (1.1M columns), 9,000 dbt models, ~3,000 Spark
+applications, 1,200 Airflow 3 DAGs, and warehouse audit logs retained 365 days.
+</p><h3 id="scale-estimate-1157">Scale estimate</h3><p>
+Task runs: 42,000/day, so 42,000 / 86,400 = 0.49 runs/s average. OpenLineage emits START and COMPLETE,
+plus occasional RUNNING, so about 2.4 events per run = 101,000 events/day = 1.17 events/s. Peak is the
+06:00 UTC batch wave — roughly 20x average, ~23 events/s, which is nothing for Kafka and quite a lot for a
+naive graph writer, so the ingest path is Kafka-buffered and the graph writer is a batched consumer.
+Event size with column-lineage facets on a wide model is large: a 300-column model with 8 upstreams carries
+a few thousand field mappings, so average 14 KB. 101,000 × 14 KB = 1.41 GB/day raw, 515 GB/year of run
+events on object storage in Parquet (compressed maybe 90 GB/year — these events are extremely repetitive).
+The graph itself is small: ~20,000 dataset nodes, ~13,000 job nodes, ~85,000 table edges, and column edges
+at roughly 1.4M (1.1M columns × ~1.3 upstream columns each). A property graph with 1.5M nodes and
+1.5M edges fits in memory on a single r7g.2xlarge; run three for HA. Total infrastructure is order $3k–5k/
+month — this is a cheap service whose cost is entirely engineering time and adoption.
+839</p></section><section id="page-840"><small>Page 840</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="high-level-design-1158">High-level design</h3><p>
+Spark listener and dbt
+hooks
+Warehouse query logs Airflow 3 plugin Static SQL parser in CI
+OpenLineage ingest API
+Kafka topic
+lineage.events
+Normalizer and URN
+resolver
+Property graph store
+Run event archive on
+object storage Search index
+Lineage API
+Catalog UI and CI impact
+check and Slack bot
+Figure 29.4 — High-level design
+Every collector speaks OpenLineage. The normalizer does the load-bearing work: resolve every dataset
+reference to a canonical URN, deduplicate, attach a confidence and a provenance, and upsert edges with
+first_seen_at / last_seen_at. Raw events are archived so the graph can be rebuilt from scratch — treat the
+graph as a materialized view, never as the system of record.
+</p><h3 id="data-model-and-contracts-1159">Data model and contracts</h3><p>
+{
+&quot;urn&quot;: &quot;iceberg://prod_glue/silver/orders&quot;,
+&quot;aliases&quot;: [&quot;s3://lake-prod/silver/orders&quot;, &quot;hive://prod/silver.orders&quot;],
+&quot;columns&quot;: [{&quot;name&quot;: &quot;order_total&quot;, &quot;type&quot;: &quot;decimal(18,2)&quot;}],
+&quot;edges&quot;: [{
+&quot;from&quot;: &quot;iceberg://prod_glue/bronze/order_events.gross_amount&quot;,
+&quot;to&quot;: &quot;iceberg://prod_glue/silver/orders.order_total&quot;,
+&quot;transform&quot;: &quot;AGGREGATION&quot;,
+&quot;job&quot;: &quot;dbt://analytics/silver_orders&quot;,
+&quot;provenance&quot;: &quot;OPENLINEAGE_SPARK&quot;,
+&quot;confidence&quot;: 0.98,
+&quot;last_seen_at&quot;: &quot;2026-08-31T06:14:22Z&quot;
+840</p></section><section id="page-841"><small>Page 841</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+}]
+}
+Grain: one edge per (upstream column, downstream column, producing job). Table-level edges are derived by
+rollup, not stored twice. transform distinguishes IDENTITY, TRANSFORMATION, AGGREGATION and INDIRECT
+(the column influenced the row set via a join or filter but does not appear in the output) — the indirect class
+matters for root cause and is the one most implementations drop.
+The query patterns the store must serve are narrow and should drive the choice: bounded-depth downstream
+traversal from one node, bounded-depth upstream traversal, &quot;shortest path between two datasets&quot; for debug‐
+ging, &quot;all datasets produced by jobs owned by team X&quot;, and a set intersection of downstream nodes with a list
+of changed columns. All are k-hop neighbourhood queries with a fan-out cap. That is a property graph
+workload (Neo4j, Neptune, or a well-indexed Postgres with a recursive CTE and a depth limit); it is
+emphatically not a workload that needs a distributed graph engine at 1.5M edges.
+</p><h3 id="deep-dive-1160">Deep dive</h3><p>
+Collection, and what each source misses.
+Source Gives you Misses
+Static SQL parsing (sqlglot) Column lineage before code runs;
+works in CI
+SELECT * against unknown schemas, dynamic
+SQL, jinja that varies by target, UDF internals,
+cross-engine references
+Spark QueryExecutionListener /
+OpenLineage Spark
+Real plans, real column mappings,
+all file sinks
+RDD and foreachBatch sinks, pandas UDF logic,
+JDBC writes that bypass the plan, anything non-
+JVM
+Orchestrator instrumentation (Airflow
+3 plugin)
+Job-to-job dependency, owner‐
+ship, schedules
+Only task granularity; a BashOperator running a
+shell script is a black box
+Warehouse query logs ( AC‐
+CESS_HISTORY, INFORMA‐
+TION_SCHEMA.JOBS)
+Near-100% coverage of executed
+SQL including ad-hoc, plus read
+counts
+Column lineage quality varies; nothing about data
+that leaves via extracts or the BI layer
+BI and reverse-ETL connectors The last mile — dashboards,
+Salesforce syncs
+Usually the least-maintained integrations
+No single source exceeds about 70% coverage. The design point is to run all of them, tag each edge with its
+provenance, and reconcile: if query logs show a write to silver.orders from a job the graph does not know,
+that is a coverage gap with a name and a team, and it goes on a dashboard.
+Interview probe. Your lineage graph shows silver.orders has no upstreams, but it is refreshed daily. What are
+the likely causes, in order? Strong answer. URN mismatch splitting the node in two ( s3:// write vs cata‐
+log.schema.table read is the most common), an uninstrumented writer such as a Bash-wrapped script or a
+JDBC sink, a parser failure on that model that was swallowed, or an edge that aged out because last_seen_at
+decay ran while the job was paused. Check by querying the raw event archive for the dataset name and its aliases
+before touching the graph. Red flag. Candidate assumes the graph is correct and starts debugging the pipeline.
+Column-level lineage and its cost. The cost is not storage, it is parse time and blast radius. Parsing a 300-
+column dbt model against a catalog to resolve SELECT * takes tens of milliseconds to a few seconds; doing
+that on every one of 42,000 daily runs is wasteful because the SQL rarely changes. Key the parse cache on a
+fingerprint of (normalized SQL, upstream schema versions) and hit rate exceeds 99%:
+841</p></section><section id="page-842"><small>Page 842</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+from hashlib import blake2b
+def lineage_cache_key(sql: str, upstream_schemas: dict[str, str]) -&gt; str:
+h = blake2b(digest_size=16)
+h.update(sqlglot_normalize(sql).encode()) for urn in sorted(upstream_schemas): # strips comments and literals
+# schema drift must bust the cache
+h.update(f&quot;{urn}={upstream_schemas[urn]}&quot;
+.encode())
+return h.hexdigest()
+The second cost is traversal. A hub table with 4,000 downstream columns makes an unbounded 6-hop query
+return most of the estate. Cap depth at 5 by default, cap fan-out per level, and return a truncation flag rather
+than a timeout — a partial answer labelled partial is useful, a 30-second spinner is not.
+Freshness and trust. Lineage is trusted or ignored; there is no middle state. Three mechanisms. Every edge
+carries last_seen_at, and edges not observed for 30 days are marked stale and greyed in the UI rather than
+deleted, because a quarterly job&#x27;s edges are legitimately old. Every edge is labelled observed (from a run) or
+declared (from static parsing or manual assertion), and the UI shows the difference. And coverage is published
+per domain — &quot;checkout: 94% of tables have upstream lineage, 71% have column lineage&quot; — which converts
+an invisible quality problem into a team&#x27;s number.
+</p><h3 id="failure-modes-and-operations-1161">Failure modes and operations</h3><p>
+The dominant failure is URN fragmentation, and it presents as a graph that looks fine and is quietly split into
+two disconnected halves. Defend with an alias resolver seeded from the catalogs themselves, plus an alert on
+any dataset node with zero edges and non-zero query-log activity. Second is the backfill flood: someone reruns
+two years of a daily DAG, 21,000 runs land in ten minutes, and the graph writer falls hours behind — Kafka
+absorbs it, and the writer coalesces by (job, dataset) within a batch window so 730 identical edge upserts
+become one. Third is silent parser regression after a sqlglot upgrade: guard with a golden corpus of ~200 real
+queries with asserted column mappings, run in the parser&#x27;s CI. Recovery in all cases is the same and is why the
+raw archive exists — truncate the graph and replay events from object storage; at 101,000 events/day and 90
+days retained, a full rebuild is 9.1M events and finishes in about an hour. The initial backfill uses the same
+path, replaying 90 days of warehouse query logs to bootstrap edges before any instrumentation ships, which is
+how you launch with 70% coverage on day one instead of 5%.
+Interview probe. Why do most data catalogs get abandoned within a year, and what would you do differently?
+Strong answer. They ship as a curation product — humans are asked to write descriptions and tag ownership in
+a UI that is not in their workflow — and curated fields decay to noise while search returns nothing useful. Instead:
+derive 90% of the metadata (ownership from CODEOWNERS, descriptions from dbt YAML and propagated down
+identity lineage edges, freshness and popularity from query logs), never accept UI-only edits, and put the catalog
+where people already are — a Slack unfurl on a table name, an IDE hover, a link in the query editor, a CI comment
+on the PR. Then instrument adoption as search-to-query conversion, not weekly active users. Red flag. Candid‐
+ate answers with a feature list — glossary, tags, data quality scores — and never mentions who maintains them.
+The three uses that justify the build: impact analysis as a required CI check that comments &quot;this drops or‐
+der_total, breaking 37 models and 4 dashboards owned by 3 teams&quot;; root cause, where an alert on a dash‐
+board walks upstream and intersects the ancestor set with recent deploys and freshness failures, which
+typically cuts a 40-minute hunt to two; and deprecation, where tables with zero reads in 90 days and no
+downstream edges are auto-proposed for deletion — on a 20,000-table estate that is usually 15–25% of tables
+and it is the only argument that reliably funds the platform.
+842</p></section><section id="page-843"><small>Page 843</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="trade-offs-and-alternatives-1162">Trade-offs and alternatives</h3><p>
+Option rejected Why Condition that flips it
+Query-log mining
+only
+No pre-execution lineage, so no CI check; weak column
+lineage on some engines
+Heterogeneous estate where instrumenting
+engines is politically impossible
+Static parsing only Misses runtime reality: dynamic SQL, actual partitions
+written, ad-hoc queries
+Fully declarative estate, e.g. dbt-only on one
+warehouse
+Vendor SaaS cata‐
+log
+Fast to launch; connector coverage decides everything
+and custom engines are orphaned
+Under ~2,000 tables on mainstream engines
+with no bespoke framework
+Table-level lineage
+only
+Roughly a fifth of the cost; kills the CI impact check,
+which is the highest-value use
+Team of two and a 12-week deadline; add
+columns later
+Graph database at
+day one
+1.5M edges fits comfortably in Postgres with recursive
+CTEs and a depth cap
+Traversals routinely exceed 6 hops or edges
+pass ~50M
+</p><h3 id="what-the-interviewer-is-listening-for-1163">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you name the coverage gap of each collection method rather than treating OpenLineage as a solved
+problem.
+That URN normalization is called out as the make-or-break implementation detail.
+That the graph is a materialized view over an immutable event archive, so rebuild and backfill are the same
+code path.
+That column lineage is justified by a specific use (the CI impact check), not by completeness for its own
+sake.
+That adoption is treated as an engineering problem with a metric, because the technical build is the easy
+half.
+</p><h3 id="design-an-a-b-experimentation-analytics-platform-1164">Design an A/B experimentation analytics platform</h3><p>
+An experimentation platform is the one data system whose output is a decision, not a dataset. Every other
+pipeline in this chapter can be wrong for a day and get fixed. A wrong readout ships a feature that costs
+revenue for a year and nobody notices. So the design goal is not throughput; it is making the standard
+statistical mistakes structurally impossible.
+</p><h3 id="requirements-and-clarifying-questions-1165">Requirements and clarifying questions</h3><p>
+Functional: assign units to variants deterministically at request time; log exposures; compute metric readouts
+per experiment, variant, metric and segment; support pre-registration of a primary metric and a minimum
+detectable effect; run automated trust checks and block readouts that fail them; support guardrail metrics with
+automatic ramp-down; expose a self-serve UI plus an API for the ship decision record.
+Non-functional: assignment adds under 1 ms at p99 and works offline on-device; readouts land within a few
+hours of exposure, refreshed at least hourly for guardrails and daily for the full metric set; 800 concurrent
+experiments; correct results are worth more than fast ones, and the platform must fail closed.
+The questions I would actually ask:
+•
+What is the randomization unit? User, device, session, or account? This determines the join key, the
+variance formula for ratio metrics, and whether logged-out traffic can participate at all.
+843</p></section><section id="page-844"><small>Page 844</small><p>•
+•
+•
+•
+•
+•
+Chapter 29. System Design Case Studies III: Platform and ML
+Do experiments overlap? If yes, are they layered, or does the org expect mutual exclusion? This is a
+product policy question with a large capacity consequence.
+Who decides? A central experimentation council, or every team ships on its own readout? That changes
+how much of the guardrail must be enforced in code versus in review.
+What is the tolerable readout latency for the guardrail set versus the full set? Guardrails at hourly and
+metrics at daily is a very different bill from everything at 15 minutes.
+Are there client-side experiments where exposure logging can be dropped by the network, and do we
+control the SDK on all surfaces?
+How many metrics per experiment does the org expect to look at? The answer is always &quot;all of them&quot;, and
+that is the multiple-comparisons problem in disguise.
+Is there a pre-experiment period we can rely on for variance reduction? CUPED needs a covariate, which
+needs history for the same unit id.
+Assumptions I then state: randomization unit is a stable user id with a device-id fallback for logged-out traffic;
+experiments are layered with an escape hatch for mutual exclusion; 35 million daily active users out of 100
+million monthly; a metric catalogue of roughly 60 metrics of which each experiment pre-registers one primary
+and up to five secondary.
+</p><h3 id="scale-estimate-1166">Scale estimate</h3><p>
+Exposures: 35M DAU, each hitting on average 22 experiments per day after per-user-per-experiment-per-day
+deduplication at the SDK. That is 35e6 × 22 = 770M exposure events/day, or 770e6 / 86400 ≈ 8,900 events/
+s average. Evening peak is roughly 3.1x average, so about 27,600/s, with marketing-push spikes on top.
+Outcome telemetry: 35M DAU × 140 events/day = 4.9B events/day ≈ 56,700/s average, ~176,000/s at
+peak.
+Bytes: an exposure record in a compact binary encoding is ~180 B, so 770e6 × 180 ≈ 139 GB/day raw, ~28
+GB/day as Zstd Parquet or Iceberg. Outcome events average ~400 B, so 4.9e9 × 400 ≈ 1.96 TB/day raw,
+~390 GB/day compressed. Total landed ≈ 420 GB/day, so about 153 TB/year.
+The per-unit-per-day mart is the interesting one. Stored sparsely — only metrics with a non-null value — the
+average active unit contributes ~18 metric values per day, so 35e6 × 18 = 630M rows/day at roughly 40 B/
+row columnar ≈ 25 GB/day, 9.2 TB/year. The experiment-level sufficient statistics table is tiny by comparison:
+800 experiments × 2.4 variants × 60 metrics × 12 segments ≈ 1.4M rows/day, under 200 MB/day. That
+asymmetry is the whole cost argument for pre-aggregation.
+Cost order of magnitude, US-region public cloud list minus typical discount: object storage at ~$0.021/GB-
+month over 153 TB with a two-year hot window is roughly $3.2k/month, call it $40k/year. Daily Spark build
+scanning ~420 GB compressed with a 60-metric aggregation runs about 1,600–2,200 executor-core-hours; at
+a blended $0.035/core-hour on spot that is $60–80/day, and the hourly incremental runs roughly triple it, so
+~$250/day ≈ $90k/year. Kafka at 2.1 TB/day ingress with replication factor 3 and 7-day retention needs on
+the order of 30 brokers, ~$180k/year. A ClickHouse or Druid serving tier of a dozen nodes for the readout UI,
+~$125k/year. Total is high six figures annually — a few hundred thousand dollars, not millions. Compared
+with the cost of one bad ship decision at 100M users, this is cheap, and that is the argument you make when
+someone asks why the platform needs its own budget.
+844</p></section><section id="page-845"><small>Page 845</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="high-level-design-1167">High-level design</h3><p>
+Client and server
+assignment SDKs
+Product telemetry
+Exposure events on Kafka
+Outcome events on Kafka
+Iceberg raw exposure and
+event tables
+Metric definition layer
+shared with warehouse
+Per unit per day metric
+mart
+Per experiment variant
+day sufficient
+statistics
+Stats engine with CUPED
+SRM sequential tests
+Readout UI and ship
+decision record
+Guardrail monitor and
+auto ramp down
+Config service with
+layers and salts
+Figure 29.5 — High-level design
+The data path: the SDK pulls a signed config bundle (experiment definitions, layer salts, allocation ranges)
+and caches it; assignment is a local pure function, so there is no network hop in the request path. The first
+time a unit actually reaches the code branch that the experiment changes, the SDK emits an exposure event.
+Exposures and product telemetry land on separate Kafka topics and are ingested to Iceberg by Flink with
+idempotent writes. An hourly Spark job builds the per-unit-per-day mart from metric definitions compiled out
+of the shared semantic layer, joined to exposures with a point-in-time boundary. A second job rolls that into
+sufficient statistics per experiment, variant, day, metric and segment. The stats engine reads only those
+845</p></section><section id="page-846"><small>Page 846</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+statistics — never raw events — and materializes readouts into the serving store. The guardrail monitor reads
+the same statistics on the hourly cadence and can write an allocation change back to the config service.
+</p><h3 id="data-model-and-contracts-1168">Data model and contracts</h3><p>
+Three tables carry everything.
+exposure is the authoritative record of who saw what. Grain: one row per unit per experiment per variant per
+hour bucket (SDK dedupes within the hour to cut volume). Partitioned by days(exposure_ts) then bucketed
+by unit_id into 512 buckets so the downstream join is a bucket-local merge, not a shuffle of 770M rows.
+Columns: unit_id, unit_type, experiment_id, variant_id, layer_id, assignment_hash, exposure_ts,
+sdk_version, config_version, trigger_point.
+event is product telemetry, partitioned by days(event_ts) and bucketed by unit_id on the same 512 buck‐
+ets and the same hash function. Co-bucketing is the single most valuable physical decision in this design.
+unit_metric_daily is the mart: unit_id, metric_id, metric_date, value, numerator, denominator.
+Sparse, partitioned by metric_date, bucketed by unit_id. The numerator/denominator split exists because
+ratio metrics (clicks per session) randomized at user level need the delta method, and the delta method needs
+both moments.
+The metric contract lives in version-controlled YAML that the warehouse&#x27;s semantic layer and the experiment
+platform both compile:
+metric:
+id: checkout_conversion
+owner: payments-analytics
+unit_type: user
+kind: ratio # numerator and denominator both aggregated per unit
+numerator:
+source: event
+filter: &quot;event_name = &#x27;checkout_completed&#x27; AND is_test_traffic = false&quot;
+aggregate: count_distinct(order_id)
+denominator:
+source: event
+filter: &quot;event_name = &#x27;checkout_started&#x27;&quot;
+aggregate: count_distinct(session_id)
+winsorize_p: 0.999 # cap per-unit values before aggregation
+cuped_covariate: checkout_conversion_pre_14d
+direction: increase
+guardrail: false
+One definition, two consumers. The dashboard and the experiment readout compile from the same YAML, so
+&quot;conversion was up 2% in the experiment but the exec dashboard shows flat&quot; cannot happen for definitional
+reasons — it can only happen for population or window reasons, which is a conversation worth having. Let
+teams write experiment metrics in ad-hoc SQL and you will spend a quarter reconciling numbers instead of
+shipping.
+</p><h3 id="deep-dive-1169">Deep dive</h3><p>
+Assignment must be a pure function. variant = buckets[murmur3_128(f&quot;{experiment_salt}:{unit_id}&quot;)
+% 10000]. No service call, no state, no database. It is computable identically in Swift, Kotlin, Go and Python; it
+works offline; it is reproducible in the analysis pipeline months later for auditing. Use a hash with good
+avalanche behaviour — MurmurHash3 or xxHash — not Java&#x27;s String.hashCode, which correlates badly
+across similar salts and will silently correlate two experiments&#x27; arms.
+846</p></section><section id="page-847"><small>Page 847</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+import hashlib
+def assign(unit_id: str, salt: str, buckets: list[tuple[int, str]]) -&gt; str | None:
+&quot;&quot;&quot;Return variant for unit, or None if not allocated. buckets are
+cumulative upper bounds over 0..9999, e.g. [(4999,&#x27;control&#x27;),(9999,&#x27;treat&#x27;)].&quot;&quot;&quot;
+digest= hashlib.blake2b(f&quot;{salt}:{unit_id}&quot;
+.encode(), digest_size=8).digest()
+slot = int.from_bytes(digest, &quot;big&quot;) % 10_000
+for upper, variant in buckets:
+if slot &lt;= upper:
+return variant
+return None
+The salt is per experiment, never reused. Reusing a salt across two experiments means the same users land in
+the same relative position in both, and their effects become confounded in a way no amount of downstream
+statistics can undo.
+Exposure logging is the authoritative record, and assignment alone causes dilution. If you analyse every‐
+one who was assigned rather than everyone who was exposed, you include users who never reached the
+changed code path. Suppose only 8% of assigned users ever open the checkout sheet the experiment modifies.
+A true 5% lift among those users shows up as 0.05 × 0.08 = 0.4% overall — buried under the noise, and the
+team concludes the feature does nothing. The fix is that exposure is logged at the trigger point, inside the
+branch, and the analysis population is first_exposure per unit per experiment. This is the single most com‐
+mon thing junior platform designs get wrong.
+Interview probe. A team reports a flat result on an experiment they were sure would win. What do you check
+first? Strong answer. Trigger rate. Pull the ratio of exposed units to assigned units. If exposure is logged at app
+start rather than at the modified code path, the effect is diluted by the trigger fraction. Then check whether the
+exposure call sits before or after the branch — logging on both arms of an if is required; logging only in treat‐
+ment produces an unbalanced population and an SRM. Red flag. Candidate proposes increasing the sample size
+or running longer. That multiplies cost without fixing a bias, and dilution does not go away with more traffic.
+Point-in-time joins. Outcome events count only if event_ts &gt;= first_exposure_ts for that unit and experi‐
+ment. Counting pre-exposure behaviour drags both arms toward their common baseline and, worse, if expos‐
+ure timing differs between arms the bias is not symmetric. The join is written once, in the platform, never by
+analysts:
+CREATE OR REPLACE TEMP VIEW first_exposure AS
+SELECT unit_id, experiment_id, variant_id,
+MIN(exposure_ts) AS first_exposure_ts
+FROM exposure
+WHERE experiment_id= :experiment_id
+AND exposure_ts &gt;= :experiment_start
+GROUP BY unit_id, experiment_id, variant_id
+HAVING COUNT(DISTINCT variant_id) = 1; -- drop units that flipped arms
+SELECT f.experiment_id, f.variant_id, m.metric_id,
+COUNT(*) AS n,
+SUM(m.numerator) AS sum_num,
+SUM(m.denominator) AS sum_den,
+SUM(m.numerator * m.numerator) AS sum_num_sq,
+SUM(m.denominator * m.denominator) AS sum_den_sq,
+SUM(m.numerator * m.denominator) AS sum_num_den,
+SUM(c.value) AS sum_cov,
+SUM(c.value * m.numerator) AS sum_cov_num
+FROM first_exposure f
+JOIN unit_metric_daily m
+ON m.unit_id= f.unit_id
+AND m.metric_date &gt;= DATE(f.first_exposure_ts)
+847</p></section><section id="page-848"><small>Page 848</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+LEFT JOIN unit_metric_pre m2... -- pre-period covariate, aliased c
+GROUP BY 1, 2, 3;
+Those sums are sufficient statistics: means, variances, delta-method variances for ratio metrics and CUPED
+coefficients all derive from them. They are additive over days, so a 21-day readout is a sum of 21 small
+partitions, not a rescan of 40 billion events. That is what makes a readout cost cents instead of dollars and
+land in seconds instead of an hour. Day-level grain also means a late-arriving day is a single partition recom‐
+pute.
+CUPED belongs in the platform, not in notebooks. With a pre-period covariate X correlated at ρ with
+outcome Y, the adjusted outcome Y_adj = Y - θ(X - X̄) where θ = Cov(Y,X)/Var(X) has variance reduced
+by a factor of 1 - ρ². For revenue or engagement metrics on returning users ρ of 0.6–0.7 is common, so
+variance drops 35–50% — equivalent to running with 1.5x to 2x the traffic, for free. Centralize it because the
+failure modes are subtle: the covariate must come strictly from before the experiment start (otherwise you
+condition on the treatment and bias the estimate), θ must be estimated pooled across arms, and new users
+have no covariate and must be handled by a separate stratum rather than an imputed zero.
+Sample ratio mismatch is the highest-value automated check in the entire platform. If you allocated
+50/50 and observe 4,981,240 versus 5,013,908 exposed units, is that noise? Chi-square with one degree of
+freedom: expected 4,997,574 each, χ² = 2 × (16,334²)/4,997,574 ≈ 106.8, p far below 1e-20. That is not
+noise; something is broken. SRM catches bot filtering that differs by arm, a treatment that crashes on launch
+so those users never log an exposure, redirect-based assignment that loses slow clients, a variant that changes
+caching behaviour, and salt collisions. Alert at p &lt; 0.0005 — deliberately looser than 0.05 because with 800
+experiments checked hourly you would otherwise drown in false alarms, and deliberately not looser than that
+because a real SRM is usually catastrophic, not marginal. When SRM fires, the readout is not annotated, it is
+withheld. A displayed number with a warning banner gets shipped on anyway.
+Interview probe. SRM fires on an experiment at 51.2/48.8 with 10 million units. The team says a 1.2% difference
+cannot matter. What do you say? Strong answer. At that n the p-value is effectively zero, so the split is not
+random — and whatever mechanism removed 2.4% of one arm almost certainly removed a non-random slice of
+it, which biases every metric by an unknown amount and in an unknown direction. The size of the imbalance is not
+the size of the bias. Debug the cause: compare exposure counts by platform, app version, and hour, and look for
+a step change at a deploy. Red flag. Candidate suggests down-sampling the larger arm to rebalance. That
+preserves the selection bias and hides the symptom.
+Overlapping experiments and layers. With 800 concurrent experiments you cannot make them mutually ex‐
+clusive; you would have 0.125% of traffic each. Use layers: hash the unit into a layer with a layer-specific salt,
+allocate within the layer, and let a unit be in exactly one experiment per layer but in many layers. Because
+layer salts are independent, the other layers&#x27; assignments are orthogonal noise that averages out — the
+estimate stays unbiased, the variance rises slightly. Reserve one mutually exclusive layer for experiments that
+are known to interact (two teams both changing the checkout button). Run a nightly interaction scan on pairs
+that share a surface or a primary metric, testing the interaction term; do not scan all 319,600 pairs, and treat
+hits as an alert to humans, not an automatic invalidation, because at that many comparisons you will see false
+positives by construction.
+Peeking and sequential testing. A fixed-horizon test controls Type I error at 5% only if you look once, at the
+end. A team that checks a dashboard every morning for 14 days and stops when it turns significant is running
+14 tests; the actual false positive rate lands around 20–30%. You cannot solve this with policy — people will
+look. Solve it by making the number valid whenever it is looked at: always-valid confidence sequences
+(mixture SPRT) for the continuously refreshed view, or a group sequential design with O&#x27;Brien–Fleming alpha
+spending if the org pre-declares its look schedule. Both cost power — roughly 10–25% more sample for the
+848</p></section><section id="page-849"><small>Page 849</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+same MDE — and that is the honest trade you present. The UI should show the sequential interval as the
+default and require an explicit click to see the fixed-horizon one at the pre-registered end date.
+Multiple comparisons. The policy that works: exactly one pre-registered primary metric per experiment,
+tested at α = 0.05 with no correction, because it is a family of one. Secondary metrics get Benjamini–
+Hochberg FDR control at 0.05 within the experiment. Guardrails get one-sided non-inferiority tests against a
+pre-declared degradation margin, and they are deliberately not corrected — you want them sensitive. Across
+the 800 experiments no correction is applied, because they are independent decisions by independent owners,
+but the platform publishes the portfolio expectation: at 800 experiments and 60 metrics each, you expect
+roughly 2,400 spurious significant secondary results per cycle, and that number on the landing page does
+more to change behaviour than any lecture.
+Guardrails and automatic shutdown. Latency p95, crash-free rate, error rate, unsubscribes and refunds are
+evaluated hourly with a sequential test. When a guardrail crosses its pre-registered degradation threshold on
+two consecutive checks, the monitor writes an allocation change to the config service ramping treatment to
+zero and pages the owner. Two consecutive checks, not one, because a single deploy blip will otherwise flap
+the whole portfolio at 3am. Ramp to zero rather than deleting the experiment, so exposures stop but history
+remains analysable.
+</p><h3 id="failure-modes-and-operations-1170">Failure modes and operations</h3><p>
+Failure Detection Recovery
+Exposure events dropped on
+mobile networks
+Exposure-to-telemetry ratio by
+app version; SRM
+Client-side durable queue with retry; withhold readout
+for affected versions
+Config bundle stale on a device
+fleet
+config_version distribution in ex‐
+posure rows
+Reject exposures on configs older than the experiment
+start; force refresh
+Late-arriving events past the
+daily partition close
+Watermark lag on the Flink writer;
+row counts vs. T-1
+Day-grain sufficient statistics let you recompute exactly
+the affected partitions
+Metric definition changed mid-
+experiment
+Definition hash stored in every
+readout row
+Readout pins the definition hash captured at experiment
+start; changes fork a new version
+Unit id churn on logged-out
+traffic
+Devices per unit id distribution Treat device-id experiments as a separate unit type;
+never mix in one experiment
+Bot traffic entering one arm SRM plus bot-share-by-arm mon‐
+Filter upstream of assignment, never downstream of it
+itor
+Backfill: because everything derives from exposure and unit_metric_daily, a metric definition bug is re‐
+paired by recompiling the definition and rerunning the mart for the affected date range and metric ids —
+hours, not days, since the mart is partitioned by date and metric selection is a column projection. Recomputing
+sufficient statistics from the mart for one experiment over 30 days is a sub-minute job. Readouts are versioned
+and immutable, so a corrected readout appears as a new version with the reason attached, and the old one is
+never silently overwritten under a decision that cited it.
+849</p></section><section id="page-850"><small>Page 850</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="trade-offs-and-alternatives-1171">Trade-offs and alternatives</h3><p>
+Option Why rejected What would flip it
+Assignment as a network
+service
+Adds a hop in the request path and a hard
+dependency; breaks offline clients
+Assignment needs global state such as strict
+quota per variant or per-user overrides at scale
+Compute readouts directly
+from raw events
+40x the scan cost, minutes per query, invites
+bespoke analyst SQL
+Fewer than ~50 experiments and heavy demand
+for arbitrary ad-hoc cuts
+Streaming readouts at
+minute latency
+Encourages peeking, and sequential correc‐
+tions eat the benefit
+Guardrails for very high-risk launches, where you
+accept the power loss
+Bonferroni across all met‐
+rics and experiments
+Kills power; teams stop using the platform
+and ship on intuition
+A regulated setting where a single false positive is
+unacceptable
+Session-level randomiza‐
+tion
+Simplifies ratio metrics but breaks any exper‐
+iment with a learning or retention effect
+The change is stateless and per-session, such as
+a ranking tweak with no memory
+Analysts implement
+CUPED themselves
+Covariate leakage and per-team inconsist‐
+ency
+Never; centralize it
+Interview probe. The platform is technically sound and teams still ship losing features. What is the failure? Strong
+answer. The organizational layer. Ship decisions must be pre-registered — primary metric, MDE, sample size and
+stop date chosen before launch and locked — and the readout page must lead with that pre-registered metric
+rather than the best of 60. Withhold readouts that fail trust checks instead of annotating them, require a written
+decision record that links to a readout version, and publish a replication study each quarter showing how many
+&quot;wins&quot; survived a holdback. Nothing changes behaviour like showing a team that their celebrated 3% lift did not
+replicate. Red flag. Candidate answers only with more dashboards or better training. The mechanism has to be in
+the product, because the incentive is to ship.
+</p><h3 id="what-the-interviewer-is-listening-for-1172">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you name exposure logging, not assignment, as the authoritative record, and can compute the
+dilution factor.
+That you reach for sufficient statistics at day grain instead of scanning raw events, and can say why day
+grain solves backfill too.
+That SRM comes up unprompted, with a threshold and a reason for it, and that the response is to withhold
+the readout.
+That you treat peeking as a design constraint rather than a user education problem, and can price the
+power cost of sequential testing.
+That the metric definition layer is shared with the warehouse, so an experiment metric and a dashboard
+metric are the same object rather than two SQL queries that agree today.
+</p><h3 id="design-1-the-data-pipeline-behind-an-enterprise-rag-assistant-1173">Design 1: The data pipeline behind an enterprise RAG assistant</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1174">Requirements and clarifying questions</h3><p>
+Functional: ingest 40 million documents from four source families — wiki pages, support and engineering
+tickets, source code, and PDFs in document management systems; parse them to canonical text; chunk,
+embed, and index them; serve top-k retrieval to an assistant with per-user access control; reflect a document
+edit or delete within one hour.
+850</p></section><section id="page-851"><small>Page 851</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Non-functional: p95 retrieval latency under 300 ms so the LLM call dominates; zero tolerance for returning a
+chunk the requesting user cannot read; the corpus must be fully re-embeddable within a weekend when the
+embedding model changes; the whole thing must be evaluable offline so pipeline changes ship without a taste
+test.
+Questions I would ask:
+•
+•
+•
+•
+•
+•
+•
+Is access control per document, per space or repo, or both? Are ACLs group-based, and how fast do group
+memberships change?
+Does &quot;delete within one hour&quot; include hard deletes for legal holds, or only visibility?
+Do we control the LLM, or is it a vendor endpoint? That decides whether chunk text can leave the network.
+What is the daily change rate of the corpus, and is it uniform or dominated by ticket comments?
+Do users need citations back to the exact source location, i.e. page number and heading anchor?
+Is there a retention or classification tier — export-controlled, HR-confidential — that must be excluded
+entirely rather than filtered?
+What is the query volume and how many concurrent users at peak?
+Assumptions I then state: ACLs are group-based with per-document overrides; group membership changes
+hundreds of times a day, not millions; 5,000 daily active users at roughly 20 questions each; 1.5% of the
+corpus changes daily; citations are required down to heading and page.
+</p><h3 id="scale-estimate-1175">Scale estimate</h3><p>
+Composition and extracted text volume:
+•
+•
+6M wiki pages at ~4 KB text = 24 GB
+22M tickets at ~2 KB = 44 GB
+•
+9M code files at ~6 KB = 54 GB
+•
+3M PDFs at ~40 KB (average 12 pages) = 120 GB
+Total ~242 GB of canonical text, roughly 62 billion tokens at 4 bytes per token.
+Chunking at 512 tokens with 15% overlap gives about 242e9 / 2048 bytes = 118M chunks, plus overlap, call
+it 140M chunks — 3.5 per document on average, which matches intuition given that most tickets are one
+chunk and a PDF is forty.
+Change flow: 1.5% of 40M = 600,000 documents/day = 7 docs/s average. Ticket-comment bursts during
+business hours give a peak-to-average ratio near 5, so 35 docs/s peak, roughly 120 chunks/s to embed. That is
+a small job; the initial backfill is the hard one.
+Embedding cost for the full corpus. A hosted embedding API at $0.02 per million tokens costs 62,000 × $0.02
+= $1,240 per full pass. Self-hosted, a 1.5B-parameter embedding model is ~3 GFLOP per token forward, so
+62e9 × 3e9 = 1.9e20 FLOPs; at 45 effective TFLOPS per GPU that is 4.2e6 GPU-seconds ≈ 1,200 GPU-hours,
+about $3,000 at $2.50/hour, or 1.6 days on 32 GPUs. A 110M-parameter model drops that to roughly 90 GPU-
+hours. The surprise for most candidates: parsing is the same order of magnitude. 3M PDFs at 12 pages and ~2
+CPU-seconds per page with layout analysis is 72M CPU-seconds = 20,000 CPU-hours ≈ $800, and if you need
+OCR on scanned pages it is 5-10x that.
+Storage: chunk text plus metadata at ~2.5 KB per chunk = 350 GB in Iceberg. Embeddings persisted as fp32
+Parquet = 140M × 768 × 4 B = 430 GB — persist them, because rebuilding an index from stored vectors
+costs hours while re-embedding costs days. Serving index at int8 quantization is 140M × 768 = 107 GB, plus
+HNSW graph links at ~256 B/vector = 36 GB, so ~145 GB resident, sharded across four memory-optimized
+851</p></section><section id="page-852"><small>Page 852</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+nodes with a replica: roughly $16/hour, $140K/year, and that dominates the bill. Query load is trivial by
+comparison: 100,000 queries/day is 1.2 QPS average, maybe 12 QPS at peak.
+</p><h3 id="high-level-design-1176">High-level design</h3><p>
+Source connectors: wiki,
+tickets, git, PDF store
+Raw landing on object
+storage
+Parse and normalize to
+canonical text
+Content hash and change
+detection
+Structure aware chunker
+Embedding workers on GPU
+Chunk table in Iceberg
+Vector index upsert Keyword index BM25
+ACL snapshot service
+Retrieval service
+Reranker then LLM
+Figure 29.6 — High-level design
+Connectors poll change feeds — Confluence CQL by lastModified, Jira webhooks, git post-receive hooks, S3
+event notifications for the PDF store — and write raw bytes plus source metadata to object storage. Parsing
+normalizes everything to a single canonical form: Markdown-ish text with a heading path, plus a block list
+carrying page and offset anchors. The hasher compares the normalized text hash against the last known hash
+852</p></section><section id="page-853"><small>Page 853</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+and drops no-ops. Survivors are chunked, embedded, written to the chunk table, and upserted into both
+indexes. At query time the retrieval service fans out to vector and keyword search with the user&#x27;s ACL
+predicate pushed into both, merges, reranks, and hands the top 8-12 chunks to the LLM.
+</p><h3 id="data-model-and-contracts-1177">Data model and contracts</h3><p>
+The chunk table is the system of record. Grain: one row per (document_id, document_version,
+chunk_ordinal). Partition by source_system and bucket(document_id, 256) — not by date, because up‐
+dates are keyed by document and date partitioning would scatter a single document&#x27;s rewrite across the lake.
+from dataclasses import dataclass
+from datetime import datetime
+@dataclass(frozen=True, slots=True)
+class Chunk:
+chunk_id: str document_id: str document_version: str source_system: str # sha256(document_id, document_version, chunk_ordinal)
+# stable across renames and moves
+# source revision id, or content hash if absent
+# &quot;confluence&quot; | &quot;jira&quot; | &quot;git&quot; | &quot;docstore&quot;
+chunk_ordinal: int
+text: str
+heading_path: list[str] # [&quot;Runbooks&quot;, &quot;Payments&quot;, &quot;Rollback&quot;]
+page_number: int | None
+byte_start: int
+byte_end: int
+acl_group_ids: list[str] # denormalized from the document at index time
+acl_version: int
+classification: str # &quot;public&quot; | &quot;internal&quot; | &quot;restricted&quot;
+content_hash: str # sha256 of normalized chunk text
+embedding_model: str # &quot;e5-large-v3&quot;
+embedded_at: datetime
+parse_confidence: float # from the parser, used to quarantine garbage
+Two contracts matter. The connector contract guarantees a monotonic change feed with tombstones — a
+source that cannot emit deletes forces you into full-corpus reconciliation sweeps. The ACL contract guarantees
+that group expansion is available as a point-in-time snapshot, so retrieval never has to make a live call to the
+permission service on the hot path.
+</p><h3 id="deep-dive-1178">Deep dive</h3><p>
+Parsing sets the ceiling. Every retrieval metric you will ever measure is bounded above by the fidelity of the
+parse. A PDF table flattened into a single run-on line, a wiki macro that renders as {{jira-issues}}, a code
+file where docstrings and identifiers are shredded by a naive tokenizer — none of these can be fixed by a
+better embedding model or a cleverer reranker. Route by type: a layout-aware model for PDFs that emits
+reading order plus table cells as Markdown; the wiki&#x27;s own storage-format-to-HTML renderer rather than a
+regex; tree-sitter for code so a chunk is a function or class with its imports header; ticket parsers that strip
+signature blocks, quoted replies and auto-generated status transitions, which otherwise make 30% of ticket
+text near-duplicate boilerplate. Emit a parse_confidence and quarantine anything below threshold into a re‐
+view queue instead of silently indexing noise. Sample 200 documents per source per week and human-grade
+the parse; that number is the real leading indicator for assistant quality.
+Chunking. The trade-off is coherence against recall. Small chunks give precise embeddings but fragment
+answers across chunks; large chunks dilute the embedding so a specific question no longer matches.
+853</p></section><section id="page-854"><small>Page 854</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Strategy How it works Where it wins Where it hurts
+Fixed token
+window
+512 tokens, 15% overlap Trivial, uniform cost, good
+for tickets
+Splits mid-table and mid-function
+Recursive char‐
+acter
+Split on paragraph, then sentence,
+then char
+Safe default for prose Ignores document structure entirely
+Semantic Split where adjacent-sentence embed‐
+ding similarity drops
+Long narrative prose, tran‐
+scripts
+Extra embedding pass; unstable
+chunk ids across edits
+Structure aware Split on heading, list, table, function
+boundary
+Wikis, PDFs, code — most
+of this corpus
+Needs a good parser and per-type
+rules
+Default to structure-aware with a fixed-window fallback and a hard max of 1,024 tokens, and prepend the
+heading path to each chunk&#x27;s embedded text so an isolated &quot;Run rollback.sh and page the on-call&quot; chunk
+carries &quot;Runbooks &gt; Payments &gt; Rollback&quot; into its vector. Semantic chunking is worth it only for transcripts
+and long PDFs, and it has a nasty operational property: a one-word edit can shift every boundary in the
+document, forcing a full re-embed of a file you barely touched.
+Incremental updates and deletes. Hash at two levels. The document-level hash of normalized text short-
+circuits the 60-70% of change events that are metadata-only — a label added, a watcher changed, a reindex
+triggered by the source system. For documents that did change, chunk and hash each chunk, then diff against
+the stored chunk hashes for that document: typical edits touch one or two chunks out of forty, so you re-
+embed 5% of the work a naive pipeline would. Deletes are a MERGE that writes tombstones plus a vector-
+index delete; do not rely on the index&#x27;s own delete because most HNSW implementations only tombstone, and
+recall degrades as deleted vectors accumulate. Track deleted fraction per shard and rebuild when it exceeds
+15%.
+MERGE INTO rag.chunks AS t
+USING staged_chunks AS s
+ON t.document_id= s.document_id AND t.chunk_ordinal= s.chunk_ordinal
+WHEN MATCHED AND t.content_hash &lt;&gt; s.content_hash THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *
+WHEN NOT MATCHED BY SOURCE AND t.document_id IN (SELECT document_id FROM staged_docs)
+THEN DELETE; -- chunk count shrank on this revision
+Model migration. Never re-embed in place. Write to a new embedding_model generation, build a parallel in‐
+dex, run the offline evaluation set against both, then flip an alias. Keeping the raw text and chunk boundaries
+stable across generations is what makes the comparison honest, and it is why chunk ids are derived from
+content rather than from an autoincrement.
+Hybrid retrieval and permissions. Run BM25 and ANN in parallel, fuse with reciprocal rank fusion, then
+rerank the top ~100 with a cross-encoder down to 10. Keyword search earns its place on error codes, ticket
+ids, config keys and function names, where dense retrieval is reliably bad. Permissions are the part interview‐
+ers push hardest on. Post-filtering — retrieve 100, then drop what the user cannot see — is wrong twice.
+Correctness: for a user with narrow access, all 100 may be filtered out and the assistant answers &quot;I found
+nothing&quot; about a document they do own. Performance: to guarantee 10 visible results you must over-fetch by
+an unbounded factor. Pre-filter instead. Denormalize the document&#x27;s expanded group set onto every chunk,
+expand the user&#x27;s groups to a bitset at session start, and push the predicate into the ANN search so graph
+traversal only visits allowed nodes. For the small number of documents with thousands of principals, fall back
+to a partitioned index per security realm.
+854</p></section><section id="page-855"><small>Page 855</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Interview probe. A user is granted access to a space at 09:00. At 09:05 the assistant still says it cannot find the
+space&#x27;s runbook. Where is the bug? Strong answer. ACLs are denormalized onto chunks at index time, so a
+grant change requires an ACL propagation path independent of content change. I would keep an acl_version
+per document and run a separate lightweight ACL sync — group membership deltas fan out to a document list
+and update only the acl_group_ids column with no re-embedding — targeting a five-minute SLA, tighter than the
+one-hour content SLA. I would also expand the user&#x27;s groups at query time from a cache with a 60-second TTL,
+so a revoke propagates fast even if the grant path is slower. Red flag. Candidate says the whole document just
+gets reindexed, at which point a company-wide group change re-embeds several million chunks.
+Evaluation. Build a golden set of 500-1,000 questions with labeled relevant chunk ids: mine real assistant
+queries, take the answer chunks that users clicked or that a strong model judges relevant, and have humans
+confirm. Report recall@50 (the retrieval ceiling), nDCG@10 (the reranker&#x27;s job) and MRR, sliced by source
+system and by whether the answer needs one chunk or several. Gate every pipeline change — parser, chunker,
+model, index parameters — on this set in CI. Without it, you are shipping vibes, and the second chunking
+rewrite silently regresses PDFs by 15 points while wikis improve.
+</p><h3 id="failure-modes-and-operations-1179">Failure modes and operations</h3><p>
+A parser regression is the highest-impact failure and the quietest: a library upgrade starts returning empty text
+for a PDF variant, chunk counts for that source drop, and nobody notices for a week. Detect with per-source
+daily chunk-count and mean-chunk-length monitors, plus the parse_confidence distribution. Connector lag
+from an expired token or a rate limit breaks the freshness SLA; measure it as now -
+max(source_modified_at) per source, not as job success. Embedding drift — some workers on the old model
+version after a partial deploy — is caught by asserting embedding_model uniformity per index generation. In‐
+dex and chunk table divergence, where a delete lands in Iceberg but not in the vector store, is the correctness
+bug that leaks documents; run a nightly reconciliation that samples 100,000 chunk ids from each side and
+alerts on any asymmetry.
+Backfill is the routine operation, not the exception. Design the embedding job as an idempotent function of
+(document_id, document_version, model) reading a work queue, so a re-embed of one source, one time
+range, or the whole corpus is the same code with a different filter. Keep the backfill on a separate GPU pool
+with its own quota so a re-embed never starves the one-hour incremental path.
+</p><h3 id="trade-offs-and-alternatives-1180">Trade-offs and alternatives</h3><p>
+Option rejected Why What would flip it
+Post-filter ACLs after ANN Empty results for narrow-access users;
+unbounded over-fetch
+ACLs so coarse that 95% of users see 95%
+of the corpus
+Vector-only retrieval Fails on error codes, ids, config keys Corpus is pure narrative prose with no identi‐
+fiers
+Semantic chunking everywhere Boundary instability forces full-document re-
+embeds
+Corpus is mostly transcripts and long
+unstructured PDFs
+Hosted embedding API Fine at $1.2K per pass, but chunk text leaves
+the network
+Data classification permits it and you re-
+embed rarely
+Rebuild index nightly instead of
+upserting
+Simple, but one-hour freshness is impossible SLA relaxes to 24 hours; then rebuild is
+cheaper and cleaner
+IVF-Flat instead of HNSW Cheaper to build, worse recall at low latency
+with filters
+Corpus grows past a billion chunks and RAM
+cost dominates
+855</p></section><section id="page-856"><small>Page 856</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="what-the-interviewer-is-listening-for-1181">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+That you name parsing as the quality ceiling before you talk about embedding models.
+Content hashing at two levels so incremental cost tracks actual edits, not event volume.
+Pre-filtering for ACLs, with the reason stated as both correctness and performance.
+Persisted embeddings separate from the serving index, and a generation-and-alias model migration.
+An offline evaluation set treated as a CI gate rather than a one-off benchmark.
+</p><h3 id="design-2-a-data-quality-and-observability-service-for-20-000-tables-1182">Design 2: A data quality and observability service for 20,000 tables</h3><p>
+</p><h3 id="requirements-and-clarifying-questions-1183">Requirements and clarifying questions</h3><p>
+Functional: monitor freshness, volume, schema and null/uniqueness health across a 20,000-table lakehouse;
+detect anomalies; route alerts to owners; open and track incidents; surface table health in the catalog and in
+BI tools.
+Non-functional: monitoring cost under 1% of platform compute; a false-positive budget that keeps total alert
+volume under roughly 20 per day platform-wide; onboarding a table must take zero effort for the default
+checks.
+Questions: which catalog holds ownership, and is it accurate? Is the lakehouse uniformly Iceberg, or is there
+Hive and JDBC to cover? Do we have query history and audit logs? Is there an existing incident tool to
+integrate with rather than replace? Who is accountable when a check fires — the producing team or a central
+data platform team? Are there tables with contractual SLAs that justify expensive checks?
+Assumptions: Iceberg v3 catalog with reasonably complete owner metadata for ~70% of tables; query history
+available from the engine; PagerDuty and Slack in place; the producing team owns its data.
+</p><h3 id="scale-estimate-1184">Scale estimate</h3><p>
+Metadata polling every 15 minutes across 20,000 tables is 20,000 × 96 = 1.92M metadata reads/day = 22/s
+— a rounding error, and each read is an Iceberg manifest fetch, not a scan. Six default metrics per poll gives
+11.5M metric rows/day; at ~40 bytes compressed that is 460 MB/day, 165 GB/year, cheap.
+The arithmetic that decides the architecture is profiling. Mean table size across the estate is ~200 GB (median
+far smaller, fact tables enormous), so the estate is ~4 PB. Full-scan profiling of everything daily reads 3,900
+TB/day; at $5/TB scanned that is $19,500/day, $7.1M/year — larger than the platform it monitors.
+Metadata-derived metrics cost effectively zero because Iceberg manifests already carry record_count,
+file_count, per-column null_value_counts and lower_bounds/ upper_bounds. So: metadata first, query
+history second, profiling only where someone opted in and only on the newest partition.
+Alert arithmetic: 20,000 tables × 6 checks = 120,000 evaluations/day. A three-sigma threshold on a normal
+distribution fires 0.27% of the time by chance — 324 alerts/day, which guarantees the service is muted within
+a month. To land under 20/day the effective per-check false-positive rate must be under 1.7e-4. You get there
+by paging only on tier-1 tables (~800 of them, 4,800 checks), requiring two consecutive breaches, and
+suppressing during known-noisy windows.
+856</p></section><section id="page-857"><small>Page 857</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="high-level-design-1185">High-level design</h3><p>
+Catalog crawler over
+Iceberg manifests
+Query history and audit
+logs Opt in profiling jobs
+Metric store
+Detector tier: rules
+then forecast
+Incident service: dedupe
+and correlate
+Ownership routing from
+catalog Lineage for blast radius
+Pager or Slack or ticket Health badge in catalog
+and BI
+Figure 29.7 — High-level design
+</p><h3 id="data-model-and-contracts-1186">Data model and contracts</h3><p>
+The metric store is a single narrow table, partitioned by metric_date and bucketed by table_id, grain one
+row per (table_id, column_name, metric_name, observed_at). Narrow beats wide because new metrics
+need no DDL and the anomaly detector reads one series at a time.
+CREATE TABLE observability.metric_observations (
+table_id STRING, -- catalog fqn
+column_name STRING, -- NULL for table-level metrics
+partition_key STRING, -- NULL for whole-table metrics
+metric_name STRING, -- row_count, null_rate, freshness_lag_s, file_count, distinct_ratio
+metric_value DOUBLE,
+collection_tier STRING, -- metadata | query_log | profile
+observed_at TIMESTAMP,
+metric_date DATE
+) PARTITIONED BY (metric_date, bucket(64, table_id));
+Incidents are separate: one row per (table_id, check_id, opened_at) with state, owner, acknowledgement
+time and resolution code. The resolution code — real_issue, expected_change, threshold_too_tight, up‐
+stream — is what feeds detector tuning; without it you never learn.
+857</p></section><section id="page-858"><small>Page 858</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+</p><h3 id="deep-dive-1187">Deep dive</h3><p>
+Default versus opt-in. Every table gets, with no configuration: freshness (time since last snapshot commit),
+row-count delta, file count and small-file ratio, schema change detection, and partition completeness. All five
+come from manifest metadata. Opt-in, and requiring an owner to declare intent: column null rates and distinct
+ratios on named columns, referential checks across tables, custom SQL assertions, and value distribution
+checks. The rule is that anything requiring a scan requires an owner&#x27;s signature, because that owner is also
+signing up for the alerts.
+Cheap collection. Order of preference is manifest metadata, then query history, then sampling, then full
+profiling. Query history is the underrated tier: parse the engine&#x27;s audit log to learn which tables and columns
+are actually read, by how many distinct consumers, and how recently. That gives you table tiering for free — a
+table with 40 downstream consumers and a dashboard dependency is tier-1 whether or not anyone declared it
+— and it tells you which of the 20,000 tables are dead, typically 30-40% of them. Do not monitor dead tables;
+propose deleting them.
+Interview probe. Your row-count check fires on a table every Monday. What do you do? Strong answer. It is a
+seasonality failure, not a data failure. A rolling mean and standard deviation over the last 30 days blends weekday
+and weekend volumes, so Monday&#x27;s rebound looks like a spike. I would move that series to a model with day-of-
+week and holiday terms — a seasonal decomposition or a simple weekday-conditioned baseline — and require
+two consecutive breaches before opening an incident. I would also check the resolution codes: repeated expec‐
+ted_change on one series is the signal to widen or reshape the threshold automatically. Red flag. Candidate
+raises the sigma multiplier globally, which hides real incidents everywhere else to fix one series.
+The detector tier and its false-positive budget. Three levels. Deterministic rules first — freshness against a
+declared SLA, schema drop of a column that query history says is read, row count of exactly zero. These are
+nearly free of false positives and should be most of your paging volume. Statistical baselines second —
+seasonal-aware prediction intervals on row counts and null rates, requiring both a relative and an absolute
+deviation so a null rate moving from 0.01% to 0.05% does not page anyone. Learned models last, and only for
+tier-1 series, because their failures are unexplainable to the person being woken up. Every detector carries an
+explicit budget: measured false-positive rate is a service SLO, reviewed weekly, and a detector that exceeds it is
+demoted from page to digest automatically.
+Routing and incident workflow. Ownership comes from the catalog, with a fallback chain: declared owner,
+then the team that owns the producing pipeline in the scheduler, then the most frequent writer identity in the
+audit log. If all three fail, the alert goes to a platform triage queue and the table is flagged as unowned — that
+count is itself a governance metric. Incidents deduplicate by root cause using lineage: if the bronze ingestion
+table is late, the 60 downstream tables that are consequently late roll into one incident with a blast-radius list
+rather than 61 pages. Integration is one-directional and boring: open a PagerDuty incident for tier-1, post to
+the owning team&#x27;s Slack channel for tier-2, write a ticket for tier-3, and mark the table&#x27;s health badge in the
+catalog and in the BI tool so a consumer looking at a dashboard sees &quot;this data is 6 hours stale&quot; without
+reading any alert.
+Interview probe. Six months in, half the teams have muted your checks. What went wrong and how do you fix it?
+Strong answer. Almost always precision, not coverage. I would pull the resolution codes and find the top ten
+noisiest checks, which typically produce 80% of the volume, and fix or demote them before adding anything new.
+Structurally: make the default check set small and near-certain, make expensive checks opt-in so alerts arrive only
+where someone asked for them, route to a team channel rather than an individual, and put mute on a 30-day
+expiry with an owner-visible list of muted checks. Then publish a per-team quality score in the catalog so muting
+has a visible cost. Red flag. Candidate proposes making mute impossible, or adds more checks to increase &quot;cov‐
+erage&quot;.
+858</p></section><section id="page-859"><small>Page 859</small><p>Chapter 29. System Design Case Studies III: Platform and ML
+Adoption. Land the value before you ask for work: ship the five metadata checks on day one for all 20,000
+tables with no onboarding, and publish the freshness leaderboard. Give teams something they want in return
+for opting in — a health badge consumers can see, an automatically maintained SLA page, and a &quot;this incident
+was caught before your consumers noticed&quot; count in their weekly digest. Wire the checks into the deployment
+path so a dbt model with a declared contract gets its assertions generated rather than hand-written. And keep
+the escape hatch honest: a team can downgrade any check, but the downgrade is recorded and visible, which
+turns muting from a private act into a reviewable decision.
+</p><h3 id="failure-modes-and-operations-1188">Failure modes and operations</h3><p>
+The crawler falling behind is the failure that makes the whole service lie: no new metrics means no alerts, and
+silence reads as health. Emit a heartbeat metric per crawler shard and alert on staleness of the observability
+system itself, monitored by something outside it. Metric store gaps break the baselines, so detectors must treat
+missing history as &quot;insufficient data, do not evaluate&quot; rather than as zero. Alert storms during a platform-wide
+incident — a region outage makes 4,000 tables late simultaneously — need a circuit breaker: if more than 5%
+of monitored tables breach in a 10-minute window, suppress individual pages and raise one platform incident.
+Backfill for this service means recomputing baselines after a detector change; keep raw metric observations for
+13 months so you can replay a new detector over a year of history and measure its would-be alert volume
+before enabling it. That replay is the single most useful pre-deployment gate you can build.
+</p><h3 id="trade-offs-and-alternatives-1189">Trade-offs and alternatives</h3><p>
+Option rejected Why What would flip it
+Profile every table nightly ~$7M/year and mostly redundant with manifest stats Estate under a few hundred TB, or a
+regulator requires it
+Buy a vendor observability
+SaaS
+Fine product, but ownership and lineage live in our
+catalog and the integration is the hard part
+No internal catalog and a small
+platform team
+Assertions in the pipeline
+only
+Catches producer bugs, misses drift and silent upstream
+change
+Every table has one owning pipeline
+and no external writers
+ML anomaly detection as
+the primary tier
+Unexplainable alerts destroy trust fastest Rules are exhausted and you have
+labeled incident history
+Alert on every deviation, let
+humans filter
+Guarantees muting within weeks Never
+</p><h3 id="what-the-interviewer-is-listening-for-1190">What the interviewer is listening for</h3><p>
+•
+•
+•
+•
+•
+The cost arithmetic that forces metadata-first collection, stated before any tooling names.
+A false-positive budget expressed as a number, and the check-count multiplication that produces it.
+Ownership resolution with a fallback chain, and an explicit unowned-table metric.
+Lineage-based incident deduplication instead of one page per affected table.
+Adoption framed as precision and reciprocity, not as mandate and coverage.
+</p><h3 id="chapter-29-checklist-1191">Chapter 29 checklist</h3><p>
+•
+Parsing fidelity is the ceiling on every downstream RAG metric; no embedding model recovers a mangled
+table.
+859</p></section><section id="page-860"><small>Page 860</small><p>•
+•
+•
+•
+•
+•
+•
+•
+•
+•
+Chapter 29. System Design Case Studies III: Platform and ML
+Chunk on document structure, prepend the heading path, and cap length; reserve semantic chunking for
+transcripts.
+Hash at document and chunk level so incremental embedding cost tracks real edits, not event volume.
+Persist embeddings separately from the serving index; index rebuilds take hours, re-embedding takes days.
+Migrate embedding models by generation and alias flip, never in place.
+Pre-filter ACLs inside the ANN search; post-filtering is both a correctness and a performance bug.
+Hybrid BM25 plus vector with a cross-encoder rerank; keyword search carries identifiers and error codes.
+A labeled retrieval evaluation set in CI is what makes pipeline changes safe.
+For quality monitoring, derive metrics from Iceberg manifests and query history before you ever scan data.
+Multiply check count by false-positive rate before choosing a threshold; three sigma across 120,000 checks
+is 300 alerts a day.
+Route by catalog ownership with a fallback chain, dedupe incidents by lineage, and give mute a 30-day ex‐
+piry.
+•
+Replay any new detector over a year of stored metrics and measure its alert volume before enabling it.
+860</p></section><footer><a href="../chapter-28-system-design-case-studies-ii-real-time/">← Previous chapter</a><a href="../chapter-30-architecture-patterns-and-trade-offs/">Next chapter →</a></footer></article></div></main><script src="../../reader.js"></script></html>
