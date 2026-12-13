@@ -11,6 +11,7 @@ class ArticlePages(HTMLParser):
         self.pages = {}
         self.page = None
         self.label = False
+        self.markers = {}
         self.paragraphs = 0
         self.headings = 0
         self.fallbacks = 0
@@ -24,6 +25,9 @@ class ArticlePages(HTMLParser):
         elif self.page is not None:
             if tag == 'small':
                 self.label = True
+                self.markers[self.page] = []
+            elif self.label and tag == 'a':
+                self.markers[self.page].append(attrs['href'])
             self.paragraphs += tag == 'p'
             self.headings += tag in ('h2', 'h3', 'h4', 'h5', 'h6')
         elif tag == 'a' and re.fullmatch(r'#page-[0-9]+', attrs.get('href', '')):
@@ -36,8 +40,12 @@ class ArticlePages(HTMLParser):
             self.label = False
 
     def handle_data(self, text):
-        if self.page is not None and not self.label:
+        if self.page is None:
+            return
+        if not self.label:
             self.pages[self.page].append(text)
+        elif len(self.markers[self.page]) == 1:
+            self.markers[self.page].append(text)
 
 def compact(text):
     return ''.join(text.split())
@@ -51,9 +59,23 @@ for filename, book in sorted(json.load(sys.stdin).items()):
     pages = book['pages']
     assert set(reader.pages) == set(range(1, len(pages)+1)), folder
     html = [''.join(reader.pages[n]) for n in range(1,len(pages)+1)]
-    differences = [n for n,(a,b) in enumerate(zip(pages,html),1) if compact(a) != compact(b)]
+    differences = []
+    body = []
+    for n, source in enumerate(pages, 1):
+        expected = [f'#page-{n}', f'PDF page {n}', f'../../{filename}#page={n}']
+        if reader.markers.get(n) != expected:
+            raise ValueError(f'Incorrect page link in {folder} on page {n}')
+        offset = book['footerOffsets'][n-1]
+        if n > 1 and (offset is None or not source.startswith(str(n), offset)):
+            raise ValueError(f'Unverified printed number in {folder} on page {n}')
+        if offset is not None:
+            source = source[:offset] + source[offset+len(str(n)):]
+        body.append(source)
+        if compact(source) != compact(html[n-1]):
+            differences.append(n)
     report[folder] = dict(pages=len(pages),pdf_characters=sum(map(len,pages)),
-        html_characters=sum(map(len,html)),pdf_nonspace=sum(len(compact(s)) for s in pages),
+        pdf_body_characters=sum(map(len,body)),verified_page_links=len(reader.markers),
+        html_characters=sum(map(len,html)),pdf_body_nonspace=sum(len(compact(s)) for s in body),
         html_nonspace=sum(len(compact(s)) for s in html),mismatched_pages=differences,
         paragraphs=reader.paragraphs,section_headings=reader.headings,page_level_links=reader.fallbacks)
 print(json.dumps(report,indent=2))

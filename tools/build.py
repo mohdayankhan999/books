@@ -38,6 +38,11 @@ for filename, book in sorted(books.items()):
         menu = []
         for p in range(start,stop):
             txt = book['pages'][p-1]
+            offset = book['footerOffsets'][p-1]
+            if offset is not None:
+                if not txt.startswith(str(p), offset):
+                    raise ValueError(f'Unexpected footer in {filename} on page {p}')
+                txt = txt[:offset] + txt[offset+len(str(p)):]
             pos = 0
             fragments = []
             for j,h in by_page.get(p, []):
@@ -56,10 +61,16 @@ for filename, book in sorted(books.items()):
             fragments.append('<p>'+e(txt[pos:])+'</p>')
             if str(p) in layout:
                 fragments = [format_page(''.join(fragments),layout[str(p)])]
-            sections.append(f'<section id="page-{p}"><small>Page {p}</small>'+''.join(fragments)+'</section>')
+            marker = (
+                f'<small class="page-marker"><a href="#page-{p}">PDF page {p}</a>'
+                f'<button type="button" hidden>Preview page</button>'
+                f'<a class="original" href="../../{e(filename)}#page={p}" '
+                f'target="_blank" rel="noopener">Open PDF ↗</a></small>'
+            )
+            sections.append(f'<section id="page-{p}">{marker}' + ''.join(fragments) + '</section>')
         prev = link('../'+urls[i-1],'← Previous chapter') if i else ''
         nxt = link('../'+urls[i+1],'Next chapter →') if i+1<len(urls) else ''
         sidebar = '<aside><details open><summary>In this chapter</summary><input aria-label="Filter sections" placeholder="Find a section"><nav>'+''.join(menu)+'</nav></details></aside>'
-        body = link('../',name+' · All chapters')+'<h1>'+e(ch['title'])+'</h1>'+link('../../'+filename+'#page='+str(start),'View original PDF layout')+'<hr><div class="layout">'+sidebar+'<article>'+''.join(sections)+f'<footer>{prev}{nxt}</footer></article></div>'
+        body = link('../',name+' · All chapters')+'<h1>'+e(ch['title'])+'</h1>'+'<hr><div class="layout">'+sidebar+'<article>'+''.join(sections)+f'<footer>{prev}{nxt}</footer></article></div>'
         write(folder/urls[i]/'index.html',ch['title'],body,'../../')
 write(Path('index.html'),'Technical interview library','<small>Technical library</small><h1>Interview guides</h1><p><a id="resume"></a></p><div class="cards">'+''.join(cards)+'</div>','./')
