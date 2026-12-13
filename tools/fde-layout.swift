@@ -5,8 +5,7 @@ import AppKit
 
 struct Line: Encodable {
     let text: String
-    let x, y, width: Double
-    let mono: Bool
+    let x, y, height: Double
 }
 let doc = PDFDocument(url: URL(fileURLWithPath: CommandLine.arguments[1]))!
 var pages = [Int: [Line]]()
@@ -17,9 +16,7 @@ for number in 15...55 {
     for line in selection?.selectionsByLine() ?? [] {
         guard let text = line.string, !text.isEmpty else { continue }
         let box = line.bounds(for: page)
-        let font = line.attributedString?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
-        let mono = font?.isFixedPitch == true || ["mono","courier","code"].contains { font?.fontName.lowercased().contains($0) == true }
-        lines.append(Line(text: text, x: box.minX, y: box.midY, width: max(1,box.width / Double(text.count)), mono: mono))
+        lines.append(Line(text: text, x: box.minX, y: box.midY, height: box.height))
     }
     pages[number] = lines
 }

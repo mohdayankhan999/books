@@ -28,7 +28,7 @@ def format_page(markup, lines):
             line = positions[text].popleft() if positions[text] else None
             # Code starts 10 points inside the prose margin, on a 4.64pt grid.
             column = (line['x'] - 58.3) / 4.64 if line else -1
-            code = line and column >= -0.2 and abs(column-round(column)) < 0.22 and abs(line['width']-4.64) < 0.38
+            code = line and column >= -0.2 and abs(column-round(column)) < 0.22 and abs(line['height']-8.96) < 0.03
             kind = 'code' if code else 'prose'
             gap = previous_y-line['y'] if line and previous_y is not None else 0
             if kind != previous_kind or (not code and (gap > 18 or re.match(r'^(?:[•▪]|\d+[.)])\s',text))):
