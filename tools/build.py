@@ -1,5 +1,6 @@
 """Run with the JSON produced by extract.swift on stdin from the repository root."""
-import json, sys, re
+import json, sys, re, subprocess
+from fde_format import format_page
 from pathlib import Path
 from html import escape as e
 
@@ -16,6 +17,11 @@ cards = []
 for filename, book in sorted(books.items()):
     name = filename.removeprefix('The-').removesuffix('-Interview-Guide.pdf').replace('-',' ').replace('AI ML','AI/ML')
     folder = Path(slug(name))
+    layout = {}
+    if folder.name == 'ai-forward-deployed-engineer':
+        layout = json.loads(subprocess.check_output([
+            'swift', 'tools/fde-layout.swift', filename
+        ]))
     rows = book['headings']
     chapters = [h for h in rows if h['depth']==0 and h['title'].startswith('Chapter ')]
     by_page = {}
@@ -47,6 +53,8 @@ for filename, book in sorted(books.items()):
                     continue
                 fragments.append(f'<h3 id="{anchor}">{e(h["title"])}</h3>')
             fragments.append('<p>'+e(txt[pos:])+'</p>')
+            if i < 2 and str(p) in layout:
+                fragments = [format_page(''.join(fragments),layout[str(p)])]
             sections.append(f'<section id="page-{p}"><small>Page {p}</small>'+''.join(fragments)+'</section>')
         prev = link('../'+urls[i-1],'← Previous chapter') if i else ''
         nxt = link('../'+urls[i+1],'Next chapter →') if i+1<len(urls) else ''
